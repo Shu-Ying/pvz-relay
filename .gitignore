@@ -1,0 +1,12 @@
+/build/
+/dist/
+/local/
+/.vs/
+/.vscode/
+/.agents/
+/.codex/
+AGENTS.md
+/docs/lan-relay-handoff.md
+/main.pak
+/properties/
+/server/target/

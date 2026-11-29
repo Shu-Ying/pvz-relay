@@ -1,0 +1,97 @@
+# 开发与联调
+
+## 工作区
+
+`client/` 基于 PvZ-Portable `0.3.0`（`2c454bdb7fef01895b3380dc56f45c8df6bace5f`），客户端开发分支为 `relay-dev`。工作区根目录与 `client/` 各自有 Git 仓库。
+
+```text
+├── client/            C++ 客户端及上游 Android 工程
+├── server/            Rust 联机服务端与离线演示
+├── protocol/          客户端与服务端的局域网协议
+├── config/            植物和词条配置预留目录
+├── docs/              架构、开发、游玩和汉化文档
+├── scripts/           Windows 构建、启动和资源准备脚本
+├── build/windows/     本地 CMake 构建输出
+└── local/             本机资源、Windows 发布包和 Android 验证文件
+```
+
+Steam 游戏资源保存在 Git 忽略的 `local/`。项目设计和联机路线图见[技术架构与实现方案](PVZ.md)。
+
+## Windows 构建
+
+构建脚本使用 Visual Studio 2026 的 MSVC x64、CMake 和 vcpkg。依赖由客户端的 `vcpkg.json` 和 `vcpkg-configuration.json` 指定，首次构建需要联网下载。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
+
+从仓库根目录执行 `scripts\Build-Windows.ps1` 后，生成的 Visual Studio 解决方案位于 `build/windows/pvz-portable.slnx`，默认 Release 可执行文件位于 `build/windows/Release/pvz-portable.exe`。启动步骤见[项目 README](../README.md)。
+
+## 运行 Rust 接力原型
+
+双击 [Verify-Relay.bat](../Verify-Relay.bat) 会先执行 Rust 测试，再运行离线双座位演示。离线演示应显示拾取一枚阳光后余额从 `0` 增至 `80`，最后输出 `Victory`。也可以用 `Verify-Relay.bat --test-only` 只执行自动检查。
+
+从仓库根目录运行。Windows 上可使用已配置 Rust 的 Visual Studio Developer PowerShell。
+
+```powershell
+cargo run --offline --manifest-path server/Cargo.toml
+cargo test --offline --manifest-path server/Cargo.toml
+```
+
+演示在同一进程中模拟两个座位，覆盖僵尸转移、单人发起全局暂停、拾取一枚 80 点阳光，以及接收方处理完迟到的僵尸后全队胜利。测试还覆盖掉落过期、暂停时冻结计时、余额上限、末座失守、重放去重和拒绝过时的清场报告。
+
+## 单台 Windows PC 双开
+
+首轮联调目标是在同一台 PC 上连接两个游戏客户端。启动 Rust 原型的 TCP 监听后，可在各客户端点「冒险游戏」进入大厅，再选择「联机直连」，分别加入座位 1 和 2。地址和端口设置见[联机直连](playing.md#联机直连)。
+
+重新编译 Windows 客户端后，在 [Verify-Relay.bat](../Verify-Relay.bat) 中按 `Y`，会在 `127.0.0.1:27015` 启动服务端并启动两个客户端，自动加入同一场对局。也可从仓库根目录运行 `./scripts/Run-Relay.ps1`。两个窗口分别用 `local/relay-test/seat-1/` 和 `seat-2/` 保存数据。重开前关闭两个客户端及服务端窗口。
+
+| 操作 | 观察 |
+| --- | --- |
+| 座位 1 按 `F11` | 座位 2 第三行右侧出现一只残血铁桶，两边继续作战。 |
+| 任一窗口点右上角菜单，或按 `F7`、空格 | 菜单打开，全队暂停。关闭菜单解除该玩家的暂停。 |
+| 点队友头像，或按 `F8` / `F9` 选人后按 `F10` | 发送方扣 100，指定队友收到一枚 80 点大阳光。拾取才入账。 |
+| 座位 2 按 `F11` | 末座突破，两边停止战斗。服务端输出 `Defeat`。 |
+
+运行过 Windows 开发版启动脚本后，可分别从两个 PowerShell 窗口在仓库根目录启动。两个实例共用资源，每个实例使用独立的存档目录。下例以英文资源为例。
+
+```powershell
+$repo = (Get-Location).Path
+& "$repo\local\windows\pvz-portable-dev.exe" -windowed "-resdir=$repo\local\en-US" "-savedir=$repo\local\relay-test\seat-1"
+```
+
+```powershell
+$repo = (Get-Location).Path
+& "$repo\local\windows\pvz-portable-dev.exe" -windowed "-resdir=$repo\local\en-US" "-savedir=$repo\local\relay-test\seat-2"
+```
+
+## 局域网联机
+
+单机三开可运行 `./scripts/Run-Relay.ps1 -Players 3`。在座位 1 点座位 2 的头像，确认 2 的草坪出现相应阳光，座位 3 没有这笔掉落。服务端及所有游戏窗口要使用同版本。
+
+两台 Windows 电脑接入同一个可信局域网，各自准备新编译的客户端和资源。仅开服电脑需要 Rust。在开服电脑的项目根目录运行：
+
+```powershell
+cargo run --offline --manifest-path server/Cargo.toml -- --listen 0.0.0.0:27015
+```
+
+三人局在开服命令末尾加 `--seats 3`，三个客户端分别加入座位 1、2、3。
+
+用 `ipconfig` 查开服电脑的局域网 IPv4。将下面的 `192.168.1.20` 换成实际地址。开服电脑另开窗口执行第一条，另一台电脑执行第二条。
+
+```powershell
+.\scripts\Run-Relay.ps1 -Seat 1 -ServerAddress 127.0.0.1
+.\scripts\Run-Relay.ps1 -Seat 2 -ServerAddress 192.168.1.20
+```
+
+若无法加入，检查双方网络能否互访，以及主机的专用网络防火墙是否允许服务端监听的 TCP 端口。保留两个游戏进程时，短暂断线可自动重连。每次开服承载一局，重开时重新启动服务端和两个客户端。
+
+界面可通过 `RelayClient` 获取状态，并调用 `SetManualPause` 和 `GiftSun`。 [局域网协议](../protocol/relay.md)
+
+## 技能生成自定义阳光
+
+战斗代码通过 `Board::AddSunDrop(x, y, amount, style, motion)` 生成一枚可拾取的阳光。点数可为 1 至 9990，样式可选 `COIN_SMALLSUN`、`COIN_SUN` 或 `COIN_LARGESUN`。默认用普通阳光样式，从指定位置弹落。参数无效或掉落池已满时返回 `nullptr`。
+
+```cpp
+// 将来在技能判定成功后，生成可拾取的 20 点阳光。
+board.AddSunDrop(x, y, 20);
+
+// 联机支援使用大阳光样式，从空中掉落。
+board.AddSunDrop(360, 60, 80, COIN_LARGESUN, COIN_MOTION_FROM_SKY);
+```

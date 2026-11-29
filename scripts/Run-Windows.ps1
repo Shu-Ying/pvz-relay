@@ -1,0 +1,105 @@
+[CmdletBinding()]
+param(
+    [string]$SteamGameDir = 'G:\SteamLibrary\steamapps\common\Plants Vs Zombies',
+    [string]$ResourceDir,
+    [string]$ClientExe,
+    [switch]$Upstream,
+    [switch]$PrepareOnly
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$runtime = Join-Path $root 'local\windows'
+$resources = if ($ResourceDir) { (Resolve-Path -LiteralPath $ResourceDir).Path } else { $SteamGameDir }
+$pak = Join-Path $resources 'main.pak'
+$properties = Join-Path $resources 'properties'
+
+if (-not (Test-Path -LiteralPath $pak -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $properties -PathType Container)) {
+    throw "Expected main.pak and properties in $resources"
+}
+
+$useResourceDir = [bool]$ResourceDir
+$strings = Join-Path $properties 'LawnStrings.txt'
+if (Test-Path -LiteralPath $strings -PathType Leaf) {
+    $bytes = [IO.File]::ReadAllBytes($strings)
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $hasUtf16Bom = $bytes.Length -ge 2 -and (
+        ($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or
+        ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF)
+    )
+    $needsChineseAssets = $false
+    if (-not $hasUtf16Bom) {
+        try {
+            $null = $utf8.GetString($bytes)
+        } catch [Text.DecoderFallbackException] {
+            $gbk = [Text.Encoding]::GetEncoding(936)
+            $needsChineseAssets = $gbk.GetString($bytes) -match '(?m)^\[PEASHOOTER\][ \t]*\r?\n[ \t]*[\p{IsCJKUnifiedIdeographs}]{2,}'
+        }
+    }
+
+    if ($needsChineseAssets) {
+        $prepared = Join-Path $root 'local\zh-CN'
+        $preparedPak = Join-Path $prepared 'main.pak'
+        $preparedStrings = Join-Path $prepared 'properties\LawnStrings.txt'
+        $preparedData = Join-Path $prepared 'data'
+        if ($Upstream) {
+            throw 'This Steam Chinese patch requires the development client and prepared Chinese assets. See docs/i18n_plan.md.'
+        }
+        if (-not (Test-Path -LiteralPath $preparedPak -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $preparedStrings -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $preparedData -PathType Container) -or
+            -not (Get-ChildItem -LiteralPath $preparedData -Filter '*.txt.local' -File | Select-Object -First 1) -or
+            (Get-FileHash -LiteralPath $pak).Hash -ne (Get-FileHash -LiteralPath $preparedPak).Hash) {
+            throw 'This Steam Chinese patch contains GBK text. Prepare matching UTF-8 text and font assets with scripts/Prepare-Steam-Chinese.py. See docs/i18n_plan.md.'
+        }
+        try {
+            $null = $utf8.GetString([IO.File]::ReadAllBytes($preparedStrings))
+        } catch [Text.DecoderFallbackException] {
+            throw 'The prepared Chinese strings are not valid UTF-8. Regenerate local/zh-CN using scripts/Prepare-Steam-Chinese.py.'
+        }
+        $resources = $prepared
+        $useResourceDir = $true
+    }
+}
+
+New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+if (-not $useResourceDir) {
+    Copy-Item -LiteralPath $pak -Destination (Join-Path $runtime 'main.pak') -Force
+    New-Item -ItemType Directory -Path (Join-Path $runtime 'properties') -Force | Out-Null
+    Get-ChildItem -LiteralPath $properties -Force | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $runtime 'properties') -Recurse -Force
+    }
+}
+
+if ($Upstream) {
+    if ($ClientExe) { throw 'Use either -Upstream or -ClientExe.' }
+    $executable = Join-Path $runtime 'pvz-portable-windows-msvc-x64-static.exe'
+} else {
+    $executable = Join-Path $runtime 'pvz-portable-dev.exe'
+    if ($ClientExe -or -not $PrepareOnly) {
+        if (-not $ClientExe) { $ClientExe = Join-Path $root 'build\windows\Release\pvz-portable.exe' }
+        Copy-Item -LiteralPath $ClientExe -Destination $executable -Force
+    }
+}
+
+if ($PrepareOnly) {
+    if ($useResourceDir) {
+        Write-Output "Game resources ready in $resources"
+    }
+    Write-Output "Runtime files ready in $runtime"
+    return
+}
+
+if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+    throw "Client executable missing: $executable"
+}
+
+$launchArguments = @()
+if (-not $Upstream) { $launchArguments += '-windowed' }
+if ($useResourceDir) { $launchArguments += "-resdir=`"$resources`"" }
+if ($launchArguments.Count -eq 0) {
+    Start-Process -FilePath $executable -WorkingDirectory $runtime
+} else {
+    Start-Process -FilePath $executable -WorkingDirectory $runtime -ArgumentList $launchArguments
+}
