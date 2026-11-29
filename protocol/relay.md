@@ -1,6 +1,49 @@
 # Windows 局域网接力协议
 
-当前服务端通过 IPv4 TCP 承载一局，开服时可选两个或三个固定座位，默认联调端口为 `27015`。客户端参数 `-relay=IPv4:port:seat` 开启接力，`-relay-test=IPv4:port:seat` 额外启用模拟突破按键。协议版本 3 增加服务器座位表和定向赠送。服务端和所有客户端需一起更新。
+## V4 游戏大厅
+
+游戏启动 `pvz-relay-prototype --room-service host_secret`，用本地标准输入和输出控制子进程。仅存在房间时绑定 IPv4 TCP 房间端口和 UDP `27016`。同一台机器只有一个房间能占用发现端口。局域网连接的客户端与服务端须使用相同协议版本。TCP 和本地控制通道每行以 LF 结尾，请求最多 1024 字节。名称与密码使用小写 UTF-8 字节十六进制编码，空值写 `-`。名称最多 192 字节，密码最多 128 字节。这些连接面向可信局域网，房间密码与重连凭证以明文传输。
+
+| 本地命令 | 子进程响应与效果 |
+| --- | --- |
+| `CREATE 4 capacity difficulty port name_hex password_hex` | `CREATED room_id` 或 `ERR code`。容量为 2–4，难度为 0–2。房主应随后从环回地址连接。 |
+| `PORT 4 room_id` | `PORT port` 或 `ERR CLOSED`。房主在重新连接时查询已生效的端口。 |
+| `QUIT` | 释放监听并退出。已连接客户端在退出前的短时间内可收到关闭错误。此命令没有标准输出。 |
+
+大厅向 UDP `27016` 广播 `PVZ_RELAY_DISCOVER 4`。服务端仅在等待室有房主时单播回复 `PVZ_RELAY_ROOM 4 room_id port capacity occupied difficulty locked name_hex host_hex`。离线保留座位计入 `occupied`，`locked` 为 `0` 或 `1`。
+
+| TCP 握手 | 请求 |
+| --- | --- |
+| 房主 | `HOST 4 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 4 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 4 room_id key`。验证成功后替换旧连接，保留原座位。 |
+
+握手成功返回 `JOINED room_id`，失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
+
+| 已连接命令 | 效果 |
+| --- | --- |
+| `SYNC`、`PING` | 查询房间与对局，或接收 `PONG`。 |
+| `AVATAR avatar` | 将当前连接成员的头像改为 0–4 中的一个，保留座位及准备状态。各端下一次 `SYNC` 的 `MEMBER` 返回更新值，重连后仍保留。 |
+| `READY 0\|1`、`MOVE seat` | 取消准备或准备，或移动到空位。一般成员需要取消准备才能移动。 |
+| `SWAP seat member_id`、`SWAPREPLY 0\|1 requester_member_id`、`SWAPCANCEL` | 请求交换、拒绝或接受、取消请求。每名成员最多可参与一项待处理的换位请求，交换保留目标玩家的准备状态。 |
+| `CONFIG capacity difficulty port name_hex password_hex` | 房主调整等待室。缩容只能移除尾端空位，房主独处时可改端口。难度变更清除队友准备状态。 |
+| `KICK seat member_id` | 房主移除成员，在下次成功开局前禁止该安装身份重新加入。被移除的连接下次发命令收到 `ERR KICKED`。 |
+| `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
+| `LOAD match_id`、`PICK match_id` | 确认草坪加载、确认选卡。全员加载后选卡，全员在线并确认后开始战斗。 |
+| `CANCEL match_id` | 房主在加载或选卡时取消本局并返回等待室。 |
+| `LEAVE`、`CLOSE` | 成员退出收到 `LEFT`，房主解散收到 `CLOSED`。其他成员下次发命令收到 `ERR CLOSED`。 |
+| `M match_id command` | 发送下文 V3 的战斗命令。本局以外的请求收到 `ERR MATCH`。 |
+| `M match_id MOWERS rows` | 当前守底玩家累计上报本地已触发的小车。`rows` 为十进制位掩码，第 1 至 5 行分别对应 `1`、`2`、`4`、`8`、`16`。服务端合并本局记录，重复上报可安全处理。 |
+
+控制命令成功通常返回 `OK`。其他错误包括 `FULL`、`STARTED`、`PASSWORD`、`VERSION`、`PORT`、`HOST_BUSY`、`READY`、`SEAT`、`CAPACITY`、`NOT_HOST`、`SWAP`、`SESSION`、`NOT_FOUND`、`INVALID` 和 `COMMAND`。
+
+每次 `SYNC` 返回已占座位的 `MEMBER seat member_id online ready avatar name_hex`，接着是 `ROOM phase match_id capacity difficulty port locked self_seat host_seat swap_from swap_to name_hex room_id password_hex result [used_mower_rows]`。`member_id` 是房间内的公开整数标识，换位和重连时保持不变。`SWAP` 与 `KICK` 要求目标座位仍由同一成员占据。没有当前对局时 `match_id` 为 `0`。`swap_from` 和 `swap_to` 仅反映当前客户端参与的换位请求，否则均为 `0`。密码仅房主可见。阶段 `W`、`L`、`C`、`P`、`F` 依次表示等待、加载、选卡、战斗、结果。`used_mower_rows` 为本局累计使用的小车行位掩码，全部未使用时省略。战斗阶段接着返回待确认的 `ZOMBIE` 与 `SUN`，最后一行始终是 `STATE ready paused result board_revision roster`。`roster` 按房间座位编排，`1` 在线、`0` 离线、`-` 未参战，等待室只返回一个 `-`。结果 `R`、`V`、`D`、`A` 表示进行中、胜利、失败、中止。
+
+6 秒无活动后判定离线。等待室保留座位 15 秒并取消准备。加载阶段最多 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。选卡或战斗的重连期限为各自判定离线后 30 秒。开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。战斗中有人掉线时全队暂停，成员超时则中止本局，房主超时则关闭房间。结果约展示 5 秒，随后保留房间并释放离线成员座位、重置准备和对局状态。
+
+## V3 固定座位调试
+
+`--listen IPv4:port [--seats 2|3]` 通过 IPv4 TCP 承载一局，默认联调端口为 `27015`。客户端参数 `-relay=IPv4:port:seat` 开启接力，`-relay-test=IPv4:port:seat` 额外启用模拟突破按键。协议版本 3 支持服务器座位表和定向赠送。
 
 消息为 ASCII 文本，每行以 LF 结尾。客户端请求最多 256 字节。该连接用于可信局域网，消息和重连凭据以明文传输。服务端根据连接确定来源座位。
 

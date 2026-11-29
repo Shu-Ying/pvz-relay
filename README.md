@@ -1,10 +1,10 @@
 # PVZ 接力防守
 
-在主菜单点「冒险游戏」进入联机大厅，体验本地模拟建房，也可从大厅进入单人冒险或 Windows 联机直连。详细步骤见[联机大厅预览](docs/playing.md#联机大厅预览)。
+在 Windows 主菜单点「冒险游戏」进入联机大厅。可以创建局域网房间、加入已发现的房间、手动直连或进入单人冒险。[联机游玩步骤](docs/playing.md#局域网联机)
 
 ## Windows 编译与启动
 
-安装 Visual Studio 2026 的「使用 C++ 的桌面开发」工作负载，包含 MSVC x64、CMake 和 vcpkg。首次构建需要联网下载依赖。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向其安装目录。
+安装 Visual Studio 2026 的「使用 C++ 的桌面开发」工作负载，包含 MSVC x64、CMake 和 vcpkg，并安装支持 Rust 2024 的 Cargo 工具链。首次构建需要联网下载 C++ 依赖。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向其安装目录。构建脚本会将客户端和 Rust 房间服务放在同一输出目录。
 
 从仓库根目录打开 PowerShell。将自备的英文游戏资源 `main.pak` 和 `properties/` 放在 `local/en-US/`，然后运行以下命令。已有编译产物时可直接执行第二条。
 

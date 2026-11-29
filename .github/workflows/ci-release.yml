@@ -1,0 +1,252 @@
+name: CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android arm64 Debug APK
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_PLATFORM: '37.0'
+      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_NDK_VERSION: '30.0.16248370'
+      ANDROID_CMAKE_VERSION: '4.1.2'
+      VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-${ANDROID_PLATFORM}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${ANDROID_CMAKE_VERSION}" < <(yes)
+          ndk="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          test -f "$ndk/source.properties"
+          test -f "$ANDROID_HOME/platforms/android-$ANDROID_PLATFORM/android.jar"
+          test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/aapt2"
+          test -x "$ANDROID_HOME/cmake/$ANDROID_CMAKE_VERSION/bin/cmake"
+          printf 'ANDROID_NDK=%s\nANDROID_NDK_HOME=%s\n' "$ndk" "$ndk" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\ncmake.dir=%s/cmake/%s\n' \
+            "$ANDROID_HOME" "$ANDROID_HOME" "$ANDROID_CMAKE_VERSION" > client/android/local.properties
+
+      - name: Read vcpkg baseline
+        id: vcpkg-baseline
+        shell: bash
+        run: |
+          baseline=$(jq -er '."default-registry".baseline' client/vcpkg-configuration.json)
+          [[ "$baseline" =~ ^[a-f0-9]{40}$ ]]
+          printf 'sha=%s\n' "$baseline" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the full vcpkg repository
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/vcpkg
+          path: .ci-vcpkg
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Cache vcpkg Android binaries
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-android-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-arm64-android-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json', 'client/CMake/triplets/arm64-android.cmake') }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-arm64-android-ndk-${{ env.ANDROID_NDK_VERSION }}-
+
+      - name: Validate and bootstrap vcpkg
+        shell: bash
+        env:
+          VCPKG_BASELINE: ${{ steps.vcpkg-baseline.outputs.sha }}
+        run: |
+          # The configured baseline may be an annotated tag object.
+          git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_BASELINE^{commit}"
+          git -C "$VCPKG_ROOT" show "$VCPKG_BASELINE:ports/sdl3/vcpkg.json" > /dev/null
+          mkdir -p "$RUNNER_TEMP/vcpkg-android-cache"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Assemble the Debug APK
+        working-directory: client/android
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-android-cache,readwrite
+        run: |
+          ./gradlew :app:assembleDebug --no-daemon --build-cache
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/pvz-relay-android-arm64-v8a-debug.apk"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/pvz-relay-android-arm64-v8a-debug.apk
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+  windows:
+    name: Windows x64 client and relay
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up Rust stable
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Build the C++ client and Rust room service
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          $toolchain = Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'
+          cmake -S client -B build/windows -G 'Ninja Multi-Config' `
+            "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
+          cmake --build build/windows --config Release --parallel
+          cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target
+          Copy-Item -LiteralPath server/target/release/pvz-relay-prototype.exe -Destination build/windows/Release/
+
+      - name: Package Windows executables and mod assets
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'pvz-relay-windows-x64'
+          $assets = Join-Path $package 'mod_assets'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          Copy-Item -LiteralPath 'build/windows/Release/pvz-portable.exe', 'build/windows/Release/pvz-relay-prototype.exe' -Destination $package
+
+          if (Test-Path -LiteralPath mod_assets -PathType Container) {
+            Copy-Item -LiteralPath mod_assets -Destination $assets -Recurse
+          }
+          $locales = Join-Path $assets 'locales'
+          New-Item -ItemType Directory -Path $locales -Force | Out-Null
+          $chineseLocale = Join-Path $locales 'zh-CN.json'
+          if (-not (Test-Path -LiteralPath $chineseLocale -PathType Leaf)) {
+            Copy-Item -LiteralPath config/relay-zh-CN.json -Destination $chineseLocale
+          }
+
+          $licenses = Join-Path $package 'LICENSES'
+          New-Item -ItemType Directory -Path $licenses | Out-Null
+          Copy-Item -LiteralPath 'client/LICENSE', 'client/COPYING' -Destination $licenses
+          Copy-Item -LiteralPath client/src/SexyAppFramework/LICENSE -Destination (Join-Path $licenses 'SexyAppFramework.txt')
+          Copy-Item -LiteralPath client/src/SexyAppFramework/fcaseopen/LICENSE.txt -Destination (Join-Path $licenses 'fcaseopen.txt')
+          Get-ChildItem -LiteralPath build/windows/vcpkg_installed/x64-windows-static/share -Directory | ForEach-Object {
+            $license = Join-Path $_.FullName 'copyright'
+            if (Test-Path -LiteralPath $license -PathType Leaf) {
+              Copy-Item -LiteralPath $license -Destination (Join-Path $licenses "$($_.Name).txt")
+            }
+          }
+
+          $forbidden = Get-ChildItem -LiteralPath $package -Recurse -Force -File | Where-Object { $_.Name -ieq 'main.pak' }
+          if ($forbidden) { throw 'A main.pak file was found in the package input.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'pvz-relay-windows-x64.zip'
+          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
+
+      - name: Upload Windows ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/pvz-relay-windows-x64.zip
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+  rust:
+    name: Rust tests and Clippy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust stable with Clippy
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: Test the room service
+        run: cargo +stable test --locked
+
+      - name: Lint the room service
+        run: cargo +stable clippy --locked --all-targets
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: [android, windows, rust]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - name: Download Android APK
+        uses: actions/download-artifact@v8
+        with:
+          name: pvz-relay-android-arm64-v8a-debug.apk
+          path: release-assets
+          skip-decompress: true
+
+      - name: Download Windows ZIP
+        uses: actions/download-artifact@v8
+        with:
+          name: pvz-relay-windows-x64.zip
+          path: release-assets
+          skip-decompress: true
+
+      - name: Publish tagged artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          apk='release-assets/pvz-relay-android-arm64-v8a-debug.apk'
+          zip='release-assets/pvz-relay-windows-x64.zip'
+          test -s "$apk"
+          test -s "$zip"
+
+          if existing_assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'); then
+            missing_assets=()
+            for file in "$apk" "$zip"; do
+              if ! grep -Fxq -- "${file##*/}" <<< "$existing_assets"; then
+                missing_assets+=("$file")
+              fi
+            done
+            if ((${#missing_assets[@]})); then
+              gh release upload "$RELEASE_TAG" "${missing_assets[@]}"
+            fi
+          else
+            options=(--verify-tag --generate-notes)
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              options+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "$apk" "$zip" "${options[@]}"
+          fi

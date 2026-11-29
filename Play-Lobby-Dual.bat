@@ -15,6 +15,10 @@ if not exist "%client%" (
     echo Windows client is missing. Build it with scripts\Build-Windows.ps1 first.
     goto failure
 )
+if not exist "%buildDir%\pvz-relay-prototype.exe" (
+    echo The matching relay server executable is missing. Build it with scripts\Build-Windows.ps1.
+    goto failure
+)
 if not exist "%resources%\main.pak" (
     echo Chinese game resources are missing. See docs\i18n_plan.md.
     goto failure

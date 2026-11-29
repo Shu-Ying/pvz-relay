@@ -1,0 +1,516 @@
+use std::time::{Duration, Instant};
+
+use crate::room_service::{RoomSettings, RoomState};
+
+fn room(settings: &[&str]) -> (RoomState, Instant) {
+    let now = Instant::now();
+    let mut room = RoomState::new(
+        "room-id".into(),
+        "host-secret".into(),
+        RoomSettings::parse(settings).unwrap(),
+        now,
+    );
+    assert_eq!(
+        room.handshake(
+            1,
+            true,
+            &[
+                "HOST",
+                "4",
+                "room-id",
+                "host-secret",
+                "host-key",
+                "host-id",
+                "0",
+                "486f7374"
+            ],
+            now
+        ),
+        Ok(())
+    );
+    (room, now)
+}
+
+fn join(
+    room: &mut RoomState,
+    token: u64,
+    key: &str,
+    identity: &str,
+    pass: &str,
+    now: Instant,
+) -> Result<(), &'static str> {
+    room.handshake(
+        token,
+        false,
+        &[
+            "JOIN",
+            "4",
+            "room-id",
+            key,
+            identity,
+            "1",
+            "4775657374",
+            pass,
+        ],
+        now,
+    )
+}
+
+fn command(room: &mut RoomState, token: u64, command: &str, now: Instant) -> String {
+    room.command(
+        token,
+        &command.split_ascii_whitespace().collect::<Vec<_>>(),
+        now,
+        |_| panic!("unexpected bind"),
+    )
+}
+
+fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
+    for &token in guests {
+        assert_eq!(command(room, token, "READY 1", now), "OK\n");
+    }
+    assert_eq!(command(room, 1, "START", now), "OK\n");
+    for token in [1].iter().chain(guests) {
+        assert_eq!(command(room, *token, "LOAD 1", now), "OK\n");
+    }
+    for token in [1].iter().chain(guests) {
+        assert_eq!(command(room, *token, "PICK 1", now), "OK\n");
+    }
+}
+
+#[test]
+fn room_service_validates_room_password_and_hides_it_from_guests() {
+    let (mut room, now) = room(&["2", "1", "27015", "e688bf", "7077"]);
+    assert_eq!(
+        room.discovery().as_deref(),
+        Some("PVZ_RELAY_ROOM 4 room-id 27015 2 1 1 1 e688bf 486f7374")
+    );
+    assert_eq!(
+        join(&mut room, 2, "guest-key", "guest-id", "-", now),
+        Err("PASSWORD")
+    );
+    assert_eq!(
+        join(&mut room, 2, "guest-key", "guest-id", "7077", now),
+        Ok(())
+    );
+    assert_eq!(
+        join(&mut room, 3, "other-key", "other-id", "7077", now),
+        Err("FULL")
+    );
+    assert!(
+        command(&mut room, 1, "SYNC", now)
+            .contains("ROOM W 0 2 1 27015 1 1 1 0 0 e688bf room-id 7077 R\n")
+    );
+    assert!(
+        command(&mut room, 2, "SYNC", now)
+            .contains("ROOM W 0 2 1 27015 1 2 1 0 0 e688bf room-id - R\n")
+    );
+}
+
+#[test]
+fn room_service_syncs_avatar_changes_for_each_member_and_preserves_them_on_resume() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AVATAR 4", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "AVATAR 3", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "AVATAR 0", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "AVATAR 5", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 2, "AVATAR 1 2", now), "ERR COMMAND\n");
+
+    for token in [1, 2] {
+        let snapshot = command(&mut room, token, "SYNC", now);
+        assert!(snapshot.contains("MEMBER 1 1 1 0 4 486f7374\n"));
+        assert!(snapshot.contains("MEMBER 2 2 1 1 0 4775657374\n"));
+    }
+
+    room.disconnect(2, now);
+    room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now)
+        .unwrap();
+    assert_eq!(command(&mut room, 2, "AVATAR 2", now), "ERR SESSION\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains("MEMBER 2 2 1 0 0 4775657374\n"));
+}
+
+#[test]
+fn room_service_preserves_swap_target_readiness_and_blocks_start_on_unready_guest() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "key-two", "guest-two", "-", now).unwrap();
+    join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
+    assert_eq!(command(&mut room, 1, "MOVE 4", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "SWAP 3 3", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "SWAPREPLY 1 2", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    assert!(snapshot.contains("MEMBER 2 3 1 1 1 4775657374\n"));
+    assert!(snapshot.contains("MEMBER 3 2 1 0 1 4775657374\n"));
+    assert!(snapshot.contains("ROOM W 0 4 0 27015 0 4 4 0 0 - room-id - R\n"));
+    assert_eq!(command(&mut room, 1, "START", now), "ERR READY\n");
+}
+
+#[test]
+fn room_service_does_not_apply_a_stale_targeted_command_to_a_replacement_member() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "old-key", "old-guest", "-", now).unwrap();
+    join(&mut room, 3, "peer-key", "peer-guest", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    join(&mut room, 4, "new-key", "new-guest", "-", now).unwrap();
+    assert_eq!(command(&mut room, 1, "KICK 2 2", now), "ERR SEAT\n");
+    assert_eq!(command(&mut room, 3, "SWAP 2 2", now), "ERR SEAT\n");
+    assert_eq!(command(&mut room, 3, "SWAP 2 4", now), "OK\n");
+    assert_eq!(command(&mut room, 4, "SWAPREPLY 1 3", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "KICK 3 4", now), "OK\n");
+    assert_eq!(command(&mut room, 4, "PING", now), "ERR KICKED\n");
+}
+
+#[test]
+fn room_service_allows_disjoint_swaps_and_validates_the_requester_on_reply() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    for (token, key, id) in [
+        (2, "key-two", "guest-two"),
+        (3, "key-three", "guest-three"),
+        (4, "key-four", "guest-four"),
+    ] {
+        join(&mut room, token, key, id, "-", now).unwrap();
+    }
+    assert_eq!(command(&mut room, 1, "SWAP 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "SWAP 4 4", now), "OK\n");
+    assert!(
+        command(&mut room, 2, "SYNC", now).contains("ROOM W 0 4 0 27015 0 2 1 1 2 - room-id - R\n")
+    );
+    assert!(
+        command(&mut room, 4, "SYNC", now).contains("ROOM W 0 4 0 27015 0 4 1 3 4 - room-id - R\n")
+    );
+    assert_eq!(command(&mut room, 2, "SWAPREPLY 1 3", now), "ERR SWAP\n");
+    assert_eq!(command(&mut room, 2, "SWAPREPLY 1 1", now), "OK\n");
+    assert_eq!(command(&mut room, 4, "SWAPREPLY 1 3", now), "OK\n");
+}
+
+#[test]
+fn room_service_local_port_transaction_requires_host_alone_and_preserves_config_on_failure() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    let update = ["CONFIG", "3", "2", "27022", "4e6577", "7077"];
+    assert_eq!(
+        room.command(1, &update, now, |port| {
+            assert_eq!(port, 27022);
+            Err("PORT")
+        }),
+        "ERR PORT\n"
+    );
+    assert!(
+        command(&mut room, 1, "SYNC", now).contains("ROOM W 0 2 0 27015 0 1 1 0 0 - room-id - R\n")
+    );
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(
+        room.command(1, &update, now, |_| panic!("occupied room cannot rebind")),
+        "ERR PORT\n"
+    );
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    assert_eq!(room.command(1, &update, now, |_| Ok(())), "OK\n");
+    assert_eq!(room.control_port("room-id", now), Ok(27022));
+    assert_eq!(room.control_port("previous-room", now), Err("CLOSED"));
+    assert!(
+        command(&mut room, 1, "SYNC", now)
+            .contains("ROOM W 0 3 2 27022 1 1 1 0 0 4e6577 room-id 7077 R\n")
+    );
+    assert_eq!(command(&mut room, 1, "CLOSE", now), "CLOSED\n");
+    assert_eq!(room.control_port("room-id", now), Err("CLOSED"));
+}
+
+#[test]
+fn room_service_reconnect_replaces_socket_and_kick_blocks_the_identity_until_start() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(
+        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now),
+        Ok(())
+    );
+    room.disconnect(2, now);
+    assert_eq!(command(&mut room, 3, "PING", now), "PONG\n");
+    assert_eq!(command(&mut room, 2, "PING", now), "ERR SESSION\n");
+    assert_eq!(command(&mut room, 1, "KICK 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "PING", now), "ERR KICKED\n");
+    assert_eq!(
+        join(&mut room, 4, "fresh-key", "guest-id", "-", now),
+        Err("KICKED")
+    );
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "CANCEL 1", now), "OK\n");
+    assert_eq!(
+        join(&mut room, 4, "fresh-key", "guest-id", "-", now),
+        Ok(())
+    );
+}
+
+#[test]
+fn room_service_retries_an_initial_host_handshake_only_for_the_original_local_host() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    let hello = [
+        "HOST",
+        "4",
+        "room-id",
+        "host-secret",
+        "host-key",
+        "host-id",
+        "0",
+        "486f7374",
+    ];
+    let mut wrong_identity = hello;
+    wrong_identity[5] = "someone-else";
+    assert_eq!(
+        room.handshake(2, true, &wrong_identity, now),
+        Err("HOST_BUSY")
+    );
+    assert_eq!(room.handshake(2, false, &hello, now), Err("NOT_HOST"));
+    assert_eq!(room.handshake(2, true, &hello, now), Ok(()));
+    room.disconnect(1, now);
+    assert_eq!(command(&mut room, 1, "PING", now), "ERR SESSION\n");
+    assert_eq!(command(&mut room, 2, "PING", now), "PONG\n");
+}
+
+#[test]
+fn room_service_retries_an_initial_guest_handshake_with_its_original_membership() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "7077"]);
+    join(&mut room, 2, "guest-key", "guest-id", "7077", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    room.disconnect(2, now);
+    assert_eq!(
+        command(&mut room, 1, "CONFIG 2 0 27015 - 6e6577", now),
+        "OK\n"
+    );
+    assert_eq!(
+        join(&mut room, 3, "guest-key", "guest-id", "7077", now),
+        Ok(())
+    );
+    assert_eq!(
+        join(&mut room, 4, "other-key", "guest-id", "6e6577", now),
+        Err("SESSION")
+    );
+    assert_eq!(
+        join(&mut room, 4, "host-key", "host-id", "6e6577", now),
+        Err("SESSION")
+    );
+    room.disconnect(2, now);
+    assert!(command(&mut room, 3, "SYNC", now).contains("MEMBER 2 2 1 0 1 4775657374\n"));
+}
+
+#[test]
+fn room_service_load_deadline_returns_to_waiting_and_invalidates_commands() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
+    for second in [5, 10, 15, 20, 25] {
+        let heartbeat = now + Duration::from_secs(second);
+        assert_eq!(command(&mut room, 1, "PING", heartbeat), "PONG\n");
+        assert_eq!(command(&mut room, 2, "PING", heartbeat), "PONG\n");
+    }
+    let expired = now + Duration::from_secs(30);
+    assert_eq!(command(&mut room, 1, "SYNC", expired), "ERR LOAD_TIMEOUT\n");
+    assert_eq!(
+        command(&mut room, 2, "LOAD 1", expired),
+        "ERR LOAD_TIMEOUT\n"
+    );
+    assert!(
+        command(&mut room, 1, "SYNC", expired)
+            .contains("ROOM W 0 2 0 27015 0 1 1 0 0 - room-id - R\n")
+    );
+    assert_eq!(command(&mut room, 1, "START", expired), "ERR READY\n");
+}
+
+#[test]
+fn room_service_leaving_battle_drops_incoming_and_preserves_accepted_outbound() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "key-two", "guest-two", "-", now).unwrap();
+    join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+    assert_eq!(
+        command(&mut room, 1, "M 1 BREACH 10 0 0 20 0 0", now),
+        "BREACHED 10\n"
+    );
+    assert_eq!(
+        command(&mut room, 2, "M 1 BREACH 20 0 0 20 0 0", now),
+        "BREACHED 20\n"
+    );
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    assert!(!command(&mut room, 3, "SYNC", now).contains("ZOMBIE 1 10"));
+    assert!(command(&mut room, 3, "SYNC", now).contains("ZOMBIE 2 20 0 0 20 0 0"));
+    assert_eq!(
+        command(&mut room, 1, "M 1 BREACH 11 0 0 20 0 0", now),
+        "BREACHED 11\n"
+    );
+    assert!(command(&mut room, 3, "SYNC", now).contains("ZOMBIE 1 11 0 0 20 0 0"));
+    assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
+    assert_eq!(
+        command(&mut room, 1, "M 1 BREACH 12 0 0 20 0 0", now),
+        "BREACHED 12\n"
+    );
+    assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 0 D 3 1---\n"));
+}
+
+#[test]
+fn room_service_keeps_used_mower_rows_across_successive_defender_departures() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "key-two", "guest-two", "-", now).unwrap();
+    join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+
+    assert_eq!(command(&mut room, 2, "M 1 MOWERS 2", now), "ERR SEAT\n");
+    assert_eq!(command(&mut room, 3, "M 1 MOWERS 32", now), "ERR INVALID\n");
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 3, "M 1 MOWERS 4", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 4\n"));
+    assert_eq!(command(&mut room, 2, "M 1 MOWERS 8", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 12\n"));
+
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0", now), "OK\n");
+    let next = now + Duration::from_secs(5);
+    assert_eq!(command(&mut room, 1, "START", next), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC", next);
+    assert!(snapshot.contains("ROOM L 2 "));
+    assert!(snapshot.contains("room-id - R\n"));
+}
+
+#[test]
+fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    assert_eq!(
+        command(&mut room, 1, "PING", now + Duration::from_secs(5)),
+        "PONG\n"
+    );
+    assert!(
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(6)).contains("STATE 0 1 R 0 10\n")
+    );
+    for second in [11, 16, 21, 26, 31] {
+        assert_eq!(
+            command(&mut room, 1, "PING", now + Duration::from_secs(second)),
+            "PONG\n"
+        );
+    }
+    assert!(
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(36))
+            .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A\n")
+    );
+    assert_eq!(
+        room.handshake(
+            3,
+            false,
+            &["RESUME", "4", "room-id", "guest-key"],
+            now + Duration::from_secs(36)
+        ),
+        Err("SESSION")
+    );
+    assert_eq!(
+        command(&mut room, 1, "M 2 CLEAR 0", now + Duration::from_secs(36)),
+        "ERR MATCH\n"
+    );
+    assert!(
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(41))
+            .contains("ROOM W 0 2 0 27015 0 1 1 0 0 - room-id - R\n")
+    );
+    assert_eq!(
+        join(
+            &mut room,
+            3,
+            "new-key",
+            "new-guest",
+            "-",
+            now + Duration::from_secs(41)
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn room_service_blocks_a_new_last_seat_breach_until_reconnect_without_losing_receipts() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    assert_eq!(command(&mut room, 1, "MOVE 4", now), "OK\n");
+    join(&mut room, 2, "key-two", "guest-two", "-", now).unwrap();
+    join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+    let prior = "M 1 BREACH 9 0 0 20 0 0";
+    let last_seat = "M 1 BREACH 10 0 0 20 0 0";
+    assert_eq!(command(&mut room, 3, prior, now), "BREACHED 9\n");
+    room.disconnect(2, now);
+    assert_eq!(command(&mut room, 3, prior, now), "BREACHED 9\n");
+    assert_eq!(command(&mut room, 1, "M 1 ACKZ 2 9", now), "OK\n");
+    assert_eq!(command(&mut room, 1, last_seat, now), "REJECT 10\n");
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 1", now), "RETRY\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("STATE 0 1 R 1 01-1\n"));
+    assert_eq!(
+        room.handshake(4, false, &["RESUME", "4", "room-id", "key-two"], now),
+        Ok(())
+    );
+    assert_eq!(command(&mut room, 1, last_seat, now), "BREACHED 10\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 0 D 2 11-1\n"));
+}
+
+#[test]
+fn room_service_selection_releases_when_a_picked_player_resumes() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "PICK 1", now), "OK\n");
+    room.disconnect(2, now);
+    assert_eq!(command(&mut room, 1, "PICK 1", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("ROOM C 1 "));
+    assert_eq!(
+        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now),
+        Ok(())
+    );
+    assert!(command(&mut room, 1, "SYNC", now).contains("ROOM P 1 "));
+}
+
+#[test]
+fn room_service_reconnect_preserves_a_members_manual_pause() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    assert_eq!(command(&mut room, 2, "M 1 PAUSE 1", now), "OK\n");
+    room.disconnect(2, now);
+    assert_eq!(
+        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now),
+        Ok(())
+    );
+    assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 1 R 0 11\n"));
+    assert_eq!(command(&mut room, 3, "M 1 PAUSE 0", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 0 R 0 11\n"));
+}
+
+#[test]
+fn room_service_waiting_reservation_keeps_the_trailing_seat_until_expiration() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "MOVE 4", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    room.disconnect(2, now);
+    assert_eq!(command(&mut room, 1, "START", now), "ERR READY\n");
+    assert_eq!(
+        command(&mut room, 1, "CONFIG 3 0 27015 - -", now),
+        "ERR CAPACITY\n"
+    );
+    assert!(command(&mut room, 1, "SYNC", now).contains("MEMBER 4 2 0 0 1 4775657374\n"));
+    for second in [5, 10] {
+        assert_eq!(
+            command(&mut room, 1, "PING", now + Duration::from_secs(second)),
+            "PONG\n"
+        );
+    }
+    let expired = now + Duration::from_secs(15);
+    assert_eq!(
+        command(&mut room, 1, "CONFIG 3 0 27015 - -", expired),
+        "OK\n"
+    );
+    assert_eq!(
+        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], expired),
+        Err("SESSION")
+    );
+}

@@ -21,7 +21,7 @@ Steam 游戏资源保存在 Git 忽略的 `local/`。项目设计和联机路线
 
 构建脚本使用 Visual Studio 2026 的 MSVC x64、CMake 和 vcpkg。依赖由客户端的 `vcpkg.json` 和 `vcpkg-configuration.json` 指定，首次构建需要联网下载。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
 
-从仓库根目录执行 `scripts\Build-Windows.ps1` 后，生成的 Visual Studio 解决方案位于 `build/windows/pvz-portable.slnx`，默认 Release 可执行文件位于 `build/windows/Release/pvz-portable.exe`。启动步骤见[项目 README](../README.md)。
+从仓库根目录执行 `scripts\Build-Windows.ps1` 后，生成的 Visual Studio 解决方案位于 `build/windows/pvz-portable.slnx`。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
 
 ## 运行 Rust 接力原型
 
@@ -38,7 +38,7 @@ cargo test --offline --manifest-path server/Cargo.toml
 
 ## 单台 Windows PC 双开
 
-首轮联调目标是在同一台 PC 上连接两个游戏客户端。启动 Rust 原型的 TCP 监听后，可在各客户端点「冒险游戏」进入大厅，再选择「联机直连」，分别加入座位 1 和 2。地址和端口设置见[联机直连](playing.md#联机直连)。
+正式房间流程可用 [Play-Lobby-Dual.bat](../Play-Lobby-Dual.bat) 双开验证。两个窗口使用独立存档。一端在大厅建房，另一端发现并加入，完整操作见[局域网联机](playing.md#局域网联机)。
 
 重新编译 Windows 客户端后，在 [Verify-Relay.bat](../Verify-Relay.bat) 中按 `Y`，会在 `127.0.0.1:27015` 启动服务端并启动两个客户端，自动加入同一场对局。也可从仓库根目录运行 `./scripts/Run-Relay.ps1`。两个窗口分别用 `local/relay-test/seat-1/` 和 `seat-2/` 保存数据。重开前关闭两个客户端及服务端窗口。
 
@@ -46,7 +46,7 @@ cargo test --offline --manifest-path server/Cargo.toml
 | --- | --- |
 | 座位 1 按 `F11` | 座位 2 第三行右侧出现一只残血铁桶，两边继续作战。 |
 | 任一窗口点右上角菜单，或按 `F7`、空格 | 菜单打开，全队暂停。关闭菜单解除该玩家的暂停。 |
-| 点队友头像，或按 `F8` / `F9` 选人后按 `F10` | 发送方扣 100，指定队友收到一枚 80 点大阳光。拾取才入账。 |
+| 按队友头像旁标出的 `F8` 或 `F9` | 发送方扣 100，对应队友收到一枚 80 点大阳光。拾取才入账。 |
 | 座位 2 按 `F11` | 末座突破，两边停止战斗。服务端输出 `Defeat`。 |
 
 运行过 Windows 开发版启动脚本后，可分别从两个 PowerShell 窗口在仓库根目录启动。两个实例共用资源，每个实例使用独立的存档目录。下例以英文资源为例。
@@ -61,11 +61,11 @@ $repo = (Get-Location).Path
 & "$repo\local\windows\pvz-portable-dev.exe" -windowed "-resdir=$repo\local\en-US" "-savedir=$repo\local\relay-test\seat-2"
 ```
 
-## 局域网联机
+## V3 原型近端联调
 
-单机三开可运行 `./scripts/Run-Relay.ps1 -Players 3`。在座位 1 点座位 2 的头像，确认 2 的草坪出现相应阳光，座位 3 没有这笔掉落。服务端及所有游戏窗口要使用同版本。
+单机三开可运行 `./scripts/Run-Relay.ps1 -Players 3`。在座位 1 按座位 2 头像旁的 `F8`，确认 2 的草坪出现相应阳光，座位 3 没有这笔掉落。服务端及所有游戏窗口要使用同版本。
 
-两台 Windows 电脑接入同一个可信局域网，各自准备新编译的客户端和资源。仅开服电脑需要 Rust。在开服电脑的项目根目录运行：
+V3 调试路径也可以跨两台 Windows 电脑验证。各自准备新编译的客户端和资源，接入同一个可信局域网。仅开服电脑需要 Rust。在开服电脑的项目根目录执行下面的命令。
 
 ```powershell
 cargo run --offline --manifest-path server/Cargo.toml -- --listen 0.0.0.0:27015

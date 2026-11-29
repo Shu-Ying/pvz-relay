@@ -2,6 +2,9 @@ mod network;
 #[cfg(test)]
 mod network_tests;
 mod room;
+mod room_service;
+#[cfg(test)]
+mod room_service_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,17 +82,22 @@ fn sample_zombie() -> Zombie {
 fn main() -> Result<(), Error> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     if !arguments.is_empty() {
-        let (address, seats) = match arguments
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
+        let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let (address, seats) = match arguments.as_slice() {
+            ["--room-service", secret] => {
+                if let Err(error) = room_service::serve(secret) {
+                    eprintln!("Relay room service: {error}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
             ["--listen", address] => (*address, 2),
             ["--listen", address, "--seats", "2"] => (*address, 2),
             ["--listen", address, "--seats", "3"] => (*address, 3),
             _ => {
-                eprintln!("Usage: pvz-relay-prototype [--listen IPv4:port [--seats 2|3]]");
+                eprintln!(
+                    "Usage: pvz-relay-prototype [--listen IPv4:port [--seats 2|3] | --room-service secret]"
+                );
                 std::process::exit(2);
             }
         };

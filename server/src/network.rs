@@ -55,12 +55,12 @@ pub fn serve(listener: TcpListener, seats: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn read_line(reader: &mut BufReader<TcpStream>, line: &mut String) -> io::Result<bool> {
+pub fn read_frame(reader: &mut impl BufRead, line: &mut String, limit: usize) -> io::Result<bool> {
     line.clear();
-    if reader.by_ref().take(257).read_line(line)? == 0 {
+    if reader.by_ref().take((limit + 1) as u64).read_line(line)? == 0 {
         return Ok(false);
     }
-    if line.len() > 256 || !line.ends_with('\n') {
+    if line.len() > limit || !line.ends_with('\n') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid relay frame",
@@ -75,7 +75,7 @@ fn handle(stream: TcpStream, lobby: &Mutex<Lobby>) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    if !read_line(&mut reader, &mut line)? {
+    if !read_frame(&mut reader, &mut line, 256)? {
         return Ok(());
     }
     let parts: Vec<_> = line.split_ascii_whitespace().collect();
@@ -91,7 +91,7 @@ fn handle(stream: TcpStream, lobby: &Mutex<Lobby>) -> io::Result<()> {
 
     let result = (|| {
         reader.get_mut().write_all(b"JOINED\n")?;
-        while read_line(&mut reader, &mut line)? {
+        while read_frame(&mut reader, &mut line, 256)? {
             let parts: Vec<_> = line.split_ascii_whitespace().collect();
             let reply = lobby.lock().unwrap().command(seat, &parts);
             reader.get_mut().write_all(reply.as_bytes())?;
@@ -148,28 +148,7 @@ impl Lobby {
         let reply = match *parts {
             ["SYNC"] => {
                 let mut reply = String::new();
-                if let Ok(deliveries) = room.pending(seat) {
-                    for (id, zombie) in deliveries.into_iter().take(32) {
-                        reply.push_str(&format!(
-                            "ZOMBIE {} {} {} {} {} {} {}\n",
-                            id.seat,
-                            id.sequence,
-                            zombie.kind,
-                            zombie.row,
-                            zombie.body_hp,
-                            zombie.helmet_hp,
-                            zombie.chilled_ticks
-                        ));
-                    }
-                }
-                if let Ok(deliveries) = room.pending_sun(seat) {
-                    for drop in deliveries.into_iter().take(32) {
-                        reply.push_str(&format!(
-                            "SUN {} {} {}\n",
-                            drop.id.seat, drop.id.sequence, drop.amount
-                        ));
-                    }
-                }
+                append_deliveries(room, seat, &mut reply);
                 let roster: String = self
                     .sessions
                     .iter()
@@ -193,81 +172,130 @@ impl Lobby {
                     u8::from(room.is_paused()),
                     room.board_revision(seat).ok()?
                 ));
-                return Some(reply);
+                reply
             }
-            ["PAUSE", held @ ("0" | "1")] => {
-                if room.status() != MatchStatus::Running {
-                    return Some("OK\n".to_owned());
+            _ => return combat_command(room, seat, parts, false, |line| println!("{line}")),
+        };
+        Some(reply)
+    }
+}
+
+pub fn append_deliveries(room: &Room, seat: SeatId, reply: &mut String) {
+    if let Ok(deliveries) = room.pending(seat) {
+        for (id, zombie) in deliveries.into_iter().take(32) {
+            reply.push_str(&format!(
+                "ZOMBIE {} {} {} {} {} {} {}\n",
+                id.seat,
+                id.sequence,
+                zombie.kind,
+                zombie.row,
+                zombie.body_hp,
+                zombie.helmet_hp,
+                zombie.chilled_ticks
+            ));
+        }
+    }
+    if let Ok(deliveries) = room.pending_sun(seat) {
+        for drop in deliveries.into_iter().take(32) {
+            reply.push_str(&format!(
+                "SUN {} {} {}\n",
+                drop.id.seat, drop.id.sequence, drop.amount
+            ));
+        }
+    }
+}
+
+pub fn combat_command(
+    room: &mut Room,
+    seat: SeatId,
+    parts: &[&str],
+    reconnect_hold: bool,
+    log: impl Fn(String),
+) -> Option<String> {
+    let reply = match *parts {
+        ["PAUSE", held @ ("0" | "1")] => {
+            if room.status() != MatchStatus::Running {
+                return Some("OK\n".to_owned());
+            }
+            room.set_pause(seat, Pause::Manual, held == "1").ok()?;
+            log(format!("Seat {seat}: global pause {}", room.is_paused()));
+            "OK\n"
+        }
+        ["BREACH", id, kind, row, body, helmet, chill] => {
+            let sequence = id.parse().ok()?;
+            let zombie = Zombie {
+                kind: kind.parse().ok()?,
+                row: row.parse().ok()?,
+                body_hp: body.parse().ok()?,
+                helmet_hp: helmet.parse().ok()?,
+                chilled_ticks: chill.parse().ok()?,
+            };
+            let id = BreachId { seat, sequence };
+            if reconnect_hold && !room.has_breach_receipt(id) {
+                return Some(format!("REJECT {sequence}\n"));
+            }
+            return Some(match room.report_breach(id, zombie) {
+                Ok(outcome) => {
+                    log(format!("Seat {seat}: breach {sequence}, {outcome:?}"));
+                    format!("BREACHED {sequence}\n")
                 }
-                room.set_pause(seat, Pause::Manual, held == "1").ok()?;
-                println!("Seat {seat}: global pause {}", room.is_paused());
-                "OK\n"
+                Err(_) => format!("REJECT {sequence}\n"),
+            });
+        }
+        ["GIFT", id, to] => {
+            let sequence = id.parse().ok()?;
+            return Some(
+                match room.gift_sun(GiftId { seat, sequence }, to.parse().ok()?) {
+                    Ok(drop) => {
+                        log(format!(
+                            "Seat {seat} sent {} sun to seat {}",
+                            drop.amount, drop.to
+                        ));
+                        format!("GIFTED {sequence}\n")
+                    }
+                    Err(_) => format!("REJECT {sequence}\n"),
+                },
+            );
+        }
+        ["ACKZ", from, id] => {
+            room.acknowledge(
+                seat,
+                BreachId {
+                    seat: from.parse().ok()?,
+                    sequence: id.parse().ok()?,
+                },
+            )
+            .ok()?;
+            log(format!("Seat {seat} applied zombie {from}/{id}."));
+            "OK\n"
+        }
+        ["ACKS", from, id] => {
+            room.acknowledge_sun_spawn(
+                seat,
+                GiftId {
+                    seat: from.parse().ok()?,
+                    sequence: id.parse().ok()?,
+                },
+            )
+            .ok()?;
+            log(format!("Seat {seat} spawned sun {from}/{id}."));
+            "OK\n"
+        }
+        ["CLEAR", revision] => {
+            let revision = revision.parse().ok()?;
+            if reconnect_hold {
+                return Some("RETRY\n".into());
             }
-            ["BREACH", id, kind, row, body, helmet, chill] => {
-                let sequence = id.parse().ok()?;
-                let zombie = Zombie {
-                    kind: kind.parse().ok()?,
-                    row: row.parse().ok()?,
-                    body_hp: body.parse().ok()?,
-                    helmet_hp: helmet.parse().ok()?,
-                    chilled_ticks: chill.parse().ok()?,
-                };
-                return Some(
-                    match room.report_breach(BreachId { seat, sequence }, zombie) {
-                        Ok(outcome) => {
-                            println!("Seat {seat}: breach {sequence}, {outcome:?}");
-                            format!("BREACHED {sequence}\n")
-                        }
-                        Err(_) => format!("REJECT {sequence}\n"),
-                    },
-                );
-            }
-            ["GIFT", id, to] => {
-                let sequence = id.parse().ok()?;
-                return Some(
-                    match room.gift_sun(GiftId { seat, sequence }, to.parse().ok()?) {
-                        Ok(drop) => {
-                            println!("Seat {seat} sent {} sun to seat {}", drop.amount, drop.to);
-                            format!("GIFTED {sequence}\n")
-                        }
-                        Err(_) => format!("REJECT {sequence}\n"),
-                    },
-                );
-            }
-            ["ACKZ", from, id] => {
-                room.acknowledge(
-                    seat,
-                    BreachId {
-                        seat: from.parse().ok()?,
-                        sequence: id.parse().ok()?,
-                    },
-                )
-                .ok()?;
-                println!("Seat {seat} applied zombie {from}/{id}.");
-                "OK\n"
-            }
-            ["ACKS", from, id] => {
-                room.acknowledge_sun_spawn(
-                    seat,
-                    GiftId {
-                        seat: from.parse().ok()?,
-                        sequence: id.parse().ok()?,
-                    },
-                )
-                .ok()?;
-                println!("Seat {seat} spawned sun {from}/{id}.");
-                "OK\n"
-            }
-            ["CLEAR", revision] => match room.report_clear(seat, revision.parse().ok()?) {
+            match room.report_clear(seat, revision) {
                 Ok(MatchStatus::Victory) => {
-                    println!("Team victory.");
+                    log("Team victory.".to_owned());
                     "OK\n"
                 }
                 Ok(_) => "OK\n",
                 Err(_) => "RETRY\n",
-            },
-            _ => return None,
-        };
-        Some(reply.to_owned())
-    }
+            }
+        }
+        _ => return None,
+    };
+    Some(reply.to_owned())
 }

@@ -1,13 +1,15 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Release'
+    [string]$Configuration = 'Release',
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'client'
 $build = Join-Path $root 'build\windows'
+$outputDir = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $build $Configuration }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
     throw 'Visual Studio Installer with vswhere is required.'
@@ -36,9 +38,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"
 }
 
-& $cmake --build $build --config $Configuration --parallel
+$buildOptions = @()
+if ($OutputDirectory) {
+    $buildOptions = @('--', "/p:OutDir=$outputDir\")
+}
+& $cmake --build $build --config $Configuration --parallel @buildOptions
 if ($LASTEXITCODE -ne 0) {
     throw "CMake build failed with exit code $LASTEXITCODE"
 }
 
-Write-Output (Join-Path $build "$Configuration\pvz-portable.exe")
+$cargo = (Get-Command cargo -ErrorAction Stop).Source
+$relayTarget = Join-Path $root 'server\target'
+& $cargo build --offline --locked --release --manifest-path (Join-Path $root 'server\Cargo.toml') --target-dir $relayTarget
+if ($LASTEXITCODE -ne 0) {
+    throw "Rust relay build failed with exit code $LASTEXITCODE"
+}
+Copy-Item -LiteralPath (Join-Path $relayTarget 'release\pvz-relay-prototype.exe') -Destination $outputDir -Force
+
+Write-Output (Join-Path $outputDir 'pvz-portable.exe')

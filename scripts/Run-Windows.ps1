@@ -79,7 +79,15 @@ if ($Upstream) {
     $executable = Join-Path $runtime 'pvz-portable-dev.exe'
     if ($ClientExe -or -not $PrepareOnly) {
         if (-not $ClientExe) { $ClientExe = Join-Path $root 'build\windows\Release\pvz-portable.exe' }
-        Copy-Item -LiteralPath $ClientExe -Destination $executable -Force
+        $clientPath = (Resolve-Path -LiteralPath $ClientExe).Path
+        if ($clientPath -ne $executable) {
+            Copy-Item -LiteralPath $clientPath -Destination $executable -Force
+        }
+        $relayExe = Join-Path (Split-Path -Parent $clientPath) 'pvz-relay-prototype.exe'
+        $runtimeRelay = Join-Path $runtime 'pvz-relay-prototype.exe'
+        if ((Test-Path -LiteralPath $relayExe -PathType Leaf) -and $relayExe -ne $runtimeRelay) {
+            Copy-Item -LiteralPath $relayExe -Destination $runtimeRelay -Force
+        }
     }
 }
 

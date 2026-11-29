@@ -74,6 +74,7 @@ pub enum Error {
 
 struct Seat {
     rows: u8,
+    active: bool,
     online: bool,
     pauses: BTreeSet<Pause>,
     pending: Vec<BreachId>,
@@ -103,6 +104,7 @@ impl Room {
             .iter()
             .map(|&rows| Seat {
                 rows,
+                active: true,
                 online: true,
                 pauses: BTreeSet::new(),
                 pending: Vec::new(),
@@ -139,9 +141,14 @@ impl Room {
         {
             return Err(Error::InvalidZombie);
         }
-        let to = from + 1;
-        let outcome = match self.seats.get_mut(to) {
-            Some(destination) => {
+        let outcome = match self
+            .seats
+            .iter_mut()
+            .enumerate()
+            .skip(from + 1)
+            .find(|(_, seat)| seat.active)
+        {
+            Some((to, destination)) => {
                 if zombie.row >= destination.rows {
                     return Err(Error::IncompatibleRow {
                         to: to + 1,
@@ -162,6 +169,10 @@ impl Room {
         self.seats[from].cleared = false;
         self.receipts.insert(id, Receipt { zombie, outcome });
         Ok(outcome)
+    }
+
+    pub fn has_breach_receipt(&self, id: BreachId) -> bool {
+        self.receipts.contains_key(&id)
     }
 
     pub fn pending(&self, seat: SeatId) -> Result<Vec<(BreachId, &Zombie)>, Error> {
@@ -207,9 +218,7 @@ impl Room {
             return Err(Error::PendingRelays);
         }
         board.cleared = true;
-        if self.seats.iter().all(|seat| seat.cleared) {
-            self.status = MatchStatus::Victory;
-        }
+        self.check_victory();
         Ok(self.status)
     }
 
@@ -263,11 +272,31 @@ impl Room {
     }
 
     pub fn set_online(&mut self, seat: SeatId, online: bool) -> Result<(), Error> {
-        let index = Self::seat_index(seat, self.seats.len())?;
-        self.seats[index].online = online;
+        self.set_match_online(seat, online)?;
         if !online {
-            self.seats[index].pauses.clear();
+            self.seats[seat - 1].pauses.clear();
         }
+        Ok(())
+    }
+
+    pub fn set_match_online(&mut self, seat: SeatId, online: bool) -> Result<(), Error> {
+        let index = Self::seat_index(seat, self.seats.len())?;
+        if !self.seats[index].active {
+            return Err(Error::UnknownSeat);
+        }
+        self.seats[index].online = online;
+        Ok(())
+    }
+
+    pub fn remove_seat(&mut self, seat: SeatId) -> Result<(), Error> {
+        let index = Self::seat_index(seat, self.seats.len())?;
+        let slot = &mut self.seats[index];
+        slot.active = false;
+        slot.online = false;
+        slot.pauses.clear();
+        slot.pending.clear();
+        slot.pending_sun.clear();
+        self.check_victory();
         Ok(())
     }
 
@@ -289,6 +318,14 @@ impl Room {
 
     pub fn status(&self) -> MatchStatus {
         self.status
+    }
+
+    fn check_victory(&mut self) {
+        if self.status == MatchStatus::Running
+            && self.seats.iter().all(|seat| !seat.active || seat.cleared)
+        {
+            self.status = MatchStatus::Victory;
+        }
     }
 
     fn require_online(&self, index: usize) -> Result<(), Error> {
