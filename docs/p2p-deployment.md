@@ -7,8 +7,8 @@ Windows 房主的 Rust 进程运行房间和对局。`pvz-relay-signaling` 可�
 Windows 和 Android 使用同一个仓库版本并初始化 `client` 子模块。构建时写入根目录 `VERSION`、根仓库提交和客户端提交作为跨网版本标识，两端必须一致。无 Git 元数据的源码包需要在两端构建前将 `PVZ_RELAY_BUILD_VERSION` 设为同一个标识。
 
 - **Windows 打包端**运行 `./scripts/Build-Windows.ps1`。默认输出在 `build/windows/Release/`，运行时将 `pvz-portable.exe` 和 `pvz-relay-prototype.exe` 放在同一目录。首次构建会下载 Rust 依赖。
-- **Windows 一键发布**准备两端工具链和 `local/zh-CN/` 后，从根目录运行 `./scripts/Build-Release.ps1`，或双击 `Build-Release.bat`。Windows 客户端 ZIP、Android APK 和 Windows Server 信令 EXE 一起输出到根目录 `release/`。两个客户端产物均内置游戏资源。 [资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)
-- **Android 打包端**在 Android SDK、NDK、CMake 和 vcpkg 已就绪的环境中执行 `rustup target add aarch64-linux-android`，并设置 `VCPKG_ROOT` 和 `ANDROID_NDK`。在 `client/android/` 运行 `./gradlew :app:assembleDebug --no-daemon`，Windows 使用 `gradlew.bat`。产物为 `app/build/outputs/apk/debug/app-debug.apk`，Rust 已链接到原生客户端。上游客户端的独立源码树会沿用原生 C++ 构建路径。 [CI 工具链配置](../.github/workflows/ci-release.yml)
+- **Windows 一键发布**准备两端工具链、`local/zh-CN/` 和 [Android 发布签名](../README.md#android-发布签名)后，从根目录运行 `./scripts/Build-Release.ps1`，或双击 `Build-Release.bat`。Windows 客户端 ZIP、Android APK、Windows Server 信令 EXE 和 TURN EXE 一起输出到根目录 `release/`。两个客户端产物均内置游戏资源。 [资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)
+- **Android 打包端**在 Android SDK、NDK、CMake 和 vcpkg 已就绪的环境中执行 `rustup target add aarch64-linux-android`，并设置 `VCPKG_ROOT` 和 `ANDROID_NDK`。按 [Android 发布签名](../README.md#android-发布签名) 配置项目密钥，再在 `client/android/` 运行 `./gradlew :app:assembleDebug --no-daemon --no-configuration-cache`，Windows 使用 `gradlew.bat`。产物为 `app/build/outputs/apk/debug/app-debug.apk`，Rust 已链接到原生客户端。上游客户端的独立源码树会沿用原生 C++ 构建路径。 [CI 工具链配置](../.github/workflows/ci-release.yml)
 - **Linux 部署端**可从对应 GitHub Actions 运行下载 `pvz-relay-signaling-linux-x64`，将文件命名为 `pvz-relay-signaling` 后执行 `chmod +x pvz-relay-signaling`。也可以在目标 Linux 发行版或容器中用下面的命令构建，产物位于 `server/target/release/pvz-relay-signaling`。
 
 ```bash
@@ -78,13 +78,13 @@ location = /healthz {
 
 ### Windows Server 自建 `pvz-turn`
 
-在有 Rust MSVC 工具链的 Windows 电脑上，从仓库根目录构建独立的 TURN 程序。
+一键发布后，将 `release/pvz-turn-<版本>.exe` 复制到 Windows Server，并命名为 `pvz-turn.exe`。也可以在有 Rust MSVC 工具链的 Windows 电脑上，从仓库根目录单独构建：
 
 ```powershell
 cargo build --manifest-path server/Cargo.toml --locked --release --target x86_64-pc-windows-msvc --target-dir server/target --features turn-server --bin pvz-turn
 ```
 
-将 `server/target/x86_64-pc-windows-msvc/release/pvz-turn.exe` 复制到 Windows Server。为 TURN 域名配置指向该服务器公网 IPv4 的 DNS A 记录。把以下内容保存为 EXE 同目录的 UTF-8 `pvz-turn.json`，并替换示例公网 IP、realm 和密钥。限制配置文件的读取权限。
+单独构建的产物位于 `server/target/x86_64-pc-windows-msvc/release/pvz-turn.exe`。为 TURN 域名配置指向该服务器公网 IPv4 的 DNS A 记录。把以下内容保存为 EXE 同目录的 UTF-8 `pvz-turn.json`，并替换示例公网 IP、realm 和密钥。限制配置文件的读取权限。
 
 ```json
 {
@@ -157,23 +157,30 @@ Windows 和 Android 自动使用固定的信令地址。旧配置里的 `signali
 ```
 
 - **Windows**默认路径为 `%APPDATA%\io.github.wszqkzqk\PvZPortable\relay-p2p.json`。使用 `-savedir` 时放在指定目录。`Play-Lobby-Dual.bat` 的两个存档为 `local/relay-test/seat-1/` 和 `seat-2/`。
-- **Android**默认路径为 `Android/data/io.github.wszqkzqk.pvzportable/files/relay-p2p.json`。安装 APK 并打开一次游戏。下面的命令通过已授权的 ADB 将本机文件复制到当前手机用户的应用目录。运行 `adb logcat -s PvZPortable:I` 可在 `App data dir` 行看到实际目录，按设备输出替换示例路径。
+- **Android**正式包的默认路径为 `Android/data/io.github.shuying.pvzrelay/files/relay-p2p.json`，调试包使用带 `.debug` 后缀的包名。安装调试 APK 并打开一次游戏后，可通过以下 ADB 命令复制配置。`run-as` 适用于调试包。运行 `adb logcat -s PvZPortable:I` 后，可在 `App data dir` 行看到实际目录。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Get-Content -Raw -Encoding UTF8 .\relay-p2p.json |
-    adb shell -T 'run-as io.github.wszqkzqk.pvzportable tee /sdcard/Android/data/io.github.wszqkzqk.pvzportable/files/relay-p2p.json >/dev/null'
+    adb shell -T 'run-as io.github.shuying.pvzrelay.debug tee /sdcard/Android/data/io.github.shuying.pvzrelay.debug/files/relay-p2p.json >/dev/null'
 ```
 
 `app_version` 可为同一批联调构建显式指定版本。基于同一 Git 提交反复联调未提交的改动时，各批使用不同标识，且同一批的 Windows 和 Android 使用相同标识。若使用自己的 ICE 服务，`ice_servers` 接受如 `[{"urls":["stun:turn.example.com:3478"]}]` 的数组。添加 TURN 时在对应项提供临时 `username` 和 `credential`。客户端优先使用配置中对应类型的 ICE 地址。
 
 Windows 可以在启动客户端前设置 `PVZ_RELAY_P2P_MODE`、`PVZ_RELAY_APP_VERSION`、`PVZ_RELAY_ICE_SERVERS`，对应字段以环境变量为准，最后一项接受 JSON 数组。每次改配置后重启客户端再建房或入房。
 
+## 观战流量
+
+观战草坪快照由 Windows 房主按需转发。信令只负责协商，直连快照也不会经过 TURN。每条连接以实际选中的 ICE 候选对判定，任一端使用 Relay 候选即计入 TURN 档。混合房间按发布者和各观看者的实际链路分别计入对应预算。
+
+LAN 和 WebRTC 直连最多采样 60 FPS，单发布者上行 400 KiB/s，房主同档总出站 1.25 MiB/s。TURN 最多采样 30 FPS，单发布者上行 140 KiB/s，房主同档总出站 200 KiB/s。以上为应用层限额，公网服务器的月流量以部署端账单或监控为准。 [限速与观战验收](teammate-spectating.md#当前链路限速)
+
 ## 收集跨网连接日志
 
 使用同一批客户端构建。**Windows 房主**保留出错时的 Clash 和 TUN 设置，重新启动游戏并创建跨网房间。**Android 玩家**保持蜂窝数据，尝试加入一次。看到结果后退出游戏，再收集同一次连接的日志。
 
 - **Windows 房主**发送 `%APPDATA%\io.github.wszqkzqk\PvZPortable\relay-network.log`。使用 `-savedir` 时，在指定的存档目录取同名文件。
+- **Windows x64 Release 加入端**在同一存档位置取 `relay-network-join.log`。可用无密码和加锁房分别验证 Windows 跨网加入。
 - **Android 玩家**长按桌面上的游戏图标，打开「管理数据」，点「导出联机日志」，选择保存位置并发送导出的文件。
 - **信令部署端**若已更新信令程序，可同时提供对应时段的服务标准错误日志。两端日志可以独立用于诊断。
 
@@ -184,7 +191,7 @@ Android 游戏进程和 Windows 房间服务进程各自在首次写入时覆盖
 1. **部署端**确认 `https://pvz.diuse.work/healthz` 返回 200，开启 TURN 供回退验证。**Windows 端**连接家庭宽带，**Android 端**关闭 Wi-Fi 并使用移动数据。两端使用同一批构建并启动配套游戏资源。 [游戏资源与安装](playing.md)
 2. **Windows 房主**进入「冒险游戏 → 创建房间」，将「房间类型」保持为默认「跨网房间」，创建 2 座房。**Android 玩家**点「冒险游戏」，在「跨网房间」列表选中该房间，再点「加入房间」。有房间密码时在弹窗输入后提交。预期双方进入同一个等待室。
 3. **Android 玩家**点准备，**Windows 房主**点开始。双方完成开局选择和草坪准备，检查赠送阳光、僵尸接力、暂停和结算在两个网络间同步。
-4. **Android 玩家**在战斗中把游戏切到后台 5 秒，回到前台后验证原座位、草坪和操作状态。另测关闭移动数据使对局断线，再在重连时限内恢复数据，确认双方继续原对局。保持断线超过 30 秒时，对局应中止。
+4. **Android 玩家**在战斗中把游戏切到后台 5 秒，回到前台后验证原座位、草坪和操作状态。另测关闭移动数据使对局断线，再在重连时限内恢复数据，确认双方继续原对局。Android 队友在战斗中断线超过 30 秒时，本局中止，在线玩家随后返回等待室。若断线超时的是房主，房间关闭。
 5. **部署端**重启信令服务，**Windows 房主**保持游戏在线。等待室重新出现后，**Android 玩家**可以从列表加入，已开局的队友仍可在重连时限内恢复原座位。
 6. **Windows 双开**运行 `Play-Lobby-Dual.bat`。两个窗口进入「冒险游戏」，房主新建房时把「房间类型」切到「局域网房间」。预期另一窗口可在大厅发现并加入。
 

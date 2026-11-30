@@ -82,11 +82,17 @@ if ($LASTEXITCODE -ne 0) {
     throw "Windows signaling build failed with exit code $LASTEXITCODE."
 }
 
+& cargo build --manifest-path $manifest --locked --release --features turn-server --bin pvz-turn `
+    --target $windowsTarget --target-dir $cargoTarget
+if ($LASTEXITCODE -ne 0) {
+    throw "Windows TURN build failed with exit code $LASTEXITCODE."
+}
+
 $windowsVcpkg = $env:VCPKG_ROOT
 Push-Location -LiteralPath $android
 try {
     $env:VCPKG_ROOT = $androidVcpkg
-    & $gradle ':app:assembleDebug' '--no-daemon' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
+    & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
     if ($LASTEXITCODE -ne 0) {
         throw "Android build failed with exit code $LASTEXITCODE."
     }
@@ -95,13 +101,14 @@ try {
     Pop-Location
 }
 
-$apk = Join-Path $android 'app\build\outputs\apk\debug\app-debug.apk'
+$apk = Join-Path $android 'app\build\outputs\apk\release\app-release.apk'
 $signal = Join-Path $cargoTarget "$windowsTarget\release\pvz-relay-signaling.exe"
+$turn = Join-Path $cargoTarget "$windowsTarget\release\pvz-turn.exe"
 $windowsFiles = @(
     (Join-Path $windows 'pvz-portable.exe')
     (Join-Path $windows 'pvz-relay-prototype.exe')
 )
-foreach ($file in ($windowsFiles + @($apk, $signal))) {
+foreach ($file in ($windowsFiles + @($apk, $signal, $turn))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "Expected build output is missing: $file"
     }
@@ -109,13 +116,14 @@ foreach ($file in ($windowsFiles + @($apk, $signal))) {
 
 $windowsFiles += @(Get-ChildItem -LiteralPath $windows -Filter '*.dll' -File | ForEach-Object { $_.FullName })
 $windowsFiles += @(
-    (Join-Path $root 'client\LICENSE')
-    (Join-Path $root 'client\COPYING')
+    (Join-Path $root 'LICENSE')
+    (Join-Path $root 'COPYING')
 )
 $release = Join-Path $root 'release'
 $windowsName = "pvz-windows-$version.zip"
 $androidName = "pvz-android-$version.apk"
 $signalName = "pvz-windows-server-$version.exe"
+$turnName = "pvz-turn-$version.exe"
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Assert-BundledResources($archive, $packageName) {
@@ -165,12 +173,13 @@ try {
     Move-Item -LiteralPath $temporaryZip -Destination (Join-Path $release $windowsName) -Force
     Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
     Copy-Item -LiteralPath $signal -Destination (Join-Path $release $signalName) -Force
+    Copy-Item -LiteralPath $turn -Destination (Join-Path $release $turnName) -Force
 } finally {
     if (Test-Path -LiteralPath $temporaryZip -PathType Leaf) {
         Remove-Item -LiteralPath $temporaryZip
     }
 }
 
-foreach ($name in @($windowsName, $androidName, $signalName)) {
+foreach ($name in @($windowsName, $androidName, $signalName, $turnName)) {
     Write-Output (Join-Path $release $name)
 }

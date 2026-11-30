@@ -1,5 +1,7 @@
 # PVZ 多人接力防守与肉鸽魔改版 — 技术架构与实现方案（PC + Android 互通版）
 
+本文保留早期玩法愿景和设计草案。第 2、3、5 节说明当前工作区的实现。其余章节中的可选技术、协议示例和路线图是历史设计记录。 [游玩指南](playing.md) · [关卡设计](level-design.md) · [实际房间协议](../protocol/relay.md)
+
 ## 1. 项目愿景与核心玩法摘要
 
 本项目旨在基于开源 C++ 重构版《植物大战僵尸》底座，结合 **Rust 权威服务端**，打造一款支持 **PC（Windows/Linux）与 Android 双端互通**、具备 **多阵地接力防守、局内肉鸽升级、队友资源支援、随时暂停交互** 的多人联机魔改版 PVZ。
@@ -13,53 +15,30 @@
 
 ---
 
-## 2. 技术栈选型与职责边界（极简双端架构）
+## 2. 当前架构与职责
 
-Windows 首版使用 IPv4 TCP，单房间支持两个或三个固定座位，可在同机或可信局域网连接。 [运行指南](development.md#局域网联机) · [当前协议](../protocol/relay.md)
+| 组件 | 当前职责 |
+| --- | --- |
+| Windows x64 与 Android arm64 客户端 | 基于 PvZ-Portable 的原生 C++ 游戏。每名参战玩家在自己的设备模拟独立草坪，并通过房间服务收发接力、暂停、赠礼和结算消息。 |
+| Windows 房间服务 | 同目录的 Rust `pvz-relay-prototype.exe` 维护 2–4 座 V4 房间、重连和团队结果。局域网房用 UDP 发现和 TCP 对局连接。跨网房由房主进程承接 WebRTC 会话。 |
+| Android 网络模块 | Rust 静态库通过 C ABI 接入游戏，连接跨网房。Windows 当前提供建房能力。 |
+| 公网信令 | `pvz-relay-signaling` 提供跨网房间列表和 WSS 协商，可在 Linux 或 Windows 部署。直连建立后，游戏消息沿 WebRTC 数据通道传输。 |
+| TURN | 直连不可用时可经 `pvz-turn`、coturn 或兼容的 TURN/UDP 服务中继。 |
+| 队友观战 | 参战客户端按订阅发布草坪快照，由房主进程转发。LAN 和 WebRTC 直连最多采样 60 FPS，TURN 最多 30 FPS。观看端收到完整快照即显示。快照使用独立 UDP 或无序、零重传 WebRTC DataChannel，房间命令沿用可靠流。 |
 
-为最小化维护成本并无缝支持 **PC + Android 联机**，核心工程彻底精简为 **“双端统一 C++ 客户端 + Rust 轻量权威服”** 两条技术链路（前期直接手写 JSON 配置，不引入额外的桌面 GUI 框架）：
+固定座位的 V3 原型仍可用调试脚本单独启动。 [开发与联调](development.md) · [跨网部署](p2p-deployment.md) · [观战实现](teammate-spectating.md)
 
-| 模块 | 推荐技术栈 | 核心职责 | 选型与跨端理由 |
-| :--- | :--- | :--- | :--- |
-| **游戏客户端底座（PC + Android）** | **C++20** (`wszqkzqk/PvZ-Portable`) | 核心战斗模拟、SDL3/OpenGL ES 2.0 渲染、原生 UI 绘制、内置房间大厅 | 原生支持 Windows/Linux/Android (`arm64-v8a`)，双端共用 100% 核心代码，无 32 位原版内存上限。 |
-| **大厅与局内 UI** | **`SexyAppFramework` 原生控件**（前期可用 `Dear ImGui` 过渡） | 房间列表、座位分配、词条勾选、局内经验槽、三选一弹窗、全局暂停遮罩、队友支援栏 | 全部收拢至游戏内部，规避安卓沙盒与多进程切换问题，原生适配触控与输入焦点栈。 |
-| **客户端网络层** | **WebSocket (`IXWebSocket`)** 或 **TCP (`Standalone Asio`)** | 异步收发指令、自动重连、跨端通信 | 通过 `vcpkg.json` 统一管理，易于 CMake + Android NDK 交叉编译；穿透 4G/5G/Wi-Fi 能力远优于裸 UDP。 |
-| **联机服务端** | **Rust** (`tokio` + `tokio-tungstenite` / TCP + `serde`) | 房间状态机、固定座位顺序、全局暂停锁、僵尸路由、断线重连与离线消息暂存 | 内存安全、高并发低开销、单可执行文件部署，天然充当跨端权威裁判。 |
-
-首版面向可信好友。C++ 客户端模拟战斗并上报结果，Rust 服务端裁定房间状态、接力路由和团队结果，并对跨座位消息去重。
-
-> **跨端架构红利**：由于每名玩家防守的是**独立阵地**，各客户端只需在本地运行战斗逻辑，**无需实现全员同屏帧同步**。这彻底规避了 PC（x86_64）与安卓（ARM64）跨架构浮点运算不同步（Desync）的经典难题，同时带宽极低（每秒仅数 KB）。
-
----
-
-## 3. 系统整体架构图
+## 3. 当前连接路径
 
 ```text
-+-----------------------------------------------------------------------+
-|          跨端统一游戏客户端 (C++20 / PvZ-Portable / SDL3)              |
-|                  [ Windows / Linux ]  &  [ Android ]                  |
-|                                                                       |
-|  +-------------------------------+  +------------------------------+  |
-|  |     游戏内统一 UI 图层         |  |      扩展玩法引擎 (Mod层)      |  |
-|  |  房间大厅 / 座位 / 词条勾选    |  |  EventBus / Buff管线 / JSON配置 |  |
-|  |  经验槽 / 三选一 / 支援 / 暂停 |  |  触控优先交互 + 安全区适配     |  |
-|  +---------------+---------------+  +--------------+---------------+  |
-|                  |                                 |                  |
-|  +---------------v---------------------------------v---------------+  |
-|  |                  核心战斗模拟层 (Board / Plant / Zombie)          |  |
-|  |           独立本地阵地运行 + mNetworkPaused 全局暂停钩子           |  |
-|  +----------------------------------+------------------------------+  |
-|                                     | 跨平台异步网络线程 (IXWebSocket/Asio)
-+-------------------------------------+---------------------------------+
-                                      | WebSocket / TCP (JSON / Protobuf)
-                                      v
-+-----------------------------------------------------------------------+
-|                      Rust 权威协调服务端 (Tokio)                       |
-|  [房间与座位顺序]  [全局暂停锁]  [僵尸路由]  [SessionToken重连与暂存队列] |
-+-----------------------------------------------------------------------+
+Windows / Android 跨网玩家 ── WSS ── 公网信令
+            │                          │
+            │                          └── WSS ── Windows 房主
+            └── WebRTC 直连或 TURN ────────────────┤
+Windows 局域网玩家 ── UDP 发现 / TCP 房间连接 ──────┤
+                                                   ▼
+                                         Windows Rust 房间服务
 ```
-
----
 
 ## 4. 核心玩法模块技术落地
 
@@ -119,26 +98,11 @@ Windows 首版使用 IPv4 TCP，单房间支持两个或三个固定座位，可
 
 ---
 
-## 5. 安卓端编译与双端互通适配规范
+## 5. Android 构建与联机
 
-日常开发 **90% 的时间在 Windows + Visual Studio 上完成**，通过以下规范确保代码随时可通过 `PvZ-Portable` 内置的 Gradle 工程编出 Android APK 并与 PC 稳定联机：
+工作流使用 JDK 25、Android SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2 和 Gradle Wrapper，构建 arm64-v8a APK。默认 APK 导入用户自备资源，一键发布脚本可将本地生成的中文资源内置到签名 APK。Android 可以加入 Windows 房主创建的跨网房，退到后台后再回到前台可尝试恢复原座位。 [构建和发布](ci-release-plan.md) · [跨网部署和实测](p2p-deployment.md)
 
-1. **编译环境与依赖统一**：
-   * 宿主环境：JDK 17/21 + Android Studio（SDK + Build-Tools + NDK r27+ + CMake 3.22+），配置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 与 `VCPKG_ROOT`。
-   * 第三方库（如 `ixwebsocket`、`nlohmann-json`）统一声明在 `vcpkg.json` 中，由 vcpkg 自动为 Windows (`x64-windows`) 和 Android (`arm64-v8a`) 分别编译。
-   * 调试期 `abiFilters` 仅保留 `arm64-v8a`，大幅缩短打包时间。
-2. **清单权限配置**：
-   * 在 `android/app/src/main/AndroidManifest.xml` 中补充 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限。
-   * 开发测试期连接局域网 `ws://` 时，在 `<application>` 标签添加 `android:usesCleartextTraffic="true"`。
-3. **零平台耦合原则**：严禁在业务代码中调用 Windows API（如 `WinSock`、`CreateProcess`）。配置与重连 Token 存储统一使用 `SDL_GetPrefPath` 配合 `std::filesystem`。
-4. **移动端交互与生命周期适配**：
-   * **触控优先**：禁用纯悬停和纯右键交互，统一采用悬浮大按钮 + 触控面板；调用 `SDL_GetWindowSafeArea` 避开刘海屏与手势条。
-   * **软键盘**：在大厅输入 IP/房间码时调用 `SDL_StartTextInput` / `SDL_StopTextInput`。
-   * **切后台断线重连**：监听 `SDL_EVENT_WILL_ENTER_BACKGROUND` 与 `SDL_EVENT_DID_ENTER_FOREGROUND`，切回前台时自动携带 `SessionToken` 向 Rust 服务端重连并拉取离线暂存的僵尸与支援消息。
-
-### 5.1 PC 与 Android 的连线及 Steam 集成
-
-Windows 先用本机回环地址验证双座位，再实测两台电脑在同一局域网互通。P2P、Android 和公网连接随后单独排期。
+### 5.1 早期 Steam 集成设想
 
 如果项目有自己的 Steamworks App ID，可以为 Steam PC 版接入好友邀请，把自有房间的加入参数交给 Steam。也可选用 Steam 会话票据识别 PC 用户，或使用 Valve 提供的浏览器 OpenID 登录。PC 和 Android 最终进入同一个 Rust 房间。 [Steamworks 初始化](https://partner.steamgames.com/doc/sdk/api) · [好友邀请接口](https://partner.steamgames.com/doc/api/ISteamFriends#InviteUserToGame) · [Steam 身份认证](https://partner.steamgames.com/doc/features/auth)
 

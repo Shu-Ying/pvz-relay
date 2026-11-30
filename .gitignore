@@ -8,7 +8,17 @@
 /.codex/
 AGENTS.md
 /docs/lan-relay-handoff.md
+__pycache__/
 /main.pak
 /properties/
 /server/target/
+*.apk
+*.aab
 relay-p2p.json
+
+# Android signing credentials
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx

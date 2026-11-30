@@ -373,12 +373,55 @@ mod tests {
         assert_eq!(room.gift_sun(id, 1), Err(Error::InvalidGift));
         assert_eq!(room.gift_sun(id, 3), Err(Error::UnknownSeat));
         room.set_online(2, false).unwrap();
-        assert_eq!(room.gift_sun(id, 2), Err(Error::Offline));
+        assert_eq!(room.gift_sun(id, 2), Err(Error::GiftPaused));
         room.set_online(2, true).unwrap();
         assert!(room.pending_sun(2).unwrap().is_empty());
+        assert_eq!(room.gift_sun(id, 2), Err(Error::GiftPaused));
+        let id = GiftId {
+            seat: 1,
+            sequence: 2,
+        };
         let accepted = room.gift_sun(id, 2).unwrap();
         room.set_online(2, false).unwrap();
         assert_eq!(room.gift_sun(id, 2), Ok(accepted));
+    }
+
+    #[test]
+    fn pause_and_departure_only_refund_gifts_not_yet_offered() {
+        let mut room = Room::new(&[5, 5, 5]).unwrap();
+        let offered = GiftId {
+            seat: 1,
+            sequence: 1,
+        };
+        let held = GiftId {
+            seat: 1,
+            sequence: 2,
+        };
+        let rejected = GiftId {
+            seat: 1,
+            sequence: 3,
+        };
+        let offered_drop = room.gift_sun(offered, 2).unwrap();
+        assert_eq!(room.pending_sun(2), Ok(vec![offered_drop]));
+        let held_drop = room.gift_sun(held, 2).unwrap();
+        room.set_pause(1, Pause::Manual, true).unwrap();
+        assert!(room.pending_sun(2).unwrap().is_empty());
+        assert_eq!(room.gift_sun(held, 2), Ok(held_drop));
+        assert_eq!(room.gift_sun(rejected, 2), Err(Error::GiftPaused));
+
+        room.set_online(1, false).unwrap();
+        room.remove_seat(2).unwrap();
+        room.set_online(1, true).unwrap();
+        assert_eq!(room.gift_sun(rejected, 2), Err(Error::GiftPaused));
+        assert_eq!(room.pending_sun_refunds(1).unwrap(), &[held]);
+        assert_eq!(
+            room.acknowledge_sun_refund(offered),
+            Err(Error::UnknownDelivery)
+        );
+        assert_eq!(room.acknowledge_sun_refund(held), Ok(()));
+        assert_eq!(room.acknowledge_sun_refund(held), Ok(()));
+        assert!(room.pending_sun_refunds(1).unwrap().is_empty());
+        assert_eq!(room.gift_sun(held, 2), Ok(held_drop));
     }
 
     #[test]

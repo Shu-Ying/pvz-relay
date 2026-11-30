@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::room::{BreachId, GiftId, MatchStatus, Pause, Room, SeatId, Zombie};
+use crate::room::{BreachId, GiftId, MatchStatus, Pause, Room, SUN_GIFT_COST, SeatId, Zombie};
 
 struct Session {
     key: String,
@@ -180,7 +180,7 @@ impl Lobby {
     }
 }
 
-pub fn append_deliveries(room: &Room, seat: SeatId, reply: &mut String) {
+pub fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut String) {
     if let Ok(deliveries) = room.pending(seat) {
         for (id, zombie) in deliveries.into_iter().take(32) {
             reply.push_str(&format!(
@@ -196,11 +196,16 @@ pub fn append_deliveries(room: &Room, seat: SeatId, reply: &mut String) {
         }
     }
     if let Ok(deliveries) = room.pending_sun(seat) {
-        for drop in deliveries.into_iter().take(32) {
+        for drop in deliveries {
             reply.push_str(&format!(
                 "SUN {} {} {}\n",
                 drop.id.seat, drop.id.sequence, drop.amount
             ));
+        }
+    }
+    if let Ok(refunds) = room.pending_sun_refunds(seat) {
+        for id in refunds.iter().take(32) {
+            reply.push_str(&format!("REFUND {} {SUN_GIFT_COST}\n", id.sequence));
         }
     }
 }
@@ -283,6 +288,14 @@ pub fn combat_command(
             if was_running && room.status() == MatchStatus::Victory {
                 log("Team victory.".to_owned());
             }
+            "OK\n"
+        }
+        ["ACKR", id] => {
+            room.acknowledge_sun_refund(GiftId {
+                seat,
+                sequence: id.parse().ok()?,
+            })
+            .ok()?;
             "OK\n"
         }
         ["CLEAR", revision] => {

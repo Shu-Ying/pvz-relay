@@ -66,9 +66,9 @@ pub(super) enum Request<'a> {
     Cancel {
         attempt_id: &'a str,
     },
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     ListRooms,
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     Join {
         room_id: &'a str,
         attempt_id: &'a str,
@@ -92,14 +92,14 @@ enum Incoming {
         paths: Vec<Path>,
         ice_servers: Vec<IceServer>,
     },
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     JoinReady {
         room_id: String,
         attempt_id: String,
         paths: Vec<Path>,
         ice_servers: Vec<IceServer>,
     },
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     Rooms {
         rooms: Vec<ListedRoom>,
     },
@@ -114,7 +114,7 @@ enum Incoming {
     Other,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(windows, target_os = "android"))]
 #[derive(Deserialize)]
 pub(super) struct ListedRoom {
     #[serde(flatten)]
@@ -124,7 +124,7 @@ pub(super) struct ListedRoom {
     app_version: String,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(windows, target_os = "android"))]
 impl ListedRoom {
     pub fn compatible(&self, config: &Config) -> bool {
         self.protocol_version == PROTOCOL_VERSION
@@ -150,14 +150,14 @@ pub(super) enum Event {
         paths: Vec<Path>,
         ice_servers: Vec<IceServer>,
     },
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     JoinReady {
         room_id: String,
         attempt_id: String,
         paths: Vec<Path>,
         ice_servers: Vec<IceServer>,
     },
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     Rooms(Vec<ListedRoom>),
     Routed(Routed),
     Cancel(String),
@@ -188,7 +188,7 @@ impl From<Wire> for Event {
                     paths,
                     ice_servers,
                 },
-                #[cfg(target_os = "android")]
+                #[cfg(any(windows, target_os = "android"))]
                 Incoming::JoinReady {
                     room_id,
                     attempt_id,
@@ -200,7 +200,7 @@ impl From<Wire> for Event {
                     paths,
                     ice_servers,
                 },
-                #[cfg(target_os = "android")]
+                #[cfg(any(windows, target_os = "android"))]
                 Incoming::Rooms { rooms } => Self::Rooms(rooms),
                 Incoming::Cancel { attempt_id } => Self::Cancel(attempt_id),
                 Incoming::Error { code, attempt_id } => Self::Error { code, attempt_id },

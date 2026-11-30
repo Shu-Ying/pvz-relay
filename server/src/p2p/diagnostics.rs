@@ -11,7 +11,7 @@ use crate::relay_diagnostics::unix_millis;
 const MAX_LOG_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone)]
-pub(super) struct Diagnostics(&'static Log);
+pub struct Diagnostics(&'static Log);
 
 struct Log {
     path: PathBuf,
@@ -23,8 +23,13 @@ impl Diagnostics {
     pub fn new(config_path: &str, role: &'static str) -> Self {
         // A Windows room service can host multiple rooms in the same process.
         static LOG: OnceLock<Log> = OnceLock::new();
+        let file_name = if role == "windows" {
+            "relay-network-join.log"
+        } else {
+            "relay-network.log"
+        };
         Self(LOG.get_or_init(|| Log {
-            path: Path::new(config_path).with_file_name("relay-network.log"),
+            path: Path::new(config_path).with_file_name(file_name),
             role,
             file: Mutex::new(None),
         }))

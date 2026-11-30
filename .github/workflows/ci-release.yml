@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   android:
-    name: Android arm64 Debug APK
+    name: Android arm64 APK
+    if: github.event_name == 'push' && !github.event.deleted
     runs-on: ubuntu-latest
     env:
       ANDROID_PLATFORM: '37.0'
@@ -93,19 +94,38 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vcpkg-android-cache"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 
-      - name: Assemble the Debug APK
+      - name: Assemble and verify the signed APK
         working-directory: client/android
         shell: bash
         env:
           VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-android-cache,readwrite
+          APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || 'debug' }}
+          PVZP_KEYSTORE_BASE64: ${{ secrets.PVZP_KEYSTORE_BASE64 }}
+          PVZP_KEYSTORE_PASSWORD: ${{ secrets.PVZP_KEYSTORE_PASSWORD }}
+          PVZP_KEY_ALIAS: ${{ secrets.PVZP_KEY_ALIAS }}
+          PVZP_KEY_PASSWORD: ${{ secrets.PVZP_KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleDebug --no-daemon --build-cache
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/pvz-relay-android-arm64-v8a-debug.apk"
+          for variable in PVZP_KEYSTORE_BASE64 PVZP_KEYSTORE_PASSWORD PVZP_KEY_ALIAS PVZP_KEY_PASSWORD; do
+            if [[ -z "${!variable}" ]]; then
+              echo "::error::Missing Android signing secret: $variable"
+              exit 1
+            fi
+          done
+          umask 077
+          PVZP_KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/pvz-release.XXXXXX")
+          trap 'rm -f -- "$PVZP_KEYSTORE_FILE"' EXIT
+          printf '%s' "$PVZP_KEYSTORE_BASE64" | base64 --decode > "$PVZP_KEYSTORE_FILE"
+          unset PVZP_KEYSTORE_BASE64
+          export PVZP_KEYSTORE_FILE
+          ./gradlew ":app:assemble${APK_VARIANT^}" --no-daemon --build-cache --no-configuration-cache
+          apk="app/build/outputs/apk/$APK_VARIANT/app-$APK_VARIANT.apk"
+          "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$apk"
+          cp "$apk" "$RUNNER_TEMP/pvz-relay-android-arm64-v8a-$APK_VARIANT.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/pvz-relay-android-arm64-v8a-debug.apk
+          path: ${{ runner.temp }}/pvz-relay-android-arm64-v8a-*.apk
           archive: false
           if-no-files-found: error
           overwrite: true
@@ -160,7 +180,7 @@ jobs:
 
           $licenses = Join-Path $package 'LICENSES'
           New-Item -ItemType Directory -Path $licenses | Out-Null
-          Copy-Item -LiteralPath 'client/LICENSE', 'client/COPYING' -Destination $licenses
+          Copy-Item -LiteralPath 'LICENSE', 'COPYING' -Destination $licenses
           Copy-Item -LiteralPath client/src/SexyAppFramework/LICENSE -Destination (Join-Path $licenses 'SexyAppFramework.txt')
           Copy-Item -LiteralPath client/src/SexyAppFramework/fcaseopen/LICENSE.txt -Destination (Join-Path $licenses 'fcaseopen.txt')
           Get-ChildItem -LiteralPath build/windows/vcpkg_installed/x64-windows-static/share -Directory | ForEach-Object {
@@ -231,7 +251,7 @@ jobs:
       - name: Download Android APK
         uses: actions/download-artifact@v8
         with:
-          name: pvz-relay-android-arm64-v8a-debug.apk
+          name: pvz-relay-android-arm64-v8a-release.apk
           path: release-assets
           skip-decompress: true
 
@@ -249,7 +269,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          apk='release-assets/pvz-relay-android-arm64-v8a-debug.apk'
+          apk='release-assets/pvz-relay-android-arm64-v8a-release.apk'
           zip='release-assets/pvz-relay-windows-x64.zip'
           test -s "$apk"
           test -s "$zip"

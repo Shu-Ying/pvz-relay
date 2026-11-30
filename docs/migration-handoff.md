@@ -1,6 +1,6 @@
 # PVZ 开发迁移交接
 
-当前项目由主仓 `pvz-relay` 和 `client/` 子模块组成。主仓 `main` 的 `6ff9280` 固定到客户端 `relay-dev` 的 `9270214`。两笔提交都已推送。接手时以新电脑上实际检出的提交为准。 [主仓提交](https://github.com/Shu-Ying/pvz-relay/commit/6ff9280ba1fe914d14bac15fc55e0230bc8d960b) · [客户端提交](https://github.com/Shu-Ying/pvz-relay-client/commit/92702142675fd702bec65f21ac04e94a5ef0a9f5)
+项目由主仓 `pvz-relay` 和 `client/` 子模块组成。迁移包保留两仓的提交、子模块指针和工作区改动。
 
 ## 一键迁移
 
@@ -9,12 +9,21 @@
 3. **新电脑**安装 Git 和 Python 3.10 或更新版。在迁移文件所在目录双击 `Restore-Migration.bat`。有多个 ZIP 时，把要用的 ZIP 拖到 BAT 上。脚本离线恢复到 ZIP 旁的 `PVZ/`，同名目录存在时会停下来。GitHub 登录和 Git 作者信息在新机按需配置。
 4. **新电脑**进入恢复后的 `PVZ/`，运行 `git status -sb` 和 `git -C client status -sb`，再核对 `git ls-tree HEAD client`。打包前无待提交源码改动时，两个仓库应处于相应分支，主仓记录的客户端提交应与 `git -C client rev-parse HEAD` 一致。
 
-在项目根目录运行时，可以给打包脚本传 `--patch` 和 `--font` 指定实际输入路径，或传 `--include-saves` 备份存档。默认搜索迁移过来的 `local/migration-sources/` 和旧电脑的 `D:\AI\`。若备份了普通存档，恢复后先核对 `local/migration-saves/PvZPortable/`，再由用户按需复制到 `%APPDATA%\io.github.wszqkzqk\PvZPortable\`。双开存档已放回 `local/relay-test/`。解压脚本也支持传入 ZIP 和 `--destination` 指定新目录。
+`Build-Windows.bat`、`Play-Chinese.bat`、`Play-Lobby-Dual.bat` 和 `Verify-Relay.bat` 已由 Git 跟踪，会随仓库历史还原。迁移工具和本交接文档也由 Git 跟踪。
+
+在项目根目录运行时，可以给打包脚本传 `--patch` 和 `--font` 指定实际输入路径，或传 `--include-saves` 备份存档。默认搜索迁移过来的 `local/migration-sources/` 和旧电脑的 `D:\AI\`。若备份了普通存档，恢复后先核对 `local/migration-saves/PvZPortable/`，再由用户按需复制到 `%APPDATA%\io.github.wszqkzqk\PvZPortable\`。使用 `--include-saves` 时，现有双开存档也会备份并还原到 `local/relay-test/`。解压脚本也支持传入 ZIP 和 `--destination` 指定新目录。
 
 ```powershell
 .\Pack-Migration.bat --include-saves
 .\Restore-Migration.bat 'D:\Transfer\pvz-migration-示例.zip' --destination 'D:\Work\PVZ'
 ```
+
+## 携带 Android 签名密钥
+
+1. **旧电脑**从仓库根目录运行 `.\Pack-Migration.bat --include-android-signing`。带密钥的 ZIP 和两个恢复助手生成到 `dist/migration-signed/`。ZIP 内包含密码保护的项目 PKCS12 文件，密钥密码另行保管。
+2. **旧电脑**通过获准的加密渠道传输这三个文件。GitHub 通过 Actions Secrets 获取发布密钥。
+3. **新电脑**运行 `Restore-Migration.bat`，输入并确认原来的密钥库密码。恢复后的密钥位于 `local/signing/pvz-relay-release.p12`，配置位于 `client/android/keystore.properties`。
+4. **新电脑**配置 Android SDK、JDK 和 vcpkg 后，在 `client/android/` 运行 `.\gradlew.bat :app:signingReport --no-daemon --no-configuration-cache`。预期 Debug 和 Release 的 SHA-256 与旧电脑相同。随后按下文验证入口编译 APK。
 
 ## 用 GitHub 恢复源码
 
@@ -34,7 +43,7 @@ git -C client log -1 --oneline
 | `D:\AI\v1.2.0.1096_Steam_CN_V2_Offline\` 和 `D:\AI\方正少儿_GBK.ttf` | 建议放在 `local/migration-sources/`。用于重新生成中文文案、字形和 Android 导入 ZIP。 |
 | `G:\PVZ\AGENTS.md` | 放回项目根目录，保留本地协作约定。 |
 
-公开仓库带有项目文案和生成脚本，运行时使用的游戏资源通过本地目录补齐。`local/zh-CN/` 与英文资源各自成套。现有旧 Android 中文资源 ZIP 缺少当前联机文案，手机验证前按汉化说明重新生成。 [忽略规则](../.gitignore) · [汉化资源生成](i18n_plan.md)
+公开仓库带有项目文案和生成脚本，运行时使用的游戏资源通过本地目录补齐。`local/zh-CN/` 与英文资源各自成套。手机验证前用当前源码重新生成 Android 中文资源 ZIP，以同步最新的联机文案和字形。 [忽略规则](../.gitignore) · [汉化资源生成](i18n_plan.md)
 
 ## 新机开发环境和验证
 

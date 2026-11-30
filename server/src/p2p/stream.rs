@@ -8,6 +8,8 @@ use std::{
 use bytes::Bytes;
 use tokio::sync::Notify;
 
+use super::PeerSpectate;
+
 pub(super) const MAX_CHUNK: usize = 16 * 1024;
 pub(super) const BUFFER_CAPACITY: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(6);
@@ -29,6 +31,7 @@ pub(super) struct Pipe {
     changed: Condvar,
     activity: Arc<Notify>,
     pub outgoing: Notify,
+    pub spectate: Arc<PeerSpectate>,
 }
 
 impl Pipe {
@@ -38,6 +41,7 @@ impl Pipe {
             changed: Condvar::new(),
             activity,
             outgoing: Notify::new(),
+            spectate: Arc::default(),
         })
     }
 
@@ -76,6 +80,7 @@ impl Pipe {
 
     pub fn close(&self) {
         self.queues.lock().unwrap().closed = true;
+        self.spectate.close();
         self.notify_closed();
     }
 
@@ -115,6 +120,10 @@ impl Pipe {
         (count != 0).then(|| queues.outgoing.drain(..count).collect::<Vec<_>>().into())
     }
 
+    pub(super) fn control_pending(&self) -> bool {
+        self.queues.lock().unwrap().pending_send != 0
+    }
+
     pub fn delivered(&self, count: usize) {
         let mut queues = self.queues.lock().unwrap();
         queues.pending_send -= count;
@@ -139,7 +148,11 @@ impl Pipe {
 pub struct PeerStream(pub(super) Arc<Pipe>);
 
 impl PeerStream {
-    #[cfg(target_os = "android")]
+    pub fn spectate(&self) -> Arc<PeerSpectate> {
+        self.0.spectate.clone()
+    }
+
+    #[cfg(any(windows, target_os = "android"))]
     pub(super) fn poll(&self, output: &mut [u8]) -> isize {
         let mut queues = self.0.queues.lock().unwrap();
         let count = Pipe::consume(&mut queues, output);
@@ -149,7 +162,7 @@ impl PeerStream {
         count as isize
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     pub(super) fn send(&self, bytes: &[u8]) -> bool {
         let mut queues = self.0.queues.lock().unwrap();
         if queues.closed || bytes.len() > BUFFER_CAPACITY - queues.pending_send {
@@ -159,7 +172,7 @@ impl PeerStream {
         true
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(windows, target_os = "android"))]
     pub(super) fn capacity(&self) -> usize {
         let queues = self.0.queues.lock().unwrap();
         if queues.closed {
@@ -236,6 +249,7 @@ impl Write for PeerStream {
 impl Drop for PeerStream {
     fn drop(&mut self) {
         self.0.queues.lock().unwrap().finishing = Some(Instant::now());
+        self.0.spectate.close();
         self.0.outgoing.notify_one();
     }
 }

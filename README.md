@@ -23,13 +23,14 @@
 
 ## 一键生成发布产物
 
-准备 Windows 和 Android 工具链，并按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](Build-Release.bat)，或在 PowerShell 运行 `./scripts/Build-Release.ps1`。脚本读取根目录 `VERSION`，构建完成后将三个产物写入 `release/`。
+准备 Windows 和 Android 工具链、配置下文的 Android 发布签名，并按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](Build-Release.bat)，或在 PowerShell 运行 `./scripts/Build-Release.ps1`。脚本读取根目录 `VERSION`，构建完成后将四个产物写入 `release/`。
 
 | 文件名 | 内容 |
 | --- | --- |
 | `pvz-windows-<版本>.zip` | Windows x64 客户端、房间服务、DLL 和简体中文游戏资源。解压后双击 `pvz-portable.exe`。 |
-| `pvz-android-<版本>.apk` | 内置简体中文游戏资源的 Android arm64 Debug APK。安装后打开游戏，首次启动自动解包。 |
+| `pvz-android-<版本>.apk` | 内置简体中文游戏资源的 已签名 Android arm64 Release APK。安装后打开游戏，首次启动自动解包。 |
 | `pvz-windows-server-<版本>.exe` | Windows x64 公网信令程序 |
+| `pvz-turn-<版本>.exe` | Windows x64 TURN/UDP 中继程序 |
 
 Android 构建前安装 Rust 目标 `rustup target add aarch64-linux-android`。一键发布会优先用 `ANDROID_VCPKG_ROOT` 指定的 Git 工作副本，其次用 `local/vcpkg/`，最后尝试 `VCPKG_ROOT`。Android 的 vcpkg 必须包含项目固定的 baseline，并运行过 `bootstrap-vcpkg.bat`。Windows 构建可继续使用 VS 附带的 vcpkg。
 
@@ -41,6 +42,27 @@ git clone https://github.com/microsoft/vcpkg.git .\local\vcpkg
 ```
 
 Android 工具链和公网信令部署见 [跨网联机部署与验证](docs/p2p-deployment.md)。Windows 单独编译可继续双击 [Build-Windows.bat](Build-Windows.bat)。GitHub Actions 的公开构建由玩家自行导入游戏资源。
+
+## Android 发布签名
+
+正式包名为 `io.github.shuying.pvzrelay`，调试包名为 `io.github.shuying.pvzrelay.debug`。两者可以同机安装，旧包的存档仍在旧应用目录。两个构建都必须配置签名，并使用同一把项目密钥。
+
+本地可在 `client/android/keystore.properties` 中填写以下配置。相对路径从 `client/android/` 解析，Windows 路径可使用正斜杠。
+
+```properties
+storeFile=G:/path/to/pvz-relay-release.p12
+storePassword=密钥库密码
+keyAlias=pvz-relay
+keyPassword=密钥密码
+```
+
+也可设置 `PVZP_KEYSTORE_FILE`、`PVZP_KEYSTORE_PASSWORD`、`PVZP_KEY_ALIAS`、`PVZP_KEY_PASSWORD`。设置任意一项时，四项均从环境变量读取。密钥和密码应通过安全渠道保管。
+
+本地脚本和 GitHub Actions 使用同一个 [Gradle 版本号](client/android/app/build.gradle)。首个正式包的 `versionCode` 为 1，以后每次发布 Android 新版本前递增，并提交到客户端仓库后更新主仓库的子模块指针。主仓库的 `main` 推送生成已签名的 Debug APK，`v*` 标签推送生成已签名的 Release APK，PR 跳过 Android 构建。Android CI 使用 `PVZP_KEYSTORE_BASE64`（密钥文件的 Base64）、`PVZP_KEYSTORE_PASSWORD`、`PVZP_KEY_ALIAS` 和 `PVZP_KEY_PASSWORD`。
+
+## 开源许可证
+
+主仓库自有源码使用 `LGPL-3.0-or-later`，协议全文见 [LICENSE](LICENSE) 和 [COPYING](COPYING)。客户端及第三方组件保留各自的许可证和版权声明。开源仓库及其授权范围均不包含任何 Steam 原版游戏资源，也不授予复制、分发或使用这些资源的权利。本地打包所需的游戏资源由使用者从自己的游戏安装中准备。
 
 ## 更多文档
 

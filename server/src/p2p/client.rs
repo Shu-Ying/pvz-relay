@@ -14,6 +14,7 @@ use tokio::{
 };
 
 use crate::relay_diagnostics::diagnostic_tag;
+use crate::spectate_wire::MAX_DATAGRAM;
 
 use super::{
     config::{Config, Path},
@@ -78,7 +79,7 @@ pub unsafe extern "C" fn pvz_p2p_open(config_path: *const c_char) -> *mut Client
     let Some(path) = (unsafe { c_string(config_path) }) else {
         return ptr::null_mut();
     };
-    let log = Diagnostics::new(path, "android");
+    let log = Diagnostics::new(path, std::env::consts::OS);
     let Ok(config) = Config::load(path, log.clone()).inspect_err(|error| {
         OPEN_FAILURE.call_once(|| log.write(format_args!("config_failed kind={:?}", error.kind())));
     }) else {
@@ -301,6 +302,45 @@ pub unsafe extern "C" fn pvz_p2p_peer_capacity(peer: *mut Peer) -> usize {
         PeerPhase::Connecting(queued) => BUFFER_CAPACITY - queued.len(),
         PeerPhase::Active(_, stream) => stream.capacity(),
         PeerPhase::Failed(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_p2p_peer_spectate_send(
+    peer: *mut Peer,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return false;
+    };
+    if data.is_null() || len == 0 || len > MAX_DATAGRAM {
+        return false;
+    }
+    let input = unsafe { slice::from_raw_parts(data, len) };
+    match &*peer.state.lock().unwrap() {
+        PeerPhase::Active(_, stream) => stream.spectate().send(input),
+        _ => false,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_p2p_peer_spectate_poll(
+    peer: *mut Peer,
+    buffer: *mut u8,
+    len: usize,
+) -> isize {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return -1;
+    };
+    if buffer.is_null() || len < MAX_DATAGRAM || len > isize::MAX as usize {
+        return -1;
+    }
+    let output = unsafe { slice::from_raw_parts_mut(buffer, len) };
+    match &*peer.state.lock().unwrap() {
+        PeerPhase::Connecting(_) => 0,
+        PeerPhase::Active(_, stream) => stream.spectate().receive(output),
+        PeerPhase::Failed(_) => -1,
     }
 }
 

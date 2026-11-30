@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime
+from getpass import getpass
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -15,10 +16,18 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parent.parent
 PATCH_NAME = "v1.2.0.1096_Steam_CN_V2_Offline"
 FONT_NAME = "方正少儿_GBK.ttf"
+ANDROID_KEYSTORE = Path("local/signing/pvz-relay-release.p12")
+ANDROID_SIGNING_CONFIG = Path("client/android/keystore.properties")
 ORIGINS = {
     "project": "https://github.com/Shu-Ying/pvz-relay.git",
     "client": "https://github.com/Shu-Ying/pvz-relay-client.git",
 }
+LOCAL_FILES = (
+    "local/zh-CN",
+    "local/en-US",
+    "AGENTS.md",
+    "docs/lan-relay-handoff.md",
+)
 
 
 def git(repo, *args):
@@ -55,8 +64,6 @@ def pack_repo(repo, key, stage):
     untracked = git(repo, "ls-files", "--others", "--exclude-standard", "-z", *scope).split(b"\0")
     for item in filter(None, untracked):
         rel = item.decode("utf-8")
-        if key == "client" and rel == "android/1.txt":
-            continue
         copy_local(repo / rel, folder / "untracked" / rel)
     if git_text(repo, "rev-parse", "HEAD") != head or git_text(repo, "branch", "--show-current") != branch:
         raise ValueError(f"Repository changed during backup: {repo}")
@@ -69,7 +76,7 @@ def pack_repo(repo, key, stage):
 
 def copy_assets(root, stage, args):
     assets = stage / "local-files"
-    for rel in ("local/zh-CN", "local/en-US", "AGENTS.md", "docs/lan-relay-handoff.md"):
+    for rel in LOCAL_FILES:
         if (root / rel).exists():
             copy_local(root / rel, assets / rel)
     for required in ("main.pak", "properties/pvz-portable.xml", "properties/LawnStrings.txt"):
@@ -89,6 +96,12 @@ def copy_assets(root, stage, args):
         else:
             print(f"Optional regeneration input was not found: {name}")
 
+    if args.include_android_signing:
+        keystore = root / ANDROID_KEYSTORE
+        if not keystore.is_file():
+            raise ValueError(f"Missing Android release keystore: {keystore}")
+        copy_local(keystore, assets / ANDROID_KEYSTORE)
+
     if args.include_saves:
         appdata = os.environ.get("APPDATA")
         profiles = Path(appdata) / "io.github.wszqkzqk/PvZPortable" if appdata else None
@@ -102,7 +115,8 @@ def pack(args):
     root = args.root.resolve()
     if not (root / "scripts/Migrate-Workspace.py").is_file():
         raise ValueError(f"Expected a PVZ source checkout: {root}")
-    output = (args.output or root / "dist/migration").resolve()
+    folder = "migration-signed" if args.include_android_signing else "migration"
+    output = (args.output or root / "dist" / folder).resolve()
     if output.is_relative_to(root) and not output.is_relative_to(root / "dist"):
         raise ValueError("Choose an output under the project's ignored dist directory or outside the workspace")
     output.mkdir(parents=True, exist_ok=True)
@@ -189,7 +203,7 @@ def restore_repo(destination, key, stage, snapshot):
 def restore(args):
     archive = args.archive
     if not archive:
-        candidates = sorted(Path(__file__).resolve().parent.glob("pvz-migration-*.zip"))
+        candidates = sorted(args.archive_dir.glob("pvz-migration-*.zip"))
         if len(candidates) != 1:
             raise ValueError("Place one migration ZIP beside Restore-Migration.bat or drop the selected ZIP on it")
         archive = candidates[0]
@@ -215,6 +229,20 @@ def restore(args):
         if git_text(checkout, "rev-parse", ":client") != manifest["client_index"]:
             raise ValueError("Restored client submodule index does not match the migration snapshot")
         copy_local(stage / "local-files", checkout)
+        if (stage / "local-files" / ANDROID_KEYSTORE).is_file():
+            password = getpass("Android keystore password (input hidden): ")
+            if not password or password != getpass("Confirm Android keystore password: "):
+                raise ValueError("Android keystore passwords are empty or do not match")
+            # Escape Java .properties backslashes and spaces, including leading spaces.
+            escaped_password = password.replace("\\", "\\\\").replace(" ", "\\ ")
+            config = checkout / ANDROID_SIGNING_CONFIG
+            with config.open("x", encoding="utf-8") as properties:
+                properties.write(
+                    "storeFile=../../local/signing/pvz-relay-release.p12\n"
+                    f"storePassword={escaped_password}\n"
+                    "keyAlias=pvz-relay\n"
+                    f"keyPassword={escaped_password}\n"
+                )
         checkout.rename(destination)
     print(f"Workspace restored to: {destination}")
     print(f"Agent handoff: {destination / 'docs/migration-handoff.md'}")
@@ -229,9 +257,13 @@ def main():
     backup.add_argument("--patch", type=Path)
     backup.add_argument("--font", type=Path)
     backup.add_argument("--include-saves", action="store_true")
+    backup.add_argument("--include-android-signing", action="store_true",
+                        help="include the password-protected project PKCS12 keystore")
     unpack = commands.add_parser("restore")
     unpack.add_argument("archive", nargs="?", type=Path)
     unpack.add_argument("--destination", type=Path)
+    unpack.add_argument("--archive-dir", type=Path, default=Path(__file__).resolve().parent,
+                        help="look for a single ZIP in this directory when no ZIP is specified")
     args = parser.parse_args()
     try:
         (pack if args.mode == "pack" else restore)(args)

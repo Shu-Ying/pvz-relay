@@ -121,9 +121,10 @@ fn three_seats_receive_a_stable_roster_and_only_the_target_gets_sun() {
     let mut b = Peer::connect(addr);
     assert_eq!(b.request("JOIN 3 2 second-key"), "JOINED");
     assert_eq!(a.request("SYNC"), "STATE 1 0 R 0 111");
-    assert_eq!(a.request("GIFT 1 2"), "GIFTED 1");
-    assert_eq!(a.request("GIFT 1 3"), "REJECT 1");
-    assert_eq!(b.request("SYNC"), "SUN 1 1 80");
+    assert_eq!(a.request("GIFT 1 2"), "REJECT 1");
+    assert_eq!(a.request("GIFT 2 2"), "GIFTED 2");
+    assert_eq!(a.request("GIFT 2 3"), "REJECT 2");
+    assert_eq!(b.request("SYNC"), "SUN 1 2 80");
     assert_eq!(b.read(), "STATE 1 0 R 0 111");
     assert_eq!(c.request("SYNC"), "STATE 1 0 R 0 111");
 }

@@ -2,6 +2,7 @@
 name = "pvz-relay-prototype"
 version = "0.1.0"
 edition = "2024"
+license = "LGPL-3.0-or-later"
 default-run = "pvz-relay-prototype"
 
 [lib]
@@ -19,7 +20,7 @@ path = "src/bin/pvz-turn.rs"
 required-features = ["turn-server"]
 
 [features]
-p2p = ["dep:bytes", "dep:futures-util", "dep:rand", "dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:webrtc"]
+p2p = ["dep:bytes", "dep:futures-util", "dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:webrtc"]
 signaling = ["dep:base64", "dep:futures-util", "dep:ring", "dep:serde", "dep:serde_json", "dep:subtle", "dep:tokio", "dep:tokio-tungstenite"]
 turn-server = ["dep:async-trait", "dep:base64", "dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "tokio/signal", "dep:turn", "dep:webrtc-util"]
 
@@ -28,7 +29,7 @@ async-trait = { version = "0.1", optional = true }
 base64 = { version = "0.22", optional = true }
 bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", features = ["sink"], optional = true }
-rand = { version = "0.9", optional = true }
+rand = "0.9"
 ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }

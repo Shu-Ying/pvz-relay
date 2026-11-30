@@ -12,7 +12,11 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "p2p")]
-use pvz_relay::p2p::{HostControl, HostEvent, HostRoom, PeerStream, start_host};
+use pvz_relay::p2p::{Diagnostics, HostControl, HostEvent, HostRoom, PeerStream, start_host};
+
+#[path = "room_service_spectate.rs"]
+mod spectate;
+use spectate::{SpectateHub, SpectateRoute};
 
 use crate::network::read_frame;
 
@@ -24,6 +28,7 @@ use super::{
 
 const DISCOVERY_PORT: u16 = 27016;
 const IO_POLL: Duration = Duration::from_millis(25);
+const SPECTATE_POLL: Duration = Duration::from_millis(2);
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(350);
 const FRAME_LIMIT: usize = 1024;
 #[cfg(feature = "p2p")]
@@ -33,6 +38,7 @@ struct HostedRoom {
     state: RoomState,
     listener: TcpListener,
     discovery: Option<UdpSocket>,
+    spectate: SpectateHub,
     #[cfg(feature = "p2p")]
     public: Option<PublicRoom>,
 }
@@ -49,6 +55,8 @@ struct PublicRoom {
 struct Service {
     room: Mutex<Option<HostedRoom>>,
     next_connection: AtomicU64,
+    #[cfg(feature = "p2p")]
+    diagnostics: Diagnostics,
 }
 
 pub fn serve(secret: &str, config: &str) -> io::Result<()> {
@@ -61,6 +69,8 @@ pub fn serve(secret: &str, config: &str) -> io::Result<()> {
     let service = Arc::new(Service {
         room: Mutex::new(None),
         next_connection: AtomicU64::new(1),
+        #[cfg(feature = "p2p")]
+        diagnostics: Diagnostics::new(config, "host"),
     });
     let worker = Arc::clone(&service);
     thread::Builder::new().spawn(move || worker.poll())?;
@@ -132,6 +142,7 @@ impl Service {
             None
         };
         let listener = bind_listener(settings.port, discovery.is_none())?;
+        let spectate = SpectateHub::new(discovery.is_none());
         #[cfg(feature = "p2p")]
         let owner_key = public.map(|_| format!("{:032x}", rand::random::<u128>()));
         #[cfg(feature = "p2p")]
@@ -175,6 +186,7 @@ impl Service {
             state,
             listener,
             discovery,
+            spectate,
             #[cfg(feature = "p2p")]
             public,
         });
@@ -215,10 +227,13 @@ impl Service {
         loop {
             #[cfg(feature = "p2p")]
             let mut peers = Vec::new();
+            let mut pending_spectate = false;
+            let mut spectate_report = None;
             let accepted = {
                 let mut current = self.room.lock().unwrap();
                 if let Some(room) = current.as_mut() {
-                    room.state.tick(Instant::now());
+                    let now = Instant::now();
+                    room.state.tick(now);
                     if room.state.phase == Phase::Closed {
                         *current = None;
                         Vec::new()
@@ -255,12 +270,23 @@ impl Service {
                             }
                         }
                         room.answer_discovery();
+                        (pending_spectate, spectate_report) = room.spectate.poll(&room.state, now);
                         room.accept_connections()
                     }
                 } else {
                     Vec::new()
                 }
             };
+            if let Some(stats) = spectate_report {
+                let event = format!(
+                    "spectate_room direct_rx_bytes={} turn_rx_bytes={} direct_tx_bytes={} turn_tx_bytes={}",
+                    stats.direct_rx, stats.turn_rx, stats.direct_tx, stats.turn_tx
+                );
+                #[cfg(feature = "p2p")]
+                self.diagnostics.write(format_args!("{event}"));
+                #[cfg(not(feature = "p2p"))]
+                eprintln!("{event}");
+            }
             for connection in accepted {
                 let service = Arc::clone(&self);
                 let token = self.next_connection.fetch_add(1, Ordering::Relaxed);
@@ -275,6 +301,7 @@ impl Service {
                     tcp_port: None,
                     local: false,
                     peer_key: Some(peer_key),
+                    spectate: SpectateRoute::Peer(stream.spectate()),
                 };
                 let _ = thread::Builder::new().spawn(move || {
                     service.serve_connection(
@@ -284,7 +311,11 @@ impl Service {
                     )
                 });
             }
-            thread::sleep(IO_POLL);
+            thread::sleep(if pending_spectate {
+                SPECTATE_POLL
+            } else {
+                IO_POLL
+            });
         }
     }
 
@@ -299,6 +330,7 @@ impl Service {
             room_id: socket.room_id,
             tcp_port: Some(socket.port),
             local: socket.peer.ip().is_loopback(),
+            spectate: SpectateRoute::Lan(socket.peer.ip()),
             #[cfg(feature = "p2p")]
             peer_key: None,
         };
@@ -345,10 +377,19 @@ impl Service {
                         .as_mut()
                         .filter(|room| room.state.id == route.room_id)
                     {
-                        Some(room) => room.state.command(token, &parts, Instant::now(), |port| {
-                            room.listener = bind_listener(port, room.discovery.is_none())?;
-                            Ok(())
-                        }),
+                        Some(room) => {
+                            let now = Instant::now();
+                            if parts.first() == Some(&"SPECTATE") {
+                                room.spectate
+                                    .command(&mut room.state, token, &route.spectate, &parts, now)
+                                    .unwrap_or_else(|error| match error {
+                                        "KICKED" | "SESSION" => error_reply(error),
+                                        _ => "SPECTATE - 0 0\n".into(),
+                                    })
+                            } else {
+                                room.state.command(token, &parts, now)
+                            }
+                        }
                         None => closed_reply(&parts).unwrap_or("ERR CLOSED\n").to_owned(),
                     }
                 };
@@ -410,6 +451,7 @@ struct ConnectionRoute {
     room_id: String,
     tcp_port: Option<u16>,
     local: bool,
+    spectate: SpectateRoute,
     #[cfg(feature = "p2p")]
     peer_key: Option<String>,
 }

@@ -61,7 +61,6 @@ fn command(room: &mut RoomState, token: u64, command: &str, now: Instant) -> Str
         token,
         &command.split_ascii_whitespace().collect::<Vec<_>>(),
         now,
-        |_| panic!("unexpected bind"),
     )
 }
 
@@ -186,31 +185,25 @@ fn room_service_allows_disjoint_swaps_and_validates_the_requester_on_reply() {
 }
 
 #[test]
-fn room_service_local_port_transaction_requires_host_alone_and_preserves_config_on_failure() {
+fn room_service_config_keeps_the_creation_port() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-    let update = ["CONFIG", "3", "2", "27022", "4e6577", "7077"];
-    assert_eq!(
-        room.command(1, &update, now, |port| {
-            assert_eq!(port, 27022);
-            Err("PORT")
-        }),
-        "ERR PORT\n"
-    );
+    let update = "CONFIG 3 2 27022 4e6577 7077";
+    assert_eq!(command(&mut room, 1, update, now), "ERR INVALID\n");
     assert!(
         command(&mut room, 1, "SYNC", now).contains("ROOM W 0 2 0 27015 0 1 1 0 0 - room-id - R\n")
     );
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
-    assert_eq!(
-        room.command(1, &update, now, |_| panic!("occupied room cannot rebind")),
-        "ERR PORT\n"
-    );
+    assert_eq!(command(&mut room, 1, update, now), "ERR INVALID\n");
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
-    assert_eq!(room.command(1, &update, now, |_| Ok(())), "OK\n");
-    assert_eq!(room.control_port("room-id", now), Ok(27022));
+    assert_eq!(
+        command(&mut room, 1, "CONFIG 3 2 27015 4e6577 7077", now),
+        "OK\n"
+    );
+    assert_eq!(room.control_port("room-id", now), Ok(27015));
     assert_eq!(room.control_port("previous-room", now), Err("CLOSED"));
     assert!(
         command(&mut room, 1, "SYNC", now)
-            .contains("ROOM W 0 3 2 27022 1 1 1 0 0 4e6577 room-id 7077 R\n")
+            .contains("ROOM W 0 3 2 27015 1 1 1 0 0 4e6577 room-id 7077 R\n")
     );
     assert_eq!(command(&mut room, 1, "CLOSE", now), "CLOSED\n");
     assert_eq!(room.control_port("room-id", now), Err("CLOSED"));

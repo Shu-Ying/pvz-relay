@@ -10,7 +10,10 @@ use webrtc::{
         setting_engine::{SctpMaxMessageSize, SettingEngine},
     },
     data_channel::{RTCDataChannel, data_channel_init::RTCDataChannelInit},
-    ice_transport::{ice_candidate::RTCIceCandidateInit, ice_server::RTCIceServer},
+    ice_transport::{
+        ice_candidate::RTCIceCandidateInit, ice_candidate_pair::RTCIceCandidatePair,
+        ice_candidate_type::RTCIceCandidateType, ice_server::RTCIceServer,
+    },
     peer_connection::{
         RTCPeerConnection, configuration::RTCConfiguration,
         peer_connection_state::RTCPeerConnectionState,
@@ -20,8 +23,10 @@ use webrtc::{
 };
 
 use crate::relay_diagnostics::diagnostic_tag;
+use crate::spectate_wire::{MAX_DATAGRAM, SpectateLink};
 
 use super::{
+    PeerSpectate,
     config::{Config, IceServer, Path},
     diagnostics::Diagnostics,
     signal::{Negotiation, Routed},
@@ -30,6 +35,8 @@ use super::{
 
 const CANDIDATE_LIMIT: usize = 128;
 const DATA_LABEL: &str = "pvz-relay-v4";
+const SPECTATE_LABEL: &str = "pvz-spectate-v1";
+const SPECTATE_SEND_TIMEOUT: Duration = Duration::from_millis(100);
 const DRAIN_TIME: Duration = Duration::from_millis(350);
 const BUFFER_POLL: Duration = Duration::from_millis(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -169,12 +176,44 @@ impl PathWorker {
                 .write(format_args!("path_failed stage=peer_connection"));
             return;
         };
+        let side = self.lifecycle.0.spectate.clone();
+        let dtls = pc.sctp().transport();
+        let ice = dtls.ice_transport();
+        let observed_side = side.clone();
+        let trace = self.trace.clone();
+        ice.on_selected_candidate_pair_change(Box::new(move |pair| {
+            update_spectate_link(&observed_side, &trace, &pair);
+            Box::pin(async {})
+        }));
+        let spectate_channel = match open_spectate_channel(&pc, &side).await {
+            Ok(channel) => Some(channel),
+            Err(_) => {
+                side.close();
+                self.trace
+                    .write(format_args!("spectate_channel_create_failed"));
+                None
+            }
+        };
         let result = self.establish(&pc).await;
         match self.finish_negotiation(result) {
             Ok(channel) => {
+                if let Some(pair) = ice.get_selected_candidate_pair().await {
+                    update_spectate_link(&side, &self.trace, &pair);
+                }
+                let spectating = spectate_channel.map(|spectator| {
+                    tokio::spawn(drive_spectate(
+                        side,
+                        spectator,
+                        self.lifecycle.0.clone(),
+                        channel.clone(),
+                    ))
+                });
                 self.trace.write(format_args!("data_channel_open"));
                 self.drive(&channel).await;
                 self.trace.write(format_args!("data_channel_end"));
+                if let Some(spectating) = spectating {
+                    spectating.abort();
+                }
             }
             Err(stage) => self.trace.write(format_args!("path_failed stage={stage}")),
         }
@@ -359,6 +398,104 @@ impl PathWorker {
             } else {
                 pipe.outgoing.notified().await;
             }
+        }
+    }
+}
+
+fn update_spectate_link(side: &PeerSpectate, trace: &PathDiagnostics, pair: &RTCIceCandidatePair) {
+    use RTCIceCandidateType::{Relay, Unspecified};
+    let link = match (pair.local.typ, pair.remote.typ) {
+        (Relay, _) | (_, Relay) => SpectateLink::Turn,
+        (Unspecified, _) | (_, Unspecified) => SpectateLink::Unknown,
+        _ => SpectateLink::Direct,
+    };
+    if side.set_link(link) {
+        trace.write(format_args!(
+            "spectate_ice link={} local={} remote={}",
+            link.label(),
+            pair.local.typ,
+            pair.remote.typ
+        ));
+    }
+}
+
+async fn open_spectate_channel(
+    pc: &RTCPeerConnection,
+    side: &Arc<PeerSpectate>,
+) -> webrtc::error::Result<Arc<RTCDataChannel>> {
+    let channel = pc
+        .create_data_channel(
+            SPECTATE_LABEL,
+            Some(RTCDataChannelInit {
+                ordered: Some(false),
+                max_retransmits: Some(0),
+                negotiated: Some(2),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    let open = side.clone();
+    channel.on_open(Box::new(move || {
+        open.open();
+        Box::pin(async {})
+    }));
+    let incoming = side.clone();
+    channel.on_message(Box::new(move |message| {
+        if !message.is_string {
+            incoming.ingest(message.data);
+        }
+        Box::pin(async {})
+    }));
+    let close = side.clone();
+    channel.on_close(Box::new(move || {
+        close.close();
+        Box::pin(async {})
+    }));
+    let error = side.clone();
+    channel.on_error(Box::new(move |_| {
+        error.close();
+        Box::pin(async {})
+    }));
+    Ok(channel)
+}
+
+async fn drive_spectate(
+    side: Arc<PeerSpectate>,
+    channel: Arc<RTCDataChannel>,
+    pipe: Arc<Pipe>,
+    control: Arc<RTCDataChannel>,
+) {
+    loop {
+        let (open, closed) = side.status();
+        if closed {
+            return;
+        }
+        if !open {
+            side.changed.notified().await;
+            continue;
+        }
+        let Some(packet) = side.pop_outgoing() else {
+            side.changed.notified().await;
+            continue;
+        };
+        let pending = async {
+            while pipe.control_pending()
+                || control.buffered_amount().await != 0
+                || channel.buffered_amount().await >= MAX_DATAGRAM
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        };
+        if timeout(SPECTATE_SEND_TIMEOUT, pending).await.is_err() {
+            continue;
+        }
+        match timeout(SPECTATE_SEND_TIMEOUT, channel.send(&packet)).await {
+            Ok(Ok(sent)) if sent == packet.len() => {}
+            Ok(_) => {
+                side.close();
+                return;
+            }
+            Err(_) => {}
         }
     }
 }

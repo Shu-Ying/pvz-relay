@@ -7,15 +7,18 @@
 ```text
 ├── client/            C++ 客户端及上游 Android 工程
 ├── server/            Rust 联机服务端与离线演示
-├── protocol/          客户端与服务端的局域网协议
-├── config/            植物和词条配置预留目录
+├── protocol/          V3 原型与 V4 房间协议
+├── config/            联机和新增界面的简体中文文案
 ├── docs/              架构、开发、游玩和汉化文档
 ├── scripts/           Windows 构建、启动和资源准备脚本
 ├── build/windows/     本地 CMake 构建输出
-└── local/             本机资源、Windows 发布包和 Android 验证文件
+├── release/           本地一键发布产物
+└── local/             本机资源、存档和 Android 资源导入 ZIP
 ```
 
-Steam 游戏资源保存在 Git 忽略的 `local/`。项目设计和联机路线图见[技术架构与实现方案](PVZ.md)。
+从源码开始时，执行 `git clone --recurse-submodules https://github.com/Shu-Ying/pvz-relay.git`。在已有克隆里，可从根目录运行 `git submodule update --init --recursive`，让客户端检出主仓固定的提交。更新前先确认客户端工作区的改动已保存。
+
+Steam 游戏资源保存在 Git 忽略的 `local/`。构建、测试和实机操作由用户执行，助手按 [AGENTS.md](../AGENTS.md) 做静态检查。 [当前架构与早期设计](PVZ.md) · [CI 和发布](ci-release-plan.md)
 
 ## 扩展开局增益
 
@@ -40,7 +43,7 @@ constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
 
 - 初次抽取和付费刷新共用开局可用牌池筛出的候选。专属要求持有对应卡，家族要求持有任一成员。已达上限的增益退出候选。战斗中按实际植物匹配效果，模仿者的卡片冷却与变身后的战斗属性按复制目标计算。
 - 已有的效果类型覆盖植物伤害、攻击与产阳频率、血量、卡片冷却和全通用天降阳光频率。伤害、血量及频率先加总命中的百分比。卡片冷却逐层相乘，最低 0.5 秒。投射物直击、溅射及爆炸沿用发射植物的类型，火炬转换保留该来源。
-- 新机制在对应的战斗结算入口接入。例如新增产阳数量效果时，在植物产阳处读取增益状态。三选一、付费刷新和上限筛选沿用现有流程。当前仍在开局选一次，正式候选为现有五项通用增益。
+- 新机制在对应的战斗结算入口接入。例如新增产阳数量效果时，在植物产阳处读取增益状态。三选一、付费刷新和上限筛选沿用现有流程。每局开场选一次。注册表有五项通用增益，以及需要持有豌豆射手的「双发快射」和「混元动力」两项增益。当前初始卡包含豌豆射手，星级门槛尚未接入。
 
 ## Windows 构建
 
@@ -50,7 +53,7 @@ constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
 
 ## 运行 Rust 接力原型
 
-双击 [Verify-Relay.bat](../Verify-Relay.bat) 会先执行 Rust 测试，再运行离线双座位演示。离线演示应显示拾取一枚阳光后余额从 `0` 增至 `80`，最后输出 `Victory`。也可以用 `Verify-Relay.bat --test-only` 只执行自动检查。
+双击 [Verify-Relay.bat](../Verify-Relay.bat) 会先执行 Rust 测试，再运行离线双座位演示。离线演示应显示拾取一枚阳光后余额从 `0` 增至 `80`，最后输出 `Victory`。也可以用 `Verify-Relay.bat --test-only` 完成测试和演示后直接结束，跳过双开提示。
 
 从仓库根目录运行。Windows 上可使用已配置 Rust 的 Visual Studio Developer PowerShell。
 

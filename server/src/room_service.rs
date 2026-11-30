@@ -298,15 +298,9 @@ impl RoomState {
         self.begin_pending_battle();
     }
 
-    pub(super) fn command(
-        &mut self,
-        connection: u64,
-        parts: &[&str],
-        now: Instant,
-        rebind: impl FnOnce(u16) -> Result<(), RoomError>,
-    ) -> String {
+    pub(super) fn command(&mut self, connection: u64, parts: &[&str], now: Instant) -> String {
         self.tick(now);
-        self.try_command(connection, parts, now, rebind)
+        self.try_command(connection, parts, now)
             .unwrap_or_else(error_reply)
     }
 
@@ -315,7 +309,6 @@ impl RoomState {
         connection: u64,
         parts: &[&str],
         now: Instant,
-        rebind: impl FnOnce(u16) -> Result<(), RoomError>,
     ) -> Result<String, RoomError> {
         if self.kicked_connections.contains(&connection) {
             return Err("KICKED");
@@ -415,7 +408,7 @@ impl RoomState {
             ["CONFIG", settings @ ..] => {
                 self.require_waiting()?;
                 require_host(host)?;
-                self.configure(RoomSettings::parse(settings)?, rebind)?;
+                self.configure(RoomSettings::parse(settings)?)?;
             }
             ["KICK", target, member_id] => {
                 self.require_waiting()?;
@@ -506,7 +499,7 @@ impl RoomState {
         Ok("OK\n".into())
     }
 
-    fn sync(&self, seat: SeatId) -> String {
+    fn sync(&mut self, seat: SeatId) -> String {
         let mut reply = String::new();
         for (index, member) in self
             .members
@@ -555,7 +548,7 @@ impl RoomState {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
         }
         reply.push('\n');
-        if let Some(combat) = &self.combat {
+        if let Some(combat) = &mut self.combat {
             if self.phase == Phase::Playing {
                 append_deliveries(combat, seat, &mut reply);
             }
@@ -585,11 +578,7 @@ impl RoomState {
         reply
     }
 
-    fn configure(
-        &mut self,
-        settings: RoomSettings,
-        rebind: impl FnOnce(u16) -> Result<(), RoomError>,
-    ) -> Result<(), RoomError> {
+    fn configure(&mut self, settings: RoomSettings) -> Result<(), RoomError> {
         if self
             .members
             .iter()
@@ -599,10 +588,7 @@ impl RoomState {
             return Err("CAPACITY");
         }
         if self.settings.port != settings.port {
-            if self.members.iter().flatten().count() != 1 {
-                return Err("PORT");
-            }
-            rebind(settings.port)?;
+            return Err("INVALID");
         }
         if self.settings.difficulty != settings.difficulty {
             for member in self
@@ -698,6 +684,10 @@ impl RoomState {
     }
 
     fn finish(&mut self, now: Instant, result: char) {
+        self.combat
+            .as_mut()
+            .expect("active match")
+            .close_pending_gifts();
         self.phase = Phase::Finished {
             until: now + FINISH_DISPLAY,
             result,

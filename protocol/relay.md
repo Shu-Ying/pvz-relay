@@ -26,7 +26,7 @@
 | `AVATAR avatar` | 将当前连接成员的头像改为 0–4 中的一个，保留座位及准备状态。各端下一次 `SYNC` 的 `MEMBER` 返回更新值，重连后仍保留。 |
 | `READY 0\|1`、`MOVE seat` | 取消准备或准备，或移动到空位。一般成员需要取消准备才能移动。 |
 | `SWAP seat member_id`、`SWAPREPLY 0\|1 requester_member_id`、`SWAPCANCEL` | 请求交换、拒绝或接受、取消请求。每名成员最多可参与一项待处理的换位请求，交换保留目标玩家的准备状态。 |
-| `CONFIG capacity difficulty port name_hex password_hex` | 房主调整等待室。缩容只能移除尾端空位，房主独处时可改端口。难度变更清除队友准备状态。 |
+| `CONFIG capacity difficulty port name_hex password_hex` | 房主调整等待室。缩容只能移除尾端空位，端口须等于建房时的值。难度变更清除队友准备状态。 |
 | `KICK seat member_id` | 房主移除成员，在下次成功开局前禁止该安装身份重新加入。被移除的连接下次发命令收到 `ERR KICKED`。 |
 | `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
 | `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后进入开局三选一流程。全员在线并完成战前准备后开始战斗。 |
@@ -46,6 +46,16 @@
 Windows 使用本地控制命令 `CREATEWAN 4 host_hex capacity difficulty port name_hex password_hex` 创建跨网房。其 TCP 端口仅接受房主的本机回环连接，跨网房不绑定 UDP 发现端口。`WANSTATUS 4 room_id` 返回 `PENDING`、`REGISTERED` 或 `UNAVAILABLE`，用于建房表单等待信令登记。Android 与 Windows 房主之间通过可靠有序的 WebRTC DataChannel 承载 V4 游戏消息，以 LF 分帧。Android 发 `JOIN` 或 `RESUME`，房主密码仍由本地 Rust 房间服务校验。
 
 独立信令在 `/signal` 通过 WSS 收发带 `type` 的 JSON。连接首先以 `hello` 提交 `protocol_version=4`、`signaling_version=1` 和两端一致的 `app_version`。房主以 `register` 和 `heartbeat` 管理房间登记，每 15 秒续租，45 秒过期。列表只返回该版本可加入的等待室。会话协商使用 `attempt_id` 和 `path` 路由 `offer`、`answer` 与 `candidate`。开启 TURN 时，服务可以在协商响应中返回标准 ICE Server 配置和短期凭证。服务重启后，保留原房间的 Windows 房主会重新登记，已经建立的对局链路继续独立运行。 [配置与部署](../docs/p2p-deployment.md)
+
+## V4 队友观战
+
+`SPECTATE 4 match_id target_seat generation` 由已入局的成员在可靠控制连接上发送。目标为 `0` 时取消观看。收到 `SPECTATE token_hex demand udp_port link` 后，发布者只在 `demand=1` 时发送草坪快照。`link` 为 `lan`、`direct`、`turn` 或 `unknown`；缺省或尚无选中 ICE 候选对的 WebRTC 连接按 TURN 限流。令牌绑定当前对局和连接，重连会重新获取。局域网和房主本机使用响应中的独立 UDP 端口，跨网使用独立的无序、零重传 DataChannel，端口字段为 `0`。UDP 由客户端发带令牌的心跳建立回送地址。`SPECTATE - 0 0` 表示本次观战请求不可用，对局连接保持原状。验收时客户端与房主服务使用同一批构建。
+
+快照分片最多 28 个，每个有效载荷最多 1177 字节。上行含令牌、帧号和分片索引；房主转发添加源席位和订阅代次，并按源席位重写帧号。缺片时保留上一张完整画面。房主按订阅转发，服务端核对对局及座位身份，并分别限制直连档和 TURN 档的总出站。
+
+当前快照载荷版本为 1。完整帧独立压缩与分片，房主无需解析载荷。观看端收到完整快照即更新画面。各链路的采样上限、发布与转发预算见[观战限速](../docs/teammate-spectating.md#当前链路限速)。
+
+V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIFTED` 扣款入账后应用退款，再发 `M match_id ACKR id`。退款回包和确认均支持幂等重放。
 
 ## V3 固定座位调试
 

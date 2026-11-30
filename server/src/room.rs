@@ -8,6 +8,8 @@ const CONEHEAD_ZOMBIE: u32 = 2;
 pub const BUCKETHEAD_ZOMBIE: u32 = 4;
 pub const MAX_SUN: u32 = 9990;
 const SUN_GIFT_AMOUNT: u32 = 80;
+pub const SUN_GIFT_COST: u32 = 100;
+const SUN_DELIVERY_BATCH: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BreachId {
@@ -70,6 +72,7 @@ pub enum Error {
     PendingRelays,
     InvalidGift,
     GiftIdReused,
+    GiftPaused,
 }
 
 struct Seat {
@@ -81,6 +84,7 @@ struct Seat {
     board_revision: u64,
     cleared: bool,
     pending_sun: Vec<GiftId>,
+    pending_refunds: Vec<GiftId>,
 }
 
 struct Receipt {
@@ -88,10 +92,26 @@ struct Receipt {
     outcome: Outcome,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GiftState {
+    Held,
+    Offered,
+    Spawned,
+    RefundPending,
+    Refunded,
+    Closed,
+    RejectedWhilePaused,
+}
+
+struct GiftReceipt {
+    drop: SunDrop,
+    state: GiftState,
+}
+
 pub struct Room {
     seats: Vec<Seat>,
     receipts: BTreeMap<BreachId, Receipt>,
-    gifts: BTreeMap<GiftId, SunDrop>,
+    gifts: BTreeMap<GiftId, GiftReceipt>,
     status: MatchStatus,
 }
 
@@ -111,6 +131,7 @@ impl Room {
                 board_revision: 0,
                 cleared: false,
                 pending_sun: Vec::new(),
+                pending_refunds: Vec::new(),
             })
             .collect();
         Ok(Self {
@@ -162,6 +183,7 @@ impl Room {
             }
             None => {
                 self.status = MatchStatus::Defeat;
+                self.close_pending_gifts();
                 Outcome::Defeat
             }
         };
@@ -224,7 +246,6 @@ impl Room {
 
     pub fn gift_sun(&mut self, id: GiftId, to: SeatId) -> Result<SunDrop, Error> {
         let sender = Self::seat_index(id.seat, self.seats.len())?;
-        let recipient = Self::seat_index(to, self.seats.len())?;
         self.require_online(sender)?;
         let drop = SunDrop {
             id,
@@ -232,46 +253,99 @@ impl Room {
             amount: SUN_GIFT_AMOUNT,
         };
         if let Some(previous) = self.gifts.get(&id) {
-            return if *previous == drop {
-                Ok(drop)
-            } else {
-                Err(Error::GiftIdReused)
+            return match previous {
+                receipt if receipt.drop != drop => Err(Error::GiftIdReused),
+                receipt if receipt.state == GiftState::RejectedWhilePaused => {
+                    Err(Error::GiftPaused)
+                }
+                _ => Ok(drop),
             };
         }
         self.require_active()?;
+        if self.is_paused() || self.is_reconnect_held() {
+            self.gifts.insert(
+                id,
+                GiftReceipt {
+                    drop,
+                    state: GiftState::RejectedWhilePaused,
+                },
+            );
+            return Err(Error::GiftPaused);
+        }
         if self.all_lawns_cleared() {
             return Err(Error::MatchEnded);
         }
+        let recipient = Self::seat_index(to, self.seats.len())?;
         if sender == recipient {
             return Err(Error::InvalidGift);
         }
         self.require_online(recipient)?;
-        self.gifts.insert(id, drop);
+        self.gifts.insert(
+            id,
+            GiftReceipt {
+                drop,
+                state: GiftState::Held,
+            },
+        );
         self.seats[recipient].pending_sun.push(id);
         Ok(drop)
     }
 
-    pub fn pending_sun(&self, seat: SeatId) -> Result<Vec<SunDrop>, Error> {
+    pub fn pending_sun(&mut self, seat: SeatId) -> Result<Vec<SunDrop>, Error> {
         let index = Self::seat_index(seat, self.seats.len())?;
         self.require_online(index)?;
         self.require_active()?;
+        if self.is_paused() || self.is_reconnect_held() {
+            return Ok(Vec::new());
+        }
+        // Only gifts included in this reply cross the offer boundary.
         Ok(self.seats[index]
             .pending_sun
             .iter()
-            .map(|id| self.gifts[id])
+            .take(SUN_DELIVERY_BATCH)
+            .map(|id| {
+                let receipt = self.gifts.get_mut(id).expect("pending sun receipt");
+                receipt.state = GiftState::Offered;
+                receipt.drop
+            })
             .collect())
     }
 
     pub fn acknowledge_sun_spawn(&mut self, seat: SeatId, id: GiftId) -> Result<(), Error> {
         let index = Self::seat_index(seat, self.seats.len())?;
         self.require_online(index)?;
-        if self.gifts.get(&id).map(|drop| drop.to) != Some(seat) {
-            return Err(Error::UnknownDelivery);
+        let receipt = self.gifts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
+        match receipt.state {
+            GiftState::Spawned if receipt.drop.to == seat => return Ok(()),
+            GiftState::Offered if receipt.drop.to == seat => receipt.state = GiftState::Spawned,
+            _ => return Err(Error::UnknownDelivery),
         }
         self.seats[index]
             .pending_sun
             .retain(|pending| *pending != id);
         self.check_victory();
+        Ok(())
+    }
+
+    pub fn pending_sun_refunds(&self, seat: SeatId) -> Result<&[GiftId], Error> {
+        let index = Self::seat_index(seat, self.seats.len())?;
+        self.require_online(index)?;
+        self.require_active()?;
+        Ok(&self.seats[index].pending_refunds)
+    }
+
+    pub fn acknowledge_sun_refund(&mut self, id: GiftId) -> Result<(), Error> {
+        let index = Self::seat_index(id.seat, self.seats.len())?;
+        self.require_online(index)?;
+        let receipt = self.gifts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
+        match receipt.state {
+            GiftState::Refunded => return Ok(()),
+            GiftState::RefundPending => receipt.state = GiftState::Refunded,
+            _ => return Err(Error::UnknownDelivery),
+        }
+        self.seats[index]
+            .pending_refunds
+            .retain(|pending| *pending != id);
         Ok(())
     }
 
@@ -299,7 +373,23 @@ impl Room {
         slot.online = false;
         slot.pauses.clear();
         slot.pending.clear();
-        slot.pending_sun.clear();
+        let incoming = std::mem::take(&mut slot.pending_sun);
+        for id in std::mem::take(&mut slot.pending_refunds) {
+            self.gifts
+                .get_mut(&id)
+                .expect("pending refund receipt")
+                .state = GiftState::Closed;
+        }
+        for id in incoming {
+            let receipt = self.gifts.get_mut(&id).expect("pending sun receipt");
+            let sender = &mut self.seats[id.seat - 1];
+            if receipt.state == GiftState::Held && sender.active {
+                receipt.state = GiftState::RefundPending;
+                sender.pending_refunds.push(id);
+            } else {
+                receipt.state = GiftState::Closed;
+            }
+        }
         self.check_victory();
         Ok(())
     }
@@ -320,6 +410,22 @@ impl Room {
         self.status == MatchStatus::Running && self.seats.iter().any(|seat| !seat.pauses.is_empty())
     }
 
+    pub fn is_reconnect_held(&self) -> bool {
+        self.seats.iter().any(|seat| seat.active && !seat.online)
+    }
+
+    pub fn close_pending_gifts(&mut self) {
+        for seat in &mut self.seats {
+            for id in seat
+                .pending_sun
+                .drain(..)
+                .chain(seat.pending_refunds.drain(..))
+            {
+                self.gifts.get_mut(&id).expect("pending gift receipt").state = GiftState::Closed;
+            }
+        }
+    }
+
     pub fn status(&self) -> MatchStatus {
         self.status
     }
@@ -334,6 +440,7 @@ impl Room {
             && self.seats.iter().all(|seat| seat.pending_sun.is_empty())
         {
             self.status = MatchStatus::Victory;
+            self.close_pending_gifts();
         }
     }
 
