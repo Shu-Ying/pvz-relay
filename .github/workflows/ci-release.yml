@@ -31,6 +31,12 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      - name: Set up Rust stable for Android arm64
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+
       - name: Set up Gradle with caching
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -39,7 +45,7 @@ jobs:
       - name: Install Android SDK components
         shell: bash
         run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install \
             "platforms;android-${ANDROID_PLATFORM}" \
             "build-tools;${ANDROID_BUILD_TOOLS}" \
             "ndk;${ANDROID_NDK_VERSION}" \
@@ -130,7 +136,8 @@ jobs:
           cmake -S client -B build/windows -G 'Ninja Multi-Config' `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
           cmake --build build/windows --config Release --parallel
-          cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target
+          cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target `
+            --features p2p --bin pvz-relay-prototype
           Copy-Item -LiteralPath server/target/release/pvz-relay-prototype.exe -Destination build/windows/Release/
 
       - name: Package Windows executables and mod assets
@@ -185,16 +192,30 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Set up Rust stable with Clippy
         run: rustup toolchain install stable --profile minimal --component clippy
 
       - name: Test the room service
-        run: cargo +stable test --locked
+        run: cargo +stable test --locked --features p2p,signaling
 
       - name: Lint the room service
-        run: cargo +stable clippy --locked --all-targets
+        run: cargo +stable clippy --locked --all-targets --features p2p,signaling
+
+      - name: Build the Linux signaling service
+        run: |
+          cargo +stable build --locked --release --features signaling --bin pvz-relay-signaling
+          cp target/release/pvz-relay-signaling "$RUNNER_TEMP/pvz-relay-signaling-linux-x64"
+
+      - name: Upload the Linux signaling service
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/pvz-relay-signaling-linux-x64
+          archive: false
+          if-no-files-found: error
+          overwrite: true
 
   release:
     name: Publish GitHub Release

@@ -29,7 +29,7 @@
 | `CONFIG capacity difficulty port name_hex password_hex` | 房主调整等待室。缩容只能移除尾端空位，房主独处时可改端口。难度变更清除队友准备状态。 |
 | `KICK seat member_id` | 房主移除成员，在下次成功开局前禁止该安装身份重新加入。被移除的连接下次发命令收到 `ERR KICKED`。 |
 | `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
-| `LOAD match_id`、`PICK match_id` | 确认草坪加载、确认选卡。全员加载后选卡，全员在线并确认后开始战斗。 |
+| `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后进入开局三选一流程。全员在线并完成战前准备后开始战斗。 |
 | `CANCEL match_id` | 房主在加载或选卡时取消本局并返回等待室。 |
 | `LEAVE`、`CLOSE` | 成员退出收到 `LEFT`，房主解散收到 `CLOSED`。其他成员下次发命令收到 `ERR CLOSED`。 |
 | `M match_id command` | 发送下文 V3 的战斗命令。本局以外的请求收到 `ERR MATCH`。 |
@@ -40,6 +40,12 @@
 每次 `SYNC` 返回已占座位的 `MEMBER seat member_id online ready avatar name_hex`，接着是 `ROOM phase match_id capacity difficulty port locked self_seat host_seat swap_from swap_to name_hex room_id password_hex result [used_mower_rows]`。`member_id` 是房间内的公开整数标识，换位和重连时保持不变。`SWAP` 与 `KICK` 要求目标座位仍由同一成员占据。没有当前对局时 `match_id` 为 `0`。`swap_from` 和 `swap_to` 仅反映当前客户端参与的换位请求，否则均为 `0`。密码仅房主可见。阶段 `W`、`L`、`C`、`P`、`F` 依次表示等待、加载、选卡、战斗、结果。`used_mower_rows` 为本局累计使用的小车行位掩码，全部未使用时省略。战斗阶段接着返回待确认的 `ZOMBIE` 与 `SUN`，最后一行始终是 `STATE ready paused result board_revision roster`。`roster` 按房间座位编排，`1` 在线、`0` 离线、`-` 未参战，等待室只返回一个 `-`。结果 `R`、`V`、`D`、`A` 表示进行中、胜利、失败、中止。
 
 6 秒无活动后判定离线。等待室保留座位 15 秒并取消准备。加载阶段最多 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。选卡或战斗的重连期限为各自判定离线后 30 秒。开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。战斗中有人掉线时全队暂停，成员超时则中止本局，房主超时则关闭房间。结果约展示 5 秒，随后保留房间并释放离线成员座位、重置准备和对局状态。
+
+## V4 跨网传输
+
+Windows 使用本地控制命令 `CREATEWAN 4 host_hex capacity difficulty port name_hex password_hex` 创建跨网房。其 TCP 端口仅接受房主的本机回环连接，跨网房不绑定 UDP 发现端口。`WANSTATUS 4 room_id` 返回 `PENDING`、`REGISTERED` 或 `UNAVAILABLE`，用于建房表单等待信令登记。Android 与 Windows 房主之间通过可靠有序的 WebRTC DataChannel 承载 V4 游戏消息，以 LF 分帧。Android 发 `JOIN` 或 `RESUME`，房主密码仍由本地 Rust 房间服务校验。
+
+独立信令在 `/signal` 通过 WSS 收发带 `type` 的 JSON。连接首先以 `hello` 提交 `protocol_version=4`、`signaling_version=1` 和两端一致的 `app_version`。房主以 `register` 和 `heartbeat` 管理房间登记，每 15 秒续租，45 秒过期。列表只返回该版本可加入的等待室。会话协商使用 `attempt_id` 和 `path` 路由 `offer`、`answer` 与 `candidate`。开启 TURN 时，服务可以在协商响应中返回标准 ICE Server 配置和短期凭证。服务重启后，保留原房间的 Windows 房主会重新登记，已经建立的对局链路继续独立运行。 [配置与部署](../docs/p2p-deployment.md)
 
 ## V3 固定座位调试
 

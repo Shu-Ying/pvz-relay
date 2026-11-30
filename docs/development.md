@@ -17,11 +17,36 @@
 
 Steam 游戏资源保存在 Git 忽略的 `local/`。项目设计和联机路线图见[技术架构与实现方案](PVZ.md)。
 
+## 扩展开局增益
+
+新增数值增益时，在 [RelayPerks.cpp](../client/src/Lawn/System/RelayPerks.cpp) 的 `RelayPerks` 表添加一项。每项填写稳定且唯一的 ID、英文名称和说明及对应字符串键、效果类型、每层百分比、等级上限和适用植物。等级上限填 `0` 可重复升级，填 `1` 表示最多选一次。植物名单留空表示全通用，填一株表示专属，填一组表示家族。同一植物可以出现在多个家族名单里。
+
+下面两项用于说明写法。把植物名单定义放在表前，把条目放进同一张表。
+
+```cpp
+constexpr SeedType SunflowerOnly[] = {SEED_SUNFLOWER};
+constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
+
+// RelayPerks 表内
+{"sunflower-growth", "RELAY_PERK_SUNFLOWER_GROWTH_NAME", "Sunflower Growth",
+ "RELAY_PERK_SUNFLOWER_GROWTH", "Sunflowers produce sun 20% more often.",
+ RelayPerkEffect::PlantRate, 20, 1, SunflowerOnly},
+{"pea-family-damage", "RELAY_PERK_PEA_FAMILY_DAMAGE_NAME", "Pea Family Damage",
+ "RELAY_PERK_PEA_FAMILY_DAMAGE", "Peashooters, Snow Peas, and Repeaters deal 10% more damage.",
+ RelayPerkEffect::Damage, 10, 0, PeaFamily},
+```
+
+给 [relay-zh-CN.json](../config/relay-zh-CN.json) 加上每项的名称和说明键。上述示例可以分别使用「向日葵生长」和「向日葵产阳频率提高 20%。」，以及「豌豆家族伤害」和「豌豆射手、寒冰射手和双发豌豆的伤害提高 10%。」。按[资源生成步骤](i18n_plan.md#4-steam-年度版中文资源生成)更新中文资源并核对字符串键和字形覆盖。
+
+- 初次抽取和付费刷新共用开局可用牌池筛出的候选。专属要求持有对应卡，家族要求持有任一成员。已达上限的增益退出候选。战斗中按实际植物匹配效果，模仿者的卡片冷却与变身后的战斗属性按复制目标计算。
+- 已有的效果类型覆盖植物伤害、攻击与产阳频率、血量、卡片冷却和全通用天降阳光频率。伤害、血量及频率先加总命中的百分比。卡片冷却逐层相乘，最低 0.5 秒。投射物直击、溅射及爆炸沿用发射植物的类型，火炬转换保留该来源。
+- 新机制在对应的战斗结算入口接入。例如新增产阳数量效果时，在植物产阳处读取增益状态。三选一、付费刷新和上限筛选沿用现有流程。当前仍在开局选一次，正式候选为现有五项通用增益。
+
 ## Windows 构建
 
-构建脚本使用 Visual Studio 2026 的 MSVC x64、CMake 和 vcpkg。依赖由客户端的 `vcpkg.json` 和 `vcpkg-configuration.json` 指定，首次构建需要联网下载。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
+构建脚本支持 Visual Studio 2022 和 2026，使用对应的 MSVC x64、CMake 和 vcpkg。已有 `build/windows/CMakeCache.txt` 时沿用其中的生成器，新目录优先使用已安装的 VS2026。缓存来自当前不可用的生成器时，先将旧的 `build/windows/` 目录移到别处，再重新运行脚本。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
 
-从仓库根目录执行 `scripts\Build-Windows.ps1` 后，生成的 Visual Studio 解决方案位于 `build/windows/pvz-portable.slnx`。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
+从仓库根目录执行 `scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
 
 ## 运行 Rust 接力原型
 

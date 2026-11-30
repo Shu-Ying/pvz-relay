@@ -375,6 +375,27 @@ fn room_service_keeps_used_mower_rows_across_successive_defender_departures() {
 }
 
 #[test]
+fn room_service_delivers_accepted_sun_before_victory() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 GIFT 1 2", now), "GIFTED 1\n");
+    assert_eq!(command(&mut room, 2, "M 1 CLEAR 0", now), "OK\n");
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.contains("ROOM P 1 "));
+    assert!(snapshot.contains("SUN 1 1 80\n"));
+    assert_eq!(command(&mut room, 1, "M 1 GIFT 1 2", now), "GIFTED 1\n");
+    assert_eq!(command(&mut room, 1, "M 1 GIFT 2 2", now), "REJECT 2\n");
+
+    assert_eq!(command(&mut room, 2, "M 1 ACKS 1 1", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    assert!(snapshot.contains("ROOM F 1 "));
+    assert!(snapshot.contains("STATE 1 0 V 0 11\n"));
+}
+
+#[test]
 fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();

@@ -270,6 +270,7 @@ pub fn combat_command(
             "OK\n"
         }
         ["ACKS", from, id] => {
+            let was_running = room.status() == MatchStatus::Running;
             room.acknowledge_sun_spawn(
                 seat,
                 GiftId {
@@ -279,6 +280,9 @@ pub fn combat_command(
             )
             .ok()?;
             log(format!("Seat {seat} spawned sun {from}/{id}."));
+            if was_running && room.status() == MatchStatus::Victory {
+                log("Team victory.".to_owned());
+            }
             "OK\n"
         }
         ["CLEAR", revision] => {

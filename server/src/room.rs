@@ -239,6 +239,9 @@ impl Room {
             };
         }
         self.require_active()?;
+        if self.all_lawns_cleared() {
+            return Err(Error::MatchEnded);
+        }
         if sender == recipient {
             return Err(Error::InvalidGift);
         }
@@ -268,6 +271,7 @@ impl Room {
         self.seats[index]
             .pending_sun
             .retain(|pending| *pending != id);
+        self.check_victory();
         Ok(())
     }
 
@@ -320,9 +324,14 @@ impl Room {
         self.status
     }
 
+    fn all_lawns_cleared(&self) -> bool {
+        self.seats.iter().all(|seat| !seat.active || seat.cleared)
+    }
+
     fn check_victory(&mut self) {
         if self.status == MatchStatus::Running
-            && self.seats.iter().all(|seat| !seat.active || seat.cleared)
+            && self.all_lawns_cleared()
+            && self.seats.iter().all(|seat| seat.pending_sun.is_empty())
         {
             self.status = MatchStatus::Victory;
         }

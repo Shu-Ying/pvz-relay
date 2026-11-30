@@ -6,7 +6,7 @@
 
 | 模块 | 来源 | 汉化方式 | 跨端一致性 |
 | :--- | :--- | :--- | :--- |
-| **原版游戏内容**（关卡、图鉴、对话、主菜单） | 用户提供的 `main.pak`、`properties/` 和字体 | Steam `1.2.0.1096` 汉化包提供贴图与文案，客户端读取补充字形。中文版 GOTY `1.1.0.1056` 仍可单独作为资源目录使用 | Windows 使用资源目录，Android 使用相同目录打成的导入 ZIP |
+| **原版游戏内容**（关卡、图鉴、对话、主菜单） | 用户提供的 `main.pak`、`properties/` 和字体 | Steam `1.2.0.1096` 汉化包提供贴图与文案，客户端读取补充字形。中文版 GOTY `1.1.0.1056` 仍可单独作为资源目录使用 | 本地一键发布将同一份资源放进 Windows ZIP 和 Android APK |
 | **新增魔改界面**（大厅、座位、词条、经验槽、暂停、支援提示） | 本项目自研 C++ 代码 | 独立 `ModI18n` 系统（UTF-8 JSON + 稳定 String ID）+ 内置开源 TTF 中文字体渲染 | 100% 统一，即使底层使用英文 Steam 资源包也能正常显示中文 |
 
 ---
@@ -45,6 +45,6 @@ python .\scripts\Prepare-Steam-Chinese.py `
     --zip '.\local\android\steam-zh-CN-assets.zip'
 ```
 
-脚本默认将资源目录写入 `local/zh-CN/`，并按示例生成 Android 导入 ZIP。字体文件只在转换时使用，运行时从 `local/zh-CN/data/` 读取位图字形。Windows 启动及手机导入步骤见[游玩与客户端配置](playing.md)。
+脚本默认将资源写入 `local/zh-CN/`。一键发布使用其中的 `main.pak`、`properties/` 和 `data/`。示例中的 `--zip` 另生成一份供未内置资源的 APK 导入的 ZIP。字体文件只在转换时使用，运行时读取生成的位图字形。 [游玩与客户端配置](playing.md)
 
 联机界面的简体中文文案维护在 [relay-zh-CN.json](../config/relay-zh-CN.json)。更改文案后重新运行资源生成脚本，脚本会同时更新 `pvz-portable.xml` 和对应的中文字形。

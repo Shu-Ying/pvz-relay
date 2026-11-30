@@ -1,5 +1,6 @@
 /build/
 /dist/
+/release/
 /local/
 /.vs/
 /.vscode/
@@ -10,3 +11,4 @@ AGENTS.md
 /main.pak
 /properties/
 /server/target/
+relay-p2p.json

@@ -32,6 +32,7 @@ call :launch 1 A
 if errorlevel 1 goto failure
 call :launch 2 B
 if errorlevel 1 goto failure
+echo Open Adventure in both clients. In the host's Create Room dialog, choose LAN Room.
 exit /b 0
 
 :launch

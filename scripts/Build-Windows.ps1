@@ -15,11 +15,34 @@ if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
     throw 'Visual Studio Installer with vswhere is required.'
 }
 
-$vs = & $vswhere -latest -version '[18.0,19.0)' -products '*' `
-    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project `
-    -property installationPath
+$visualStudioVersions = @(
+    @{ Range = '[18.0,19.0)'; Generator = 'Visual Studio 18 2026' }
+    @{ Range = '[17.0,18.0)'; Generator = 'Visual Studio 17 2022' }
+)
+$cache = Join-Path $build 'CMakeCache.txt'
+$cachedGenerator = if (Test-Path -LiteralPath $cache -PathType Leaf) {
+    $entry = Select-String -LiteralPath $cache -Pattern '^CMAKE_GENERATOR:INTERNAL=(.+)$' | Select-Object -First 1
+    if ($entry) { $entry.Matches[0].Groups[1].Value }
+}
+if ($cachedGenerator) {
+    $visualStudioVersions = $visualStudioVersions | Where-Object { $_.Generator -eq $cachedGenerator }
+}
+
+$vs = $null
+foreach ($version in $visualStudioVersions) {
+    $vs = & $vswhere -latest -version $version.Range -products '*' `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project `
+        -property installationPath
+    if ($vs) {
+        $generator = $version.Generator
+        break
+    }
+}
 if (-not $vs) {
-    throw 'Install the Desktop development with C++ workload in Visual Studio 2026.'
+    if ($cachedGenerator) {
+        throw "The existing build/windows cache uses '$cachedGenerator', which is unavailable or unsupported. Move the generated build/windows directory aside and rerun the script."
+    }
+    throw 'Install the Desktop development with C++ workload in Visual Studio 2022 or 2026.'
 }
 
 $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
@@ -32,7 +55,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt') -PathType 
     throw "PvZ-Portable source is missing from $source"
 }
 
-& $cmake -S $source -B $build -G 'Visual Studio 18 2026' -A x64 `
+Write-Host "Using $generator ($vs)"
+& $cmake -S $source -B $build -G $generator -A x64 `
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
 if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"
@@ -49,7 +73,8 @@ if ($LASTEXITCODE -ne 0) {
 
 $cargo = (Get-Command cargo -ErrorAction Stop).Source
 $relayTarget = Join-Path $root 'server\target'
-& $cargo build --offline --locked --release --manifest-path (Join-Path $root 'server\Cargo.toml') --target-dir $relayTarget
+& $cargo build --locked --release --features p2p --bin pvz-relay-prototype `
+    --manifest-path (Join-Path $root 'server\Cargo.toml') --target-dir $relayTarget
 if ($LASTEXITCODE -ne 0) {
     throw "Rust relay build failed with exit code $LASTEXITCODE"
 }

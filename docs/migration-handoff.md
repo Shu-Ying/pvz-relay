@@ -1,0 +1,54 @@
+# PVZ 开发迁移交接
+
+当前项目由主仓 `pvz-relay` 和 `client/` 子模块组成。主仓 `main` 的 `6ff9280` 固定到客户端 `relay-dev` 的 `9270214`。两笔提交都已推送。接手时以新电脑上实际检出的提交为准。 [主仓提交](https://github.com/Shu-Ying/pvz-relay/commit/6ff9280ba1fe914d14bac15fc55e0230bc8d960b) · [客户端提交](https://github.com/Shu-Ying/pvz-relay-client/commit/92702142675fd702bec65f21ac04e94a5ef0a9f5)
+
+## 一键迁移
+
+1. **旧电脑**安装 Git 和 Python 3.10 或更新版。保存文件并暂停修改，在项目根目录双击 [Pack-Migration.bat](../Pack-Migration.bat)。脚本从两份本地仓库保存分支、标签、当前提交、已暂存和未暂存的改动，以及未忽略的新文件。它会带上 `local/zh-CN/`、现有的 `local/en-US/`、`AGENTS.md` 和本地联机交接稿。能找到的原汉化补丁和字体会放入 `local/migration-sources/`。构建目录、依赖缓存、Android 旧 APK 和本地构建日志可以在新机重建或另行保留。
+2. **旧电脑**从 `dist/migration/` 复制本次生成的 `pvz-migration-*.zip`、`Restore-Migration.bat` 和 `Migrate-Workspace.py` 到新电脑同一目录。这是含自备游戏资源的私人迁移包，通过自己的 U 盘或其他私人存储转移。
+3. **新电脑**安装 Git 和 Python 3.10 或更新版。在迁移文件所在目录双击 `Restore-Migration.bat`。有多个 ZIP 时，把要用的 ZIP 拖到 BAT 上。脚本离线恢复到 ZIP 旁的 `PVZ/`，同名目录存在时会停下来。GitHub 登录和 Git 作者信息在新机按需配置。
+4. **新电脑**进入恢复后的 `PVZ/`，运行 `git status -sb` 和 `git -C client status -sb`，再核对 `git ls-tree HEAD client`。打包前无待提交源码改动时，两个仓库应处于相应分支，主仓记录的客户端提交应与 `git -C client rev-parse HEAD` 一致。
+
+在项目根目录运行时，可以给打包脚本传 `--patch` 和 `--font` 指定实际输入路径，或传 `--include-saves` 备份存档。默认搜索迁移过来的 `local/migration-sources/` 和旧电脑的 `D:\AI\`。若备份了普通存档，恢复后先核对 `local/migration-saves/PvZPortable/`，再由用户按需复制到 `%APPDATA%\io.github.wszqkzqk\PvZPortable\`。双开存档已放回 `local/relay-test/`。解压脚本也支持传入 ZIP 和 `--destination` 指定新目录。
+
+```powershell
+.\Pack-Migration.bat --include-saves
+.\Restore-Migration.bat 'D:\Transfer\pvz-migration-示例.zip' --destination 'D:\Work\PVZ'
+```
+
+## 用 GitHub 恢复源码
+
+如果只备份了资源，可以先从 GitHub 克隆，再将下面的资源目录放回对应位置。克隆会检出主仓所固定的客户端提交。需要改客户端时，在根目录执行 `git -C client switch --track origin/relay-dev`。如果客户端分支后来已经推进，请核对其与主仓协议是否配套。
+
+```powershell
+git clone --recurse-submodules https://github.com/Shu-Ying/pvz-relay.git
+Set-Location PVZ
+git log -1 --oneline
+git -C client log -1 --oneline
+```
+
+| 单独备份的项目 | 新机位置与用途 |
+| --- | --- |
+| `G:\PVZ\local\zh-CN\` | 放回 `local/zh-CN/`。整套包含汉化 `main.pak`、`properties/` 和 `data/`，是 Windows 中文启动入口的输入。 |
+| `G:\PVZ\local\en-US\` | 放回 `local/en-US/`，用于英文原版对照。 |
+| `D:\AI\v1.2.0.1096_Steam_CN_V2_Offline\` 和 `D:\AI\方正少儿_GBK.ttf` | 建议放在 `local/migration-sources/`。用于重新生成中文文案、字形和 Android 导入 ZIP。 |
+| `G:\PVZ\AGENTS.md` | 放回项目根目录，保留本地协作约定。 |
+
+公开仓库带有项目文案和生成脚本，运行时使用的游戏资源通过本地目录补齐。`local/zh-CN/` 与英文资源各自成套。现有旧 Android 中文资源 ZIP 缺少当前联机文案，手机验证前按汉化说明重新生成。 [忽略规则](../.gitignore) · [汉化资源生成](i18n_plan.md)
+
+## 新机开发环境和验证
+
+| 用途 | 环境 |
+| --- | --- |
+| Windows 客户端和房间服务 | Git for Windows，Visual Studio 2026「使用 C++ 的桌面开发」工作负载，包括 MSVC x64、Windows SDK、CMake 和 vcpkg。用 `rustup` 安装 Rust stable MSVC x64，并让 `cargo` 位于 `PATH`。首次 C++ 构建需要联网下载依赖。 |
+| 中文资源再生成 | Python 3.10 或更新版、Pillow、原版 V2 汉化补丁和字体。 |
+| Android APK | JDK 25、SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2。设置 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK` 和 `VCPKG_ROOT`。Android 的 `VCPKG_ROOT` 要指向含项目 baseline 的完整 Git checkout。Gradle 9.9.3 由仓库 Wrapper 下载。USB 实测时加装 Platform-Tools。 |
+
+1. **Windows 用户**在项目根目录运行 [Build-Windows.bat](../Build-Windows.bat)，预期 `build/windows/Release/` 同时生成 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。然后用 [Play-Chinese.bat](../Play-Chinese.bat) 验证中文主菜单。验证同机联机时用 [Play-Lobby-Dual.bat](../Play-Lobby-Dual.bat)，第一个窗口建房，第二个窗口加入。
+2. **Android 打包端**完成 SDK 和 vcpkg 配置后，在 `client/android/` 运行 `gradlew.bat :app:assembleDebug --no-daemon`，预期得到 `app/build/outputs/apk/debug/app-debug.apk`。**手机端**安装 APK，使用当前源码文案重新生成的中文资源 ZIP 完成首次导入。当前 CI 的 Debug APK 走资源导入流程。
+
+[Windows 构建](development.md) · [联机及 Android 实测](playing.md) · [CI 工具链配置](../.github/workflows/ci-release.yml)
+
+## 给新电脑上的 Agent
+
+> 请先阅读此文件和项目根目录的 `AGENTS.md`，以当前机器的实际路径为准。先检查 `git status -sb`、`git -C client status -sb`、`git ls-tree HEAD client` 和 `local/zh-CN/`。确认两个仓库的提交、子模块指针和中文资源目录齐全后，再按我的后续指示开发。不要把 `local/`、原版资源、本机设置或存档提交到 GitHub。助手只做静态检查，C++ 使用 MSVC `cl /Zs`。构建、测试和实机验证由我执行。Windows 输出目录固定为 `build/windows/Release/`，联机和新增界面文案遵守 `AGENTS.md` 的中英文规则。

@@ -84,8 +84,9 @@ fn main() -> Result<(), Error> {
     if !arguments.is_empty() {
         let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
         let (address, seats) = match arguments.as_slice() {
-            ["--room-service", secret] => {
-                if let Err(error) = room_service::serve(secret) {
+            ["--room-service", secret] | ["--room-service", secret, _] => {
+                let config = arguments.get(2).copied().unwrap_or("relay-p2p.json");
+                if let Err(error) = room_service::serve(secret, config) {
                     eprintln!("Relay room service: {error}");
                     std::process::exit(1);
                 }
@@ -96,7 +97,7 @@ fn main() -> Result<(), Error> {
             ["--listen", address, "--seats", "3"] => (*address, 3),
             _ => {
                 eprintln!(
-                    "Usage: pvz-relay-prototype [--listen IPv4:port [--seats 2|3] | --room-service secret]"
+                    "Usage: pvz-relay-prototype [--listen IPv4:port [--seats 2|3] | --room-service secret [p2p-config]]"
                 );
                 std::process::exit(2);
             }
