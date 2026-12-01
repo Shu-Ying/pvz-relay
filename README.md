@@ -19,7 +19,7 @@
 .\scripts\Run-Windows.ps1 -SteamGameDir 'D:\SteamLibrary\steamapps\common\Plants Vs Zombies'
 ```
 
-如已准备 `local/zh-CN/` 并编译客户端，双击 [Play-Chinese.bat](Play-Chinese.bat) 即可使用简体中文资源启动。
+如已准备 `local/zh-CN/` 并编译客户端，双击 [Play-Chinese.bat](Play-Chinese.bat) 即可使用简体中文资源启动。首次运行会在 `local/play-chinese/userdata/` 创建独立的 `PVZ` 全解锁档案，植物星级从零进度开始，后续运行沿用该档案的进度。
 
 ## 一键生成发布产物
 

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0scripts\Run-Windows.ps1" -ResourceDir "%~dp0local\zh-CN"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0scripts\Run-Windows.ps1" -ResourceDir "%~dp0local\zh-CN" -FullUnlockProfile
 if errorlevel 1 (
     echo.
     echo Could not start PvZ. See the error above.

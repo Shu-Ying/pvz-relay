@@ -193,7 +193,6 @@ jobs:
           New-Item -ItemType Directory -Path $licenses | Out-Null
           Copy-Item -LiteralPath 'LICENSE', 'COPYING' -Destination $licenses
           Copy-Item -LiteralPath client/src/SexyAppFramework/LICENSE -Destination (Join-Path $licenses 'SexyAppFramework.txt')
-          Copy-Item -LiteralPath client/src/SexyAppFramework/fcaseopen/LICENSE.txt -Destination (Join-Path $licenses 'fcaseopen.txt')
           Get-ChildItem -LiteralPath build/windows/vcpkg_installed/x64-windows-static/share -Directory | ForEach-Object {
             $license = Join-Path $_.FullName 'copyright'
             if (Test-Path -LiteralPath $license -PathType Leaf) {

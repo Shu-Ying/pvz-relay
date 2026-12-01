@@ -4,6 +4,7 @@ param(
     [string]$ResourceDir,
     [string]$ClientExe,
     [switch]$Upstream,
+    [switch]$FullUnlockProfile,
     [switch]$PrepareOnly
 )
 
@@ -106,6 +107,23 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 $launchArguments = @()
 if (-not $Upstream) { $launchArguments += '-windowed' }
 if ($useResourceDir) { $launchArguments += "-resdir=`"$resources`"" }
+if ($FullUnlockProfile) {
+    $saveDir = Join-Path $root 'local\play-chinese'
+    $userData = Join-Path $saveDir 'userdata'
+    $profileIndex = Join-Path $userData 'users.dat'
+    if (-not (Test-Path -LiteralPath $profileIndex -PathType Leaf)) {
+        $seed = Join-Path $PSScriptRoot 'profiles\pvz-full-unlock'
+        New-Item -ItemType Directory -Path $userData -Force | Out-Null
+        # Install the profile index last, so a failed first launch can be retried.
+        foreach ($name in 'user1.dat', 'users.dat') {
+            $destination = Join-Path $userData $name
+            if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+                [IO.File]::Copy((Join-Path $seed $name), $destination)
+            }
+        }
+    }
+    $launchArguments += "-savedir=`"$saveDir`""
+}
 if ($launchArguments.Count -eq 0) {
     Start-Process -FilePath $executable -WorkingDirectory $runtime
 } else {
