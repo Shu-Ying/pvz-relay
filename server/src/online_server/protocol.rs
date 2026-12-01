@@ -1,0 +1,75 @@
+use serde::{Deserialize, Serialize};
+
+use crate::room_service::{HostedListing, RoomError};
+
+pub(super) const VERSION: u32 = 2;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Request {
+    Hello {
+        protocol_version: u32,
+        server_password: Option<String>,
+    },
+    List,
+    Create {
+        capacity: usize,
+        difficulty: u8,
+        name_hex: String,
+        room_password_hex: Option<String>,
+        identity: String,
+        avatar: u8,
+        player_name_hex: String,
+    },
+    Join {
+        room_id: String,
+        resume_token: Option<String>,
+        room_password_hex: Option<String>,
+        identity: String,
+        avatar: u8,
+        player_name_hex: String,
+    },
+    Resume {
+        room_id: String,
+        resume_token: String,
+    },
+    Command {
+        line: String,
+    },
+    SpectateTicket {
+        match_id: u64,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum Reply {
+    Hello {
+        protocol_version: u32,
+        join_resume_token: bool,
+    },
+    Rooms {
+        rooms: Vec<HostedListing>,
+    },
+    Joined {
+        room_id: String,
+        resume_token: String,
+    },
+    Command {
+        text: String,
+    },
+    SpectateTicket {
+        ticket: String,
+    },
+    Error {
+        code: RoomError,
+    },
+}
+
+#[derive(Serialize)]
+pub(super) struct Health {
+    pub status: &'static str,
+    pub protocol_version: u32,
+    pub requires_password: bool,
+    pub spectate_enabled: bool,
+}

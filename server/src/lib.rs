@@ -1,9 +1,11 @@
-#[cfg(feature = "p2p")]
-pub mod p2p;
-#[cfg(any(feature = "p2p", feature = "signaling"))]
-pub mod relay_diagnostics;
+pub mod network;
+#[cfg(test)]
+mod network_tests;
+#[cfg(feature = "online-client")]
+pub mod online_client;
+#[cfg(feature = "online-server")]
+pub mod online_server;
+pub mod room;
+pub mod room_service;
+mod room_wire;
 pub mod spectate_wire;
-#[cfg(any(feature = "signaling", feature = "turn-server"))]
-pub mod turn_credentials;
-#[cfg(feature = "turn-server")]
-pub mod turn_server;

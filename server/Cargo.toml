@@ -10,35 +10,25 @@ name = "pvz_relay"
 crate-type = ["rlib", "staticlib"]
 
 [[bin]]
-name = "pvz-relay-signaling"
-path = "src/bin/pvz-relay-signaling.rs"
-required-features = ["signaling"]
-
-[[bin]]
-name = "pvz-turn"
-path = "src/bin/pvz-turn.rs"
-required-features = ["turn-server"]
+name = "pvz-relay-server"
+path = "src/bin/pvz-relay-server.rs"
+required-features = ["online-server"]
 
 [features]
-p2p = ["dep:bytes", "dep:futures-util", "dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:webrtc"]
-signaling = ["dep:base64", "dep:futures-util", "dep:ring", "dep:serde", "dep:serde_json", "dep:subtle", "dep:tokio", "dep:tokio-tungstenite"]
-turn-server = ["dep:async-trait", "dep:base64", "dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "tokio/signal", "dep:turn", "dep:webrtc-util"]
+online-client = ["dep:futures-util", "dep:httparse", "dep:rustls", "dep:serde", "dep:serde_json", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:url", "dep:webpki-roots"]
+online-server = ["dep:futures-util", "dep:ring", "dep:serde", "dep:serde_json", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
 
 [dependencies]
-async-trait = { version = "0.1", optional = true }
-base64 = { version = "0.22", optional = true }
-bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", features = ["sink"], optional = true }
+httparse = { version = "1", optional = true }
 rand = "0.9"
 ring = { version = "0.17", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 subtle = { version = "2.6", optional = true }
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "net", "sync", "time"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 tokio-tungstenite = { version = "0.30", optional = true }
-turn = { version = "=0.17.3", optional = true }
-webrtc = { version = "=0.17.3", optional = true }
-webrtc-util = { version = "=0.17.3", default-features = false, features = ["conn", "vnet"], optional = true }
-
-[dev-dependencies]
-stun = "=0.17.3"
+url = { version = "2", optional = true }
+webpki-roots = { version = "1", optional = true }

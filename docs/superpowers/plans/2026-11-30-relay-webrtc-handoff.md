@@ -1,6 +1,6 @@
 # 跨网入房的 WebRTC 交接修复方案
 
-> 本稿保留 2026 年 11 月 30 日的故障记录。当前代码已接入 WebRTC 交接修复及聚焦回归用例。部署端 TURN 状态和双端表现沿用下方验收步骤检查。
+> 本稿保留 2026 年 11 月 30 日的故障和修复记录。WebRTC、信令及 TURN 已从当前工作区移除。下列源码路径和验收命令对应当时的版本。现行部署及验收见[公网托管服务部署与验收](../../hosted-online-deployment.md)。
 
 ## 目标
 
@@ -15,10 +15,10 @@ Windows 房主和 Android 玩家在跨网数据通道打开后，可以稳定完
 
 ## 任务一 · WebRTC 交接修复记录
 
-修复前，在 [`rtc.rs`](../../../server/src/p2p/rtc.rs) 中，数据通道 `on_open` 回调直接调用 `Pipe::open()`，提前通知调用方可以使用路径。Android 在 [`client.rs`](../../../server/src/p2p/client.rs) 中选路时把 `winner.stream` 移入活动状态，剩余的协商发送端随即析构。Windows 在 [`host.rs`](../../../server/src/p2p/host.rs) 中交接选中路径时也会释放发送端。此时 `PathWorker::establish` 可能仍在 `select!` 中，先收到输入队列 EOF 并返回 `negotiation_stream_closed`，最终关闭 WebRTC 连接。
+修复前，在 `server/src/p2p/rtc.rs` 中，数据通道 `on_open` 回调直接调用 `Pipe::open()`，提前通知调用方可以使用路径。Android 在 `client.rs` 中选路时把 `winner.stream` 移入活动状态，剩余的协商发送端随即析构。Windows 在 `host.rs` 中交接选中路径时也会释放发送端。此时 `PathWorker::establish` 可能仍在 `select!` 中，先收到输入队列 EOF 并返回 `negotiation_stream_closed`，最终关闭 WebRTC 连接。
 
 - [x] 在 `rtc.rs` 中让 `install_channel_handlers` 的 `on_open` 回调只向 `PathWorker::establish` 发送私有打开通知。使用 Tokio `oneshot`；当前 WebRTC 的 `OnOpenHdlrFn` 是 `FnOnce`，可直接持有发送端。保留现有消息、关闭和错误回调。
-- [x] `establish` 收到真实的数据通道打开通知后返回通道。打开通知与迟到信令同时就绪时，优先处理打开通知。`run` 先结束协商、关闭 `self.input`，再通过 [`stream.rs`](../../../server/src/p2p/stream.rs) 的 `Pipe::try_open(&self) -> bool` 公布可交接状态，随后进入 `drive`。`try_open` 在一把 `queues` 锁内检查 `closed` 和 `finishing`，仅对仍活动的管道设置 `open`，释放锁后通知相关任务。打开通知晚于取消或关闭时，继续清理连接，保持该路径不可交接。
+- [x] `establish` 收到真实的数据通道打开通知后返回通道。打开通知与迟到信令同时就绪时，优先处理打开通知。`run` 先结束协商、关闭 `self.input`，再通过 `stream.rs` 的 `Pipe::try_open(&self) -> bool` 公布可交接状态，随后进入 `drive`。`try_open` 在一把 `queues` 锁内检查 `closed` 和 `finishing`，仅对仍活动的管道设置 `open`，释放锁后通知相关任务。打开通知晚于取消或关闭时，继续清理连接，保持该路径不可交接。
 - [x] 复核 `Pipe::status()` 的第一个值供两端选路使用，读到 `closed` 或 `finishing` 时应返回不可交接。保持已有 `received` 和 `closed` 的语义，Windows 仍在收到客户端数据后交给房间服务。确认首包在公布可交接前到达时，`Pipe::receive` 仍能缓冲该数据。
 - [x] 核对异常路径。协商真正中断、取消、超时、候选队列异常和 SDP 错误继续走现有失败与清理路径。正常交接后的旧信令或迟到 ICE 候选按现有关闭队列行为处理。复用现有的 Direct 和 Relay 选路、协议、超时和诊断日志。编辑范围为 `rtc.rs`、`stream.rs` 及相关回归用例，`client.rs` 和 `host.rs` 用于核对两端调用路径。
 - [x] 检查 `PathPeer::signal` 和本地 ICE 回调中的队列满处理。发送端可能在公布可交接前拿到 `Full`，随后才执行关闭。用同一把 `queues` 锁判断是否仍在协商，仅在该状态下关闭管道。数据通道真正出错或断开时，继续使用现有的关闭处理。
@@ -27,8 +27,8 @@ Windows 房主和 Android 玩家在跨网数据通道打开后，可以稳定完
 
 ## 任务二 · 核查 TURN 下发与回退
 
-- [ ] 在实际信令部署端找同次尝试的 `startup turn_configured=…` 和 `join_ready … turn_issued=…`。客户端日志已经证明本轮没有可用 TURN，生产配置和下发状态要用服务端证据确认。若缺服务端权限，由部署方提供对应时间的日志片段即可。信令日志入口见 [`signaling/mod.rs`](../../../server/src/signaling/mod.rs)。
-- [ ] `turn_configured=false` 时核对运行程序所在目录的 `pvz-relay-signaling.json` 是否配置了 `turn.urls` 和 `turn.secret`，并按部署文档核对 TURN/UDP 和临时凭据。`turn_configured=true` 但 `turn_issued=false` 时，按诊断编号检查实际入房路径与现有下发条件，包括有效的请求路径和下发额度。`turn_issued=true` 后，检查两端能否接受该 TURN/UDP 配置并实际取得 Relay 候选。凭据留在部署端。 [TURN 部署说明](../../p2p-deployment.md#部署-turn-中继) · [凭据下发条件](../../../server/src/signaling/state.rs)
+- [ ] 在当时的信令部署端查找同次尝试的 `startup turn_configured=…` 和 `join_ready … turn_issued=…`。客户端日志已经证明本轮没有可用 TURN，生产配置和下发状态要用服务端证据确认。若缺服务端权限，由部署方提供对应时间的日志片段即可。旧信令日志入口为 `server/src/signaling/mod.rs`。
+- [ ] `turn_configured=false` 时核对运行程序所在目录的 `pvz-relay-signaling.json` 是否配置了 `turn.urls` 和 `turn.secret`，并核对 TURN/UDP 和临时凭据。`turn_configured=true` 但 `turn_issued=false` 时，按诊断编号检查实际入房路径与下发条件，包括有效的请求路径和下发额度。`turn_issued=true` 后，检查两端能否接受该 TURN/UDP 配置并实际取得 Relay 候选。凭据留在部署端。旧凭据下发位于 `server/src/signaling/state.rs`。
 
 ## 双端验收
 
@@ -41,4 +41,4 @@ Windows 房主和 Android 玩家在跨网数据通道打开后，可以稳定完
 | 强制 TURN | 部署端确认下发，双方临时使用 `relay_only`。两端取得 `local_candidate type=Relay`，并使用 `Relay` 完成房间交接，等待室可操作并完成一局。 |
 | 自动回退 | 双方恢复 `default`，用已知直连不可达但 TURN 可达的网络条件重试。日志显示选中 `Relay`，仍能进入同一等待室。 |
 
-正式完成入房以游戏收到房间快照和等待室实际可操作为准。`join_path_ready`、`data_channel_open` 和 `join_first_game_reply` 用于定位连接阶段。 [真机验证入口](../../p2p-deployment.md#真机验证入口)
+旧版完成入房以游戏收到房间快照和等待室实际可操作为准。`join_path_ready`、`data_channel_open` 和 `join_first_game_reply` 用于定位当时的连接阶段。

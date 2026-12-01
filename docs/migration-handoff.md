@@ -53,7 +53,7 @@ git -C client log -1 --oneline
 | 中文资源再生成 | Python 3.10 或更新版、Pillow、原版 V2 汉化补丁和字体。 |
 | Android APK | JDK 25、SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2。设置 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK` 和 `VCPKG_ROOT`。Android 的 `VCPKG_ROOT` 要指向含项目 baseline 的完整 Git checkout。Gradle 9.9.3 由仓库 Wrapper 下载。USB 实测时加装 Platform-Tools。 |
 
-1. **Windows 用户**在项目根目录运行 [Build-Windows.bat](../Build-Windows.bat)，预期 `build/windows/Release/` 同时生成 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。然后用 [Play-Chinese.bat](../Play-Chinese.bat) 验证中文主菜单。验证同机联机时用 [Play-Lobby-Dual.bat](../Play-Lobby-Dual.bat)，第一个窗口建房，第二个窗口加入。
+1. **Windows 用户**在项目根目录运行 [Build-Windows.bat](../Build-Windows.bat)，预期 `build/windows/Release/` 同时生成 `pvz-portable.exe` 和 LAN 房间服务 `pvz-relay-prototype.exe`。然后用 [Play-Chinese.bat](../Play-Chinese.bat) 验证中文主菜单。验证同机联机时用 [Play-Lobby-Dual.bat](../Play-Lobby-Dual.bat)，第一个窗口选择局域网房间并建房，第二个窗口加入。需要恢复公网部署时，使用[独立公网服务端的构建与配置](hosted-online-deployment.md)。
 2. **Android 打包端**完成 SDK 和 vcpkg 配置后，在 `client/android/` 运行 `gradlew.bat :app:assembleDebug --no-daemon`，预期得到 `app/build/outputs/apk/debug/app-debug.apk`。**手机端**安装 APK，使用当前源码文案重新生成的中文资源 ZIP 完成首次导入。当前 CI 的 Debug APK 走资源导入流程。
 
 [Windows 构建](development.md) · [联机及 Android 实测](playing.md) · [CI 工具链配置](../.github/workflows/ci-release.yml)

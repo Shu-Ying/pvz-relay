@@ -1,12 +1,18 @@
-use std::collections::BTreeSet;
-use std::fmt::Write;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crate::network::{append_deliveries, combat_command};
-use crate::room::{MatchStatus, Room, SeatId};
+use crate::room::{CONEHEAD_ZOMBIE, MatchStatus, NORMAL_ZOMBIE, Room, SeatId};
+use crate::room_wire::combat_command;
 
+use v4::RoomCommand;
+
+#[cfg(test)]
+#[path = "room_service_tests.rs"]
+mod tests;
 #[path = "room_service_transport.rs"]
 mod transport;
+#[path = "room_service_v4.rs"]
+mod v4;
 pub use transport::serve;
 
 const HEARTBEAT: Duration = Duration::from_secs(6);
@@ -17,37 +23,44 @@ const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
 const MATCH_LAWN_ROWS: u8 = 5;
+const MAX_ZOMBIE_KIND: u32 = 32; // ZOMBIE_REDEYE_GARGANTUAR in ZombieType.
+const LEVEL_REQUIREMENTS: [u16; 4] = [100, 150, 200, 250];
+const MAX_EXPERIENCE: u16 =
+    LEVEL_REQUIREMENTS[0] + LEVEL_REQUIREMENTS[1] + LEVEL_REQUIREMENTS[2] + LEVEL_REQUIREMENTS[3];
 
-type RoomError = &'static str;
+pub type RoomError = &'static str;
 
-pub(super) struct RoomSettings {
+pub struct RoomSettings {
     capacity: usize,
     difficulty: u8,
-    port: u16,
+    port: Option<u16>,
     name: String,
     password: String,
 }
 
 impl RoomSettings {
-    pub(super) fn parse(parts: &[&str]) -> Result<Self, RoomError> {
-        let [capacity, difficulty, port, name, password] = *parts else {
-            return Err("COMMAND");
-        };
-        let capacity = capacity
-            .parse::<usize>()
-            .ok()
-            .filter(|capacity| (2..=4).contains(capacity))
-            .ok_or("CAPACITY")?;
-        let difficulty = difficulty
-            .parse::<u8>()
-            .ok()
-            .filter(|difficulty| *difficulty <= 2)
-            .ok_or("INVALID")?;
-        let port = port
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port != 0)
-            .ok_or("PORT")?;
+    pub fn hosted(
+        capacity: usize,
+        difficulty: u8,
+        name_hex: &str,
+        password_hex: &str,
+    ) -> Result<Self, RoomError> {
+        Self::validated(capacity, difficulty, None, name_hex, password_hex)
+    }
+
+    fn validated(
+        capacity: usize,
+        difficulty: u8,
+        port: Option<u16>,
+        name: &str,
+        password: &str,
+    ) -> Result<Self, RoomError> {
+        if !(2..=4).contains(&capacity) {
+            return Err("CAPACITY");
+        }
+        if difficulty > 2 {
+            return Err("INVALID");
+        }
         validate_hex(name, MAX_NAME_BYTES, true)?;
         validate_hex(password, MAX_PASSWORD_BYTES, true)?;
         Ok(Self {
@@ -74,23 +87,53 @@ enum Phase {
     Closed,
 }
 
-impl Phase {
-    fn code(self) -> char {
-        match self {
-            Self::Waiting => 'W',
-            Self::Loading(_) => 'L',
-            Self::Choosing => 'C',
-            Self::Playing => 'P',
-            Self::Finished { .. } => 'F',
-            Self::Closed => 'X',
+#[derive(Default)]
+struct PlayerProgress {
+    // Cumulative experience at stage entry, updated when the team wins.
+    entry_experience: u16,
+    earned_experience: u16,
+    last_kill_sequence: u64,
+}
+
+impl PlayerProgress {
+    fn record_kill(&mut self, sequence: u64, kind: u32, playing: bool) -> Result<(), RoomError> {
+        let experience = match kind {
+            NORMAL_ZOMBIE => 10,
+            CONEHEAD_ZOMBIE => 20,
+            0..=MAX_ZOMBIE_KIND => 30,
+            _ => return Err("INVALID"),
+        };
+        if sequence == 0 {
+            return Err("INVALID");
         }
+        if sequence <= self.last_kill_sequence {
+            return Ok(());
+        }
+        if !playing {
+            return Err("STARTED");
+        }
+        if sequence - self.last_kill_sequence != 1 {
+            return Err("INVALID");
+        }
+        self.last_kill_sequence = sequence;
+        self.earned_experience =
+            (self.earned_experience + experience).min(MAX_EXPERIENCE - self.entry_experience);
+        Ok(())
     }
 
-    fn result(self) -> char {
-        match self {
-            Self::Finished { result, .. } => result,
-            _ => 'R',
+    fn level_and_experience(&self) -> (usize, u16) {
+        let mut experience = self.entry_experience + self.earned_experience;
+        for (level, required) in LEVEL_REQUIREMENTS.into_iter().enumerate() {
+            if experience < required {
+                return (level + 1, experience);
+            }
+            experience -= required;
         }
+        (LEVEL_REQUIREMENTS.len() + 1, 0)
+    }
+
+    fn commit_victory(&mut self) {
+        self.entry_experience += std::mem::take(&mut self.earned_experience);
     }
 }
 
@@ -104,10 +147,22 @@ struct Member {
     connection: Option<u64>,
     last_traffic: Instant,
     disconnected_at: Option<Instant>,
+    hosted_resume_until: Option<Instant>,
     ready: bool,
     loaded: bool,
     picked: bool,
+    augment: AugmentDraft,
     notice: Option<RoomError>,
+    progress: Option<PlayerProgress>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct AugmentDraft {
+    revision: u64,
+    refreshes: u64,
+    status: u8,
+    selected: String,
+    candidates: Vec<String>,
 }
 
 impl Member {
@@ -121,126 +176,125 @@ impl Member {
     }
 }
 
-pub(super) struct RoomState {
+#[derive(Clone, Copy)]
+pub struct MemberProfile<'a> {
+    pub key: &'a str,
+    pub identity: &'a str,
+    pub avatar: &'a str,
+    pub name_hex: &'a str,
+}
+
+pub enum RoomAdmission<'a> {
+    Host(MemberProfile<'a>),
+    Join {
+        profile: MemberProfile<'a>,
+        password_hex: &'a str,
+    },
+    Resume {
+        key: &'a str,
+    },
+}
+
+#[cfg(feature = "online-server")]
+#[derive(serde::Serialize)]
+pub(crate) struct HostedListing {
+    room_id: String,
+    name_hex: String,
+    host_name_hex: String,
+    capacity: usize,
+    occupied: usize,
+    difficulty: u8,
+    locked: bool,
+}
+
+pub struct RoomState {
     id: String,
-    host_secret: String,
     host_deadline: Instant,
     settings: RoomSettings,
     members: Vec<Option<Member>>,
     phase: Phase,
     combat: Option<Room>,
     match_id: u64,
+    augment_tiers: [u8; 5],
     used_mower_rows: u8,
     last_load_timeout: Option<u64>,
     swaps: Vec<(SeatId, SeatId)>,
     kicked_identities: BTreeSet<String>,
-    kicked_keys: BTreeSet<String>,
+    kicked_keys: BTreeMap<String, Option<Instant>>,
     kicked_connections: BTreeSet<u64>,
 }
 
 impl RoomState {
-    pub(super) fn new(
-        id: String,
-        host_secret: String,
-        settings: RoomSettings,
-        now: Instant,
-    ) -> Self {
+    pub fn new(id: String, settings: RoomSettings, now: Instant) -> Self {
         let members = std::iter::repeat_with(|| None)
             .take(settings.capacity)
             .collect();
         Self {
             id,
-            host_secret,
             host_deadline: now + WAITING_RESERVATION,
             settings,
             members,
             phase: Phase::Waiting,
             combat: None,
             match_id: 0,
+            augment_tiers: [0; 5],
             used_mower_rows: 0,
             last_load_timeout: None,
             swaps: Vec::new(),
             kicked_identities: BTreeSet::new(),
-            kicked_keys: BTreeSet::new(),
+            kicked_keys: BTreeMap::new(),
             kicked_connections: BTreeSet::new(),
         }
     }
 
-    pub(super) fn discovery(&self) -> Option<String> {
-        if self.phase != Phase::Waiting {
-            return None;
-        }
-        let host = self.member(self.host_seat()?);
-        Some(format!(
-            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {}",
-            self.id,
-            self.settings.port,
-            self.settings.capacity,
-            self.members.iter().flatten().count(),
-            self.settings.difficulty,
-            self.settings.locked(),
-            self.settings.name,
-            host.name
-        ))
-    }
-
-    pub(super) fn control_port(&mut self, id: &str, now: Instant) -> Result<u16, RoomError> {
-        self.tick(now);
-        if self.id != id || self.phase == Phase::Closed {
-            return Err("CLOSED");
-        }
-        Ok(self.settings.port)
-    }
-
-    pub(super) fn handshake(
+    /// Attach a participant after the transport has authorized the requested operation.
+    pub fn admit(
         &mut self,
         connection: u64,
-        local: bool,
-        parts: &[&str],
+        admission: RoomAdmission<'_>,
         now: Instant,
     ) -> Result<(), RoomError> {
         self.tick(now);
+        self.ensure_open()?;
+        self.attach_member(connection, admission, now)
+    }
+
+    fn ensure_open(&self) -> Result<(), RoomError> {
         if self.phase == Phase::Closed {
-            return Err("CLOSED");
+            Err("CLOSED")
+        } else {
+            Ok(())
         }
-        let [
-            mode @ ("HOST" | "JOIN" | "RESUME"),
-            version,
-            requested,
-            rest @ ..,
-        ] = parts
-        else {
-            return Err("COMMAND");
-        };
-        if *version != "4" {
-            return Err("VERSION");
-        }
-        if *requested != self.id && (*mode != "JOIN" || *requested != "-") {
-            return Err("NOT_FOUND");
-        }
-        match (*mode, rest) {
-            ("HOST", [secret, key, identity, avatar, name]) => {
-                if !local || *secret != self.host_secret {
-                    return Err("NOT_HOST");
-                }
+    }
+
+    fn attach_member(
+        &mut self,
+        connection: u64,
+        admission: RoomAdmission<'_>,
+        now: Instant,
+    ) -> Result<(), RoomError> {
+        match admission {
+            RoomAdmission::Host(profile) => {
                 if let Some(seat) = self.host_seat() {
                     let member = self.member(seat);
-                    if member.key != *key || member.identity != *identity {
+                    if member.key != profile.key || member.identity != profile.identity {
                         return Err("HOST_BUSY");
                     }
                     self.reattach(seat, connection, now);
                     return Ok(());
                 }
-                self.members[0] = Some(prepare_member(
-                    key, identity, avatar, name, true, connection, now,
-                )?);
+                self.members[0] = Some(prepare_member(profile, true, connection, now)?);
             }
-            ("JOIN", [key, identity, avatar, name, password]) => {
-                if self.kicked_identities.contains(*identity) || self.kicked_keys.contains(*key) {
+            RoomAdmission::Join {
+                profile,
+                password_hex,
+            } => {
+                let MemberProfile { key, identity, .. } = profile;
+                if self.kicked_identities.contains(identity) || self.kicked_keys.contains_key(key) {
                     return Err("KICKED");
                 }
                 if let Some(seat) = self.seat_matching(|member| {
-                    !member.host && member.key == *key && member.identity == *identity
+                    !member.host && member.key == key && member.identity == identity
                 }) {
                     self.reattach(seat, connection, now);
                     return Ok(());
@@ -251,14 +305,14 @@ impl RoomState {
                 if self.host_seat().is_none() {
                     return Err("NOT_FOUND");
                 }
-                if *password != self.settings.password {
+                if password_hex != self.settings.password {
                     return Err("PASSWORD");
                 }
                 if self
                     .members
                     .iter()
                     .flatten()
-                    .any(|member| member.key == *key || member.identity == *identity)
+                    .any(|member| member.key == key || member.identity == identity)
                 {
                     return Err("SESSION");
                 }
@@ -267,20 +321,17 @@ impl RoomState {
                     .iter_mut()
                     .find(|slot| slot.is_none())
                     .ok_or("FULL")?;
-                *vacant = Some(prepare_member(
-                    key, identity, avatar, name, false, connection, now,
-                )?);
+                *vacant = Some(prepare_member(profile, false, connection, now)?);
             }
-            ("RESUME", [key]) => {
-                if self.kicked_keys.contains(*key) {
+            RoomAdmission::Resume { key } => {
+                if self.kicked_keys.contains_key(key) {
                     return Err("KICKED");
                 }
                 let seat = self
-                    .seat_matching(|member| member.key == *key)
+                    .seat_matching(|member| member.key == key)
                     .ok_or("SESSION")?;
                 self.reattach(seat, connection, now);
             }
-            _ => return Err("COMMAND"),
         }
         Ok(())
     }
@@ -290,34 +341,32 @@ impl RoomState {
         member.connection = Some(connection);
         member.last_traffic = now;
         member.disconnected_at = None;
+        member.hosted_resume_until = None;
         if let Some(combat) = &mut self.combat {
             combat
                 .set_match_online(seat, true)
                 .expect("reserved match seat");
         }
         self.begin_pending_battle();
-    }
-
-    pub(super) fn command(&mut self, connection: u64, parts: &[&str], now: Instant) -> String {
-        self.tick(now);
-        self.try_command(connection, parts, now)
-            .unwrap_or_else(error_reply)
+        if self.settings.port.is_none() {
+            self.promote_host();
+        }
     }
 
     fn try_command(
         &mut self,
         connection: u64,
-        parts: &[&str],
+        command: RoomCommand<'_>,
         now: Instant,
     ) -> Result<String, RoomError> {
         if self.kicked_connections.contains(&connection) {
             return Err("KICKED");
         }
         if self.phase == Phase::Closed {
-            return closed_reply(parts).map(str::to_owned).ok_or("CLOSED");
+            return command.closed_reply().map(str::to_owned).ok_or("CLOSED");
         }
         let Some(seat) = self.connection_seat(connection) else {
-            return if parts == ["LEAVE"] {
+            return if matches!(command, RoomCommand::Leave) {
                 Ok("LEFT\n".into())
             } else {
                 Err("SESSION")
@@ -325,37 +374,43 @@ impl RoomState {
         };
         self.member_mut(seat).last_traffic = now;
         let host = self.member(seat).host;
-        match parts {
-            ["PING"] => return Ok("PONG\n".into()),
-            ["SYNC"] => {
+        match command {
+            RoomCommand::Ping => return Ok("PONG\n".into()),
+            RoomCommand::Sync => {
                 if let Some(notice) = self.member_mut(seat).notice.take() {
                     return Err(notice);
                 }
                 return Ok(self.sync(seat));
             }
-            ["CLOSE"] => {
+            RoomCommand::Close => {
+                if self.settings.port.is_none() {
+                    return Err("COMMAND");
+                }
                 require_host(host)?;
                 self.phase = Phase::Closed;
                 return Ok("CLOSED\n".into());
             }
-            ["LEAVE"] => {
-                if host {
+            RoomCommand::Leave => {
+                if host && self.settings.port.is_some() {
                     return Err("COMMAND");
                 }
                 self.leave(seat, now);
+                if host {
+                    self.promote_host();
+                }
                 return Ok("LEFT\n".into());
             }
-            ["AVATAR", avatar] => {
+            RoomCommand::Avatar(avatar) => {
                 self.member_mut(seat).avatar = parse_avatar(avatar)?;
             }
-            ["READY", ready @ ("0" | "1")] => {
+            RoomCommand::Ready(ready) => {
                 self.require_waiting()?;
-                if *ready == "1" && self.swap_for(seat).is_some_and(|(from, _)| from == seat) {
+                if ready && self.swap_for(seat).is_some_and(|(from, _)| from == seat) {
                     self.clear_swap_for(seat);
                 }
-                self.member_mut(seat).ready = *ready == "1";
+                self.member_mut(seat).ready = ready;
             }
-            ["MOVE", target] => {
+            RoomCommand::Move(target) => {
                 self.require_waiting()?;
                 self.require_movable(seat)?;
                 let target = self.parse_seat(target)?;
@@ -365,7 +420,7 @@ impl RoomState {
                 self.clear_swap_for(seat);
                 self.members.swap(seat - 1, target - 1);
             }
-            ["SWAP", target, member_id] => {
+            RoomCommand::Swap(target, member_id) => {
                 self.require_waiting()?;
                 self.require_movable(seat)?;
                 let target = self.parse_target(target, member_id)?;
@@ -384,7 +439,7 @@ impl RoomState {
                     self.swaps.push(request);
                 }
             }
-            ["SWAPREPLY", accept @ ("0" | "1"), requester_id] => {
+            RoomCommand::SwapReply(accept, requester_id) => {
                 self.require_waiting()?;
                 let (from, to) = self
                     .swap_for(seat)
@@ -394,23 +449,27 @@ impl RoomState {
                     return Err("SWAP");
                 }
                 self.clear_swap_for(seat);
-                if *accept == "1" {
+                if accept {
                     self.members.swap(from - 1, to - 1);
                 }
             }
-            ["SWAPCANCEL"] => {
+            RoomCommand::SwapCancel => {
                 self.require_waiting()?;
                 self.swap_for(seat)
                     .filter(|&(from, _)| from == seat)
                     .ok_or("SWAP")?;
                 self.clear_swap_for(seat);
             }
-            ["CONFIG", settings @ ..] => {
+            RoomCommand::Configure(settings) => {
                 self.require_waiting()?;
                 require_host(host)?;
-                self.configure(RoomSettings::parse(settings)?)?;
+                self.configure(if self.settings.port.is_some() {
+                    RoomSettings::parse(settings)?
+                } else {
+                    RoomSettings::parse_hosted(settings)?
+                })?;
             }
-            ["KICK", target, member_id] => {
+            RoomCommand::Kick(target, member_id) => {
                 self.require_waiting()?;
                 require_host(host)?;
                 let target = self.parse_target(target, member_id)?;
@@ -419,16 +478,17 @@ impl RoomState {
                 }
                 let kicked = self.members[target - 1].take().ok_or("SEAT")?;
                 self.kicked_identities.insert(kicked.identity);
-                self.kicked_keys.insert(kicked.key);
+                let expires = self.settings.port.is_none().then(|| now + MATCH_RESERVATION);
+                self.kicked_keys.insert(kicked.key, expires);
                 self.kicked_connections.extend(kicked.connection);
                 self.clear_swap_for(target);
             }
-            ["START"] => {
+            RoomCommand::Start => {
                 self.require_waiting()?;
                 require_host(host)?;
                 self.start(now)?;
             }
-            ["LOAD", id] => {
+            RoomCommand::Load(id) => {
                 if let Some(expired) = self.last_load_timeout
                     && id.parse() == Ok(expired)
                 {
@@ -446,15 +506,25 @@ impl RoomState {
                     self.phase = Phase::Choosing;
                 }
             }
-            ["PICK", id] => {
+            RoomCommand::Pick(id) => {
                 self.require_match(id)?;
                 if self.phase != Phase::Choosing && !self.member(seat).picked {
                     return Err("STARTED");
                 }
+                if self.member(seat).augment.status == 0 {
+                    return Err("READY");
+                }
                 self.member_mut(seat).picked = true;
                 self.begin_pending_battle();
             }
-            ["CANCEL", id] => {
+            RoomCommand::Augment(id, fields) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                self.update_augment(seat, fields)?;
+            }
+            RoomCommand::Cancel(id) => {
                 require_host(host)?;
                 self.require_match(id)?;
                 if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
@@ -462,7 +532,7 @@ impl RoomState {
                 }
                 self.return_to_waiting(false);
             }
-            ["M", id, combat @ ..] => {
+            RoomCommand::Match(id, combat) => {
                 self.require_match(id)?;
                 if !matches!(
                     self.phase,
@@ -486,6 +556,18 @@ impl RoomState {
                     self.used_mower_rows |= rows;
                     return Ok("OK\n".into());
                 }
+                if let ["KILL", sequence, kind] = combat {
+                    let sequence = sequence.parse().map_err(|_| "INVALID")?;
+                    let kind = kind.parse().map_err(|_| "INVALID")?;
+                    let playing = self.phase == Phase::Playing;
+                    let progress = self
+                        .member_mut(seat)
+                        .progress
+                        .as_mut()
+                        .expect("active match");
+                    progress.record_kill(sequence, kind, playing)?;
+                    return Ok(format!("KILLED {sequence}\n"));
+                }
                 let reconnect_hold = self.phase == Phase::Playing
                     && self.members.iter().flatten().any(|member| !member.online());
                 let combat_room = self.combat.as_mut().expect("active match");
@@ -494,88 +576,9 @@ impl RoomState {
                 self.update_result(now);
                 return Ok(reply);
             }
-            _ => return Err("COMMAND"),
+            RoomCommand::Unknown => return Err("COMMAND"),
         }
         Ok("OK\n".into())
-    }
-
-    fn sync(&mut self, seat: SeatId) -> String {
-        let mut reply = String::new();
-        for (index, member) in self
-            .members
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| slot.as_ref().map(|member| (index, member)))
-        {
-            writeln!(
-                reply,
-                "MEMBER {} {} {} {} {} {}",
-                index + 1,
-                member.id,
-                u8::from(member.online()),
-                u8::from(member.ready),
-                member.avatar,
-                member.name
-            )
-            .expect("string writer");
-        }
-        let (swap_from, swap_to) = self.swap_for(seat).unwrap_or((0, 0));
-        let result = self.phase.result();
-        let host = self.host_seat().expect("joined host");
-        let password = if seat == host {
-            &self.settings.password
-        } else {
-            "-"
-        };
-        write!(
-            reply,
-            "ROOM {} {} {} {} {} {} {seat} {host} {swap_from} {swap_to} {} {} {password} {result}",
-            self.phase.code(),
-            if self.combat.is_some() {
-                self.match_id
-            } else {
-                0
-            },
-            self.settings.capacity,
-            self.settings.difficulty,
-            self.settings.port,
-            self.settings.locked(),
-            self.settings.name,
-            self.id,
-        )
-        .expect("string writer");
-        if self.used_mower_rows != 0 {
-            write!(reply, " {}", self.used_mower_rows).expect("string writer");
-        }
-        reply.push('\n');
-        if let Some(combat) = &mut self.combat {
-            if self.phase == Phase::Playing {
-                append_deliveries(combat, seat, &mut reply);
-            }
-            let roster: String = self
-                .members
-                .iter()
-                .map(|slot| match slot {
-                    Some(member) if member.online() => '1',
-                    Some(_) => '0',
-                    None => '-',
-                })
-                .collect();
-            let connected = !roster.contains('0');
-            let ready = connected && matches!(self.phase, Phase::Playing | Phase::Finished { .. });
-            let paused = self.phase == Phase::Playing && (!connected || combat.is_paused());
-            writeln!(
-                reply,
-                "STATE {} {} {result} {} {roster}",
-                u8::from(ready),
-                u8::from(paused),
-                combat.board_revision(seat).expect("active match seat")
-            )
-            .expect("string writer");
-        } else {
-            reply.push_str("STATE 0 0 R 0 -\n");
-        }
-        reply
     }
 
     fn configure(&mut self, settings: RoomSettings) -> Result<(), RoomError> {
@@ -618,14 +621,22 @@ impl RoomState {
         for (index, member) in self.members.iter_mut().enumerate() {
             if let Some(member) = member {
                 member.notice = None;
+                member.progress = Some(PlayerProgress::default());
             } else {
                 combat.remove_seat(index + 1).expect("known seat");
             }
         }
         self.swaps.clear();
         self.kicked_identities.clear();
-        self.kicked_keys.clear();
+        if self.settings.port.is_some() {
+            self.kicked_keys.clear();
+        }
         self.match_id += 1;
+        self.augment_tiers = std::array::from_fn(|_| match rand::random_range(0..100) {
+            0..30 => 1,
+            30..80 => 2,
+            _ => 3,
+        });
         self.combat = Some(combat);
         self.phase = Phase::Loading(now + LOAD_TIMEOUT);
         Ok(())
@@ -640,11 +651,14 @@ impl RoomState {
                     member.ready = false;
                     member.loaded = false;
                     member.picked = false;
+                    member.augment = AugmentDraft::default();
+                    member.progress = None;
                 }
             }
         }
         self.swaps.clear();
         self.combat = None;
+        self.augment_tiers = [0; 5];
         self.used_mower_rows = 0;
         self.phase = Phase::Waiting;
     }
@@ -662,13 +676,21 @@ impl RoomState {
     }
 
     fn leave(&mut self, seat: SeatId, now: Instant) {
-        self.members[seat - 1] = None;
-        self.clear_swap_for(seat);
+        self.remove_member(seat);
         if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
             self.return_to_waiting(false);
-        } else if let Some(combat) = &mut self.combat {
-            combat.remove_seat(seat).expect("known seat");
+        } else if self.combat.is_some() {
             self.update_result(now);
+        }
+    }
+
+    fn remove_member(&mut self, seat: SeatId) {
+        self.members[seat - 1] = None;
+        self.clear_swap_for(seat);
+        if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
+            && let Some(combat) = &mut self.combat
+        {
+            combat.remove_seat(seat).expect("known seat");
         }
     }
 
@@ -683,22 +705,39 @@ impl RoomState {
         }
     }
 
+    fn promote_host(&mut self) {
+        if self.host_seat().is_none()
+            && let Some(seat) = self.seat_matching(Member::online)
+        {
+            self.member_mut(seat).host = true;
+        }
+    }
+
     fn finish(&mut self, now: Instant, result: char) {
         self.combat
             .as_mut()
             .expect("active match")
             .close_pending_gifts();
+        if result == 'V' {
+            for member in self.members.iter_mut().flatten() {
+                member
+                    .progress
+                    .as_mut()
+                    .expect("active match")
+                    .commit_victory();
+            }
+        }
         self.phase = Phase::Finished {
             until: now + FINISH_DISPLAY,
             result,
         };
     }
 
-    pub(super) fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, now: Instant) {
         if self.phase == Phase::Closed {
             return;
         }
-        if self.host_seat().is_none() && now >= self.host_deadline {
+        if self.settings.port.is_some() && self.host_seat().is_none() && now >= self.host_deadline {
             self.phase = Phase::Closed;
             return;
         }
@@ -710,14 +749,12 @@ impl RoomState {
                 }
             }
         }
+        if self.settings.port.is_none() {
+            self.tick_hosted(now);
+            return;
+        }
         match self.phase {
-            Phase::Loading(deadline) if now >= deadline => {
-                self.return_to_waiting(false);
-                self.last_load_timeout = Some(self.match_id);
-                for member in self.members.iter_mut().flatten() {
-                    member.notice = Some("LOAD_TIMEOUT");
-                }
-            }
+            Phase::Loading(deadline) if now >= deadline => self.expire_loading(),
             Phase::Waiting => {
                 for seat in 1..=self.members.len() {
                     if let Some(member) = &self.members[seat - 1]
@@ -758,6 +795,89 @@ impl RoomState {
         }
     }
 
+    fn tick_hosted(&mut self, now: Instant) {
+        self.kicked_keys.retain(|_, expires| expires.is_none_or(|until| now < until));
+        if let Some(host) = self.host_seat()
+            && self
+                .member(host)
+                .hosted_resume_until
+                .is_some_and(|deadline| now >= deadline)
+        {
+            self.leave(host, now);
+        }
+        for seat in 1..=self.members.len() {
+            if self.members[seat - 1].as_ref().is_some_and(|member| {
+                member
+                    .hosted_resume_until
+                    .is_some_and(|deadline| now >= deadline)
+            }) {
+                if self.phase == Phase::Playing {
+                    self.remove_member(seat);
+                    self.finish(now, 'A');
+                } else {
+                    self.leave(seat, now);
+                }
+            }
+        }
+        self.promote_host();
+        match self.phase {
+            Phase::Loading(deadline) if now >= deadline => self.expire_loading(),
+            Phase::Finished { until, .. } if now >= until => self.return_to_waiting(false),
+            _ => {}
+        }
+    }
+
+    fn expire_loading(&mut self) {
+        self.return_to_waiting(false);
+        self.last_load_timeout = Some(self.match_id);
+        for member in self.members.iter_mut().flatten() {
+            member.notice = Some("LOAD_TIMEOUT");
+        }
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn is_attached(&self, connection: u64) -> bool {
+        self.connection_seat(connection).is_some()
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.members.iter().all(Option::is_none)
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn spectate_attendance(&self) -> Option<(u64, [Option<u64>; 4])> {
+        (self.phase == Phase::Playing).then(|| {
+            let players = std::array::from_fn(|index| {
+                self.members
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .and_then(|member| member.connection)
+            });
+            (self.match_id, players)
+        })
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn listing(&self) -> Option<HostedListing> {
+        if self.phase != Phase::Waiting {
+            return None;
+        }
+        let host = self.member(self.host_seat()?);
+        if !host.online() {
+            return None;
+        }
+        Some(HostedListing {
+            room_id: self.id.clone(),
+            name_hex: self.settings.name.clone(),
+            host_name_hex: host.name.clone(),
+            capacity: self.settings.capacity,
+            occupied: self.members.iter().flatten().count(),
+            difficulty: self.settings.difficulty,
+            locked: self.settings.locked() != 0,
+        })
+    }
+
     fn release_expired_guests(&mut self, now: Instant) -> bool {
         let mut released = false;
         let combat = self.combat.as_mut().expect("active match");
@@ -774,7 +894,7 @@ impl RoomState {
         released
     }
 
-    pub(super) fn disconnect(&mut self, connection: u64, now: Instant) {
+    pub fn disconnect(&mut self, connection: u64, now: Instant) {
         self.kicked_connections.remove(&connection);
         if let Some(seat) = self.connection_seat(connection) {
             self.mark_offline(seat, now);
@@ -783,9 +903,17 @@ impl RoomState {
 
     fn mark_offline(&mut self, seat: SeatId, now: Instant) {
         let waiting = self.phase == Phase::Waiting;
+        let hosted_resume_until = self.settings.port.is_none().then(|| {
+            now + if waiting {
+                WAITING_RESERVATION
+            } else {
+                MATCH_RESERVATION
+            }
+        });
         let member = self.member_mut(seat);
         member.connection = None;
         member.disconnected_at = Some(now);
+        member.hosted_resume_until = hosted_resume_until;
         if waiting {
             member.ready = false;
         }
@@ -881,33 +1009,39 @@ fn require_host(host: bool) -> Result<(), RoomError> {
 }
 
 fn prepare_member(
-    key: &str,
-    identity: &str,
-    avatar: &str,
-    name: &str,
+    profile: MemberProfile<'_>,
     host: bool,
     connection: u64,
     now: Instant,
 ) -> Result<Member, RoomError> {
+    let MemberProfile {
+        key,
+        identity,
+        avatar,
+        name_hex,
+    } = profile;
     if !valid_token(key) || !valid_token(identity) {
         return Err("INVALID");
     }
     let avatar = parse_avatar(avatar)?;
-    validate_hex(name, MAX_NAME_BYTES, false)?;
+    validate_hex(name_hex, MAX_NAME_BYTES, false)?;
     Ok(Member {
         id: connection,
         key: key.into(),
         identity: identity.into(),
         avatar,
-        name: name.into(),
+        name: name_hex.into(),
         host,
         connection: Some(connection),
         last_traffic: now,
         disconnected_at: None,
+        hosted_resume_until: None,
         ready: false,
         loaded: false,
         picked: false,
+        augment: AugmentDraft::default(),
         notice: None,
+        progress: None,
     })
 }
 
@@ -954,16 +1088,4 @@ fn hex_nibble(byte: u8) -> Result<u8, RoomError> {
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         _ => Err("INVALID"),
     }
-}
-
-fn closed_reply(parts: &[&str]) -> Option<&'static str> {
-    match *parts {
-        ["CLOSE"] => Some("CLOSED\n"),
-        ["LEAVE"] => Some("LEFT\n"),
-        _ => None,
-    }
-}
-
-fn error_reply(error: RoomError) -> String {
-    format!("ERR {error}\n")
 }

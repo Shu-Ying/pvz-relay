@@ -3,11 +3,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "p2p")]
-use pvz_relay::p2p::PeerSpectate;
-use pvz_relay::spectate_wire::{
-    DOWNLOAD, DOWNLOAD_HEADER, Fragment, HEARTBEAT, MAX_DATAGRAM, MAX_FRAGMENTS, SpectateLink,
-    TOKEN_BYTES, UPLOAD, UPLOAD_FRAGMENT_OFFSET, fragment,
+use crate::spectate_wire::{
+    DOWNLOAD, DOWNLOAD_HEADER, Fragment, HEARTBEAT, MAX_DATAGRAM, MAX_FRAGMENTS, TOKEN_BYTES,
+    UPLOAD, UPLOAD_FRAGMENT_OFFSET, fragment,
 };
 
 use super::super::{Phase, RoomError, RoomState};
@@ -16,62 +14,31 @@ const SEATS: usize = 4;
 const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(2);
 const FRAME_LIFETIME: Duration = Duration::from_secs(3);
 const INGRESS_BURST: usize = MAX_FRAGMENTS * MAX_DATAGRAM;
-const DIRECT_INGRESS: usize = 400 * 1024;
-const TURN_INGRESS: usize = 140 * 1024;
-const DIRECT_EGRESS: usize = 1280 * 1024;
-const TURN_EGRESS: usize = 200 * 1024;
-const DIRECT_BURST: usize = 8 * MAX_DATAGRAM;
-const TURN_BURST: usize = 2 * MAX_DATAGRAM;
-const TURN_FRAME_INTERVAL: Duration = Duration::from_nanos(33_333_334);
+const INGRESS_RATE: usize = 400 * 1024;
+const EGRESS_RATE: usize = 1280 * 1024;
+const EGRESS_BURST: usize = 8 * MAX_DATAGRAM;
 const STATS_INTERVAL: Duration = Duration::from_secs(5);
 const UDP_RECEIVE_LIMIT: usize = 64;
 
-pub(super) enum SpectateRoute {
-    Lan(IpAddr),
-    #[cfg(feature = "p2p")]
-    Peer(Arc<PeerSpectate>),
-}
-
-enum Endpoint {
-    Lan {
-        control_ip: IpAddr,
-        address: Option<(SocketAddr, Instant)>,
-    },
-    #[cfg(feature = "p2p")]
-    Peer(Arc<PeerSpectate>),
+struct Endpoint {
+    control_ip: IpAddr,
+    address: Option<(SocketAddr, Instant)>,
 }
 
 impl Endpoint {
-    fn link(&self) -> SpectateLink {
-        match self {
-            Self::Lan { .. } => SpectateLink::Lan,
-            #[cfg(feature = "p2p")]
-            Self::Peer(peer) => peer.link(),
-        }
-    }
-
     fn active(&self, now: Instant) -> bool {
-        match self {
-            Self::Lan { address, .. } => {
-                address.is_some_and(|(_, seen)| now.duration_since(seen) <= ENDPOINT_TIMEOUT)
-            }
-            #[cfg(feature = "p2p")]
-            Self::Peer(peer) => peer.ready(),
-        }
+        self.address
+            .is_some_and(|(_, seen)| now.duration_since(seen) <= ENDPOINT_TIMEOUT)
     }
 
     fn send(&self, socket: Option<&UdpSocket>, packet: &[u8]) -> bool {
-        match self {
-            Self::Lan { address, .. } => {
-                socket.zip(*address).is_some_and(|(socket, (address, _))| {
-                    socket
-                        .send_to(packet, address)
-                        .is_ok_and(|size| size == packet.len())
-                })
-            }
-            #[cfg(feature = "p2p")]
-            Self::Peer(peer) => peer.send(packet),
-        }
+        socket
+            .zip(self.address)
+            .is_some_and(|(socket, (address, _))| {
+                socket
+                    .send_to(packet, address)
+                    .is_ok_and(|size| size == packet.len())
+            })
     }
 }
 
@@ -101,14 +68,6 @@ impl Bandwidth {
 
     fn spend(&mut self, bytes: usize) {
         self.bytes -= bytes as f64;
-    }
-
-    fn set_rate(&mut self, rate: usize, now: Instant) {
-        if self.rate != rate {
-            self.bytes = 0.0;
-            self.rate = rate;
-            self.last = now;
-        }
     }
 }
 
@@ -195,15 +154,12 @@ struct Participant {
     ingress: Bandwidth,
     sending: Option<Delivery>,
     latest: Option<Arc<PublishedFrame>>,
-    last_delivery: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(super) struct SpectateStats {
-    pub direct_rx: usize,
-    pub turn_rx: usize,
-    pub direct_tx: usize,
-    pub turn_tx: usize,
+    pub rx: usize,
+    pub tx: usize,
 }
 
 pub(super) struct SpectateHub {
@@ -211,21 +167,15 @@ pub(super) struct SpectateHub {
     match_id: u64,
     members: [Option<Participant>; SEATS],
     source_sequences: [u32; SEATS],
-    direct_egress: Bandwidth,
-    turn_egress: Bandwidth,
+    egress: Bandwidth,
     egress_cursor: usize,
     stats: SpectateStats,
     stats_since: Option<Instant>,
 }
 
 impl SpectateHub {
-    pub(super) fn new(local: bool) -> Self {
-        let address = if local {
-            Ipv4Addr::LOCALHOST
-        } else {
-            Ipv4Addr::UNSPECIFIED
-        };
-        let socket = UdpSocket::bind((address, 0))
+    pub(super) fn new() -> Self {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
             .ok()
             .filter(|socket| socket.set_nonblocking(true).is_ok());
         Self {
@@ -233,8 +183,7 @@ impl SpectateHub {
             match_id: 0,
             members: std::array::from_fn(|_| None),
             source_sequences: [0; SEATS],
-            direct_egress: Bandwidth::new(Instant::now(), DIRECT_BURST, DIRECT_EGRESS),
-            turn_egress: Bandwidth::new(Instant::now(), TURN_BURST, TURN_EGRESS),
+            egress: Bandwidth::new(Instant::now(), EGRESS_BURST, EGRESS_RATE),
             egress_cursor: 0,
             stats: SpectateStats::default(),
             stats_since: None,
@@ -284,7 +233,7 @@ impl SpectateHub {
         &mut self,
         state: &mut RoomState,
         connection: u64,
-        route: &SpectateRoute,
+        control_ip: IpAddr,
         parts: &[&str],
         now: Instant,
     ) -> Result<String, RoomError> {
@@ -321,42 +270,27 @@ impl SpectateHub {
                 member: member.id,
             })
         };
-        let port = match route {
-            SpectateRoute::Lan(_) => self
-                .socket
-                .as_ref()
-                .and_then(|socket| socket.local_addr().ok())
-                .map(|address| address.port())
-                .ok_or("SPECTATE_UNAVAILABLE")?,
-            #[cfg(feature = "p2p")]
-            SpectateRoute::Peer(_) => 0,
-        };
+        let port = self
+            .socket
+            .as_ref()
+            .and_then(|socket| socket.local_addr().ok())
+            .map(|address| address.port())
+            .ok_or("SPECTATE_UNAVAILABLE")?;
         if self.members[seat - 1].is_none() {
-            let endpoint = match route {
-                SpectateRoute::Lan(ip) => Endpoint::Lan {
-                    control_ip: *ip,
-                    address: None,
-                },
-                #[cfg(feature = "p2p")]
-                SpectateRoute::Peer(peer) => Endpoint::Peer(peer.clone()),
-            };
-            let rate = if endpoint.link().uses_turn_budget() {
-                TURN_INGRESS
-            } else {
-                DIRECT_INGRESS
-            };
             self.members[seat - 1] = Some(Participant {
                 member: state.member(seat).id,
                 connection,
                 token: rand::random(),
-                endpoint,
+                endpoint: Endpoint {
+                    control_ip,
+                    address: None,
+                },
                 generation,
                 target,
                 upload: Upload::default(),
-                ingress: Bandwidth::new(now, INGRESS_BURST, rate),
+                ingress: Bandwidth::new(now, INGRESS_BURST, INGRESS_RATE),
                 sending: None,
                 latest: None,
-                last_delivery: None,
             });
         }
         let member = self.members[seat - 1].as_mut().unwrap();
@@ -372,13 +306,12 @@ impl SpectateHub {
         member.generation = generation;
         member.target = target;
         let token = member.token;
-        let link = member.endpoint.link();
         let demanded = u8::from(self.demanded(seat - 1, now));
         let mut reply = String::from("SPECTATE ");
         for byte in token {
             write!(reply, "{byte:02x}").unwrap();
         }
-        writeln!(reply, " {demanded} {port} {}", link.label()).unwrap();
+        writeln!(reply, " {demanded} {port} lan").unwrap();
         Ok(reply)
     }
 
@@ -413,22 +346,6 @@ impl SpectateHub {
             let packet = &datagram[..size];
             if let Some(index) = self.lan_sender(packet, address, now) {
                 self.receive(index, packet, now);
-            }
-        }
-        #[cfg(feature = "p2p")]
-        for index in 0..SEATS {
-            let Some(Endpoint::Peer(peer)) =
-                self.members[index].as_ref().map(|member| &member.endpoint)
-            else {
-                continue;
-            };
-            let peer = peer.clone();
-            for _ in 0..=MAX_FRAGMENTS {
-                let size = peer.receive(&mut datagram);
-                if size <= 0 {
-                    break;
-                }
-                self.receive(index, &datagram[..size as usize], now);
             }
         }
         for _ in 0..8 {
@@ -469,15 +386,8 @@ impl SpectateHub {
             let Some(member) = slot else {
                 return false;
             };
-            let (control_ip, endpoint) = match &mut member.endpoint {
-                Endpoint::Lan {
-                    control_ip,
-                    address,
-                } => (control_ip, address),
-                #[cfg(feature = "p2p")]
-                Endpoint::Peer(_) => return false,
-            };
-            if token != member.token || address.ip() != *control_ip {
+            let endpoint = &mut member.endpoint.address;
+            if token != member.token || address.ip() != member.endpoint.control_ip {
                 return false;
             }
             if kind == HEARTBEAT && packet.len() == 1 + TOKEN_BYTES {
@@ -508,14 +418,7 @@ impl SpectateHub {
         if packet[1..1 + TOKEN_BYTES] != source.token {
             return;
         }
-        let via_turn = source.endpoint.link().uses_turn_budget();
-        let (rate, bytes) = if via_turn {
-            (TURN_INGRESS, &mut self.stats.turn_rx)
-        } else {
-            (DIRECT_INGRESS, &mut self.stats.direct_rx)
-        };
-        *bytes += packet.len();
-        source.ingress.set_rate(rate, now);
+        self.stats.rx += packet.len();
         if let Some(frame) = source.upload.receive(fragment, &mut source.ingress, now) {
             self.publish(index, frame, now);
         }
@@ -585,27 +488,10 @@ impl SpectateHub {
             let Some(sending) = viewer.sending.as_mut() else {
                 continue;
             };
-            let via_turn = viewer.endpoint.link().uses_turn_budget();
-            if via_turn
-                && viewer
-                    .last_delivery
-                    .is_some_and(|last| now.duration_since(last) < TURN_FRAME_INTERVAL)
-                && sending.next_part == 0
-            {
-                if viewer.latest.is_some() {
-                    viewer.sending = None;
-                }
-                continue;
-            }
-            let budget = if via_turn {
-                &mut self.turn_egress
-            } else {
-                &mut self.direct_egress
-            };
             let frame = &sending.frame;
             let payload = &frame.fragments[sending.next_part];
             let length = DOWNLOAD_HEADER + payload.len();
-            if !budget.available(length, now) {
+            if !self.egress.available(length, now) {
                 continue;
             }
             let mut packet = [0; MAX_DATAGRAM];
@@ -619,17 +505,10 @@ impl SpectateHub {
             let sent = viewer
                 .endpoint
                 .send(self.socket.as_ref(), &packet[..length]);
-            budget.spend(length);
+            self.egress.spend(length);
             progressed = true;
             if sent {
-                if via_turn {
-                    self.stats.turn_tx += length;
-                } else {
-                    self.stats.direct_tx += length;
-                }
-                if sending.next_part == 0 {
-                    viewer.last_delivery = Some(now);
-                }
+                self.stats.tx += length;
             }
             self.egress_cursor = (viewer_index + 1) % SEATS;
             sending.next_part += 1;

@@ -1,27 +1,3 @@
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SpectateLink {
-    Lan,
-    Direct,
-    #[default]
-    Unknown,
-    Turn,
-}
-
-impl SpectateLink {
-    pub fn uses_turn_budget(self) -> bool {
-        matches!(self, Self::Unknown | Self::Turn)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Lan => "lan",
-            Self::Direct => "direct",
-            Self::Unknown => "unknown",
-            Self::Turn => "turn",
-        }
-    }
-}
-
 pub const MAX_DATAGRAM: usize = 1200;
 pub const MAX_FRAGMENTS: usize = 28;
 pub const HEARTBEAT: u8 = 1;

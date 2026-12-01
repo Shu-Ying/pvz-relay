@@ -72,12 +72,27 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $cargo = (Get-Command cargo -ErrorAction Stop).Source
+$manifest = Join-Path $root 'server\Cargo.toml'
 $relayTarget = Join-Path $root 'server\target'
-& $cargo build --locked --release --features p2p --bin pvz-relay-prototype `
-    --manifest-path (Join-Path $root 'server\Cargo.toml') --target-dir $relayTarget
+& $cargo build --locked --release --bin pvz-relay-prototype --manifest-path $manifest --target-dir $relayTarget
 if ($LASTEXITCODE -ne 0) {
-    throw "Rust relay build failed with exit code $LASTEXITCODE"
+    throw "Rust LAN room service build failed with exit code $LASTEXITCODE"
 }
 Copy-Item -LiteralPath (Join-Path $relayTarget 'release\pvz-relay-prototype.exe') -Destination $outputDir -Force
+
+if ($Configuration -eq 'Release') {
+    $windowsTarget = 'x86_64-pc-windows-msvc'
+    $previousRustFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+    try {
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+        & $cargo build --locked --release --features online-server --bin pvz-relay-server `
+            --manifest-path $manifest --target $windowsTarget --target-dir $relayTarget
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rust hosted relay build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousRustFlags
+    }
+}
 
 Write-Output (Join-Path $outputDir 'pvz-portable.exe')

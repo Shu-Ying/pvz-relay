@@ -1,22 +1,22 @@
 use std::time::{Duration, Instant};
 
-use crate::room_service::{RoomSettings, RoomState};
+use super::{RoomSettings, RoomState};
 
 fn room(settings: &[&str]) -> (RoomState, Instant) {
     let now = Instant::now();
     let mut room = RoomState::new(
         "room-id".into(),
-        "host-secret".into(),
         RoomSettings::parse(settings).unwrap(),
         now,
     );
     assert_eq!(
-        room.handshake(
+        room.handshake_v4(
             1,
             true,
+            "host-secret",
             &[
                 "HOST",
-                "4",
+                "5",
                 "room-id",
                 "host-secret",
                 "host-key",
@@ -39,12 +39,13 @@ fn join(
     pass: &str,
     now: Instant,
 ) -> Result<(), &'static str> {
-    room.handshake(
+    room.handshake_v4(
         token,
         false,
+        "host-secret",
         &[
             "JOIN",
-            "4",
+            "5",
             "room-id",
             key,
             identity,
@@ -64,6 +65,11 @@ fn command(room: &mut RoomState, token: u64, command: &str, now: Instant) -> Str
     )
 }
 
+fn skip_empty_augment(room: &mut RoomState, token: u64, now: Instant) {
+    let tier = room.augment_tiers[0];
+    assert_eq!(command(room, token, &format!("AUGMENT 1 1 {tier} 1 0 3 -"), now), "OK\n");
+}
+
 fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
     for &token in guests {
         assert_eq!(command(room, token, "READY 1", now), "OK\n");
@@ -73,8 +79,39 @@ fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
         assert_eq!(command(room, *token, "LOAD 1", now), "OK\n");
     }
     for token in [1].iter().chain(guests) {
+        skip_empty_augment(room, *token, now);
         assert_eq!(command(room, *token, "PICK 1", now), "OK\n");
     }
+}
+
+#[test]
+fn augment_draft_is_visible_after_picking_and_survives_reconnect() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    for id in [1, 2] {
+        assert_eq!(command(&mut room, id, "LOAD 1", now), "OK\n");
+    }
+    let tier = room.augment_tiers[0];
+    let initial = format!("AUGMENT 1 1 {tier} 1 0 0 - damage plant-health");
+    let refreshed = format!("AUGMENT 1 1 {tier} 2 1 0 - damage seed-cooldown");
+    let selected = format!("AUGMENT 1 1 {tier} 3 1 1 seed-cooldown damage seed-cooldown");
+    assert_eq!(command(&mut room, 2, "PICK 1", now), "ERR READY\n");
+    assert_eq!(command(&mut room, 2, &initial, now), "OK\n");
+    assert_eq!(command(&mut room, 2, &refreshed, now), "OK\n");
+    assert!(!command(&mut room, 1, "SYNC", now).contains("seed-cooldown"));
+    skip_empty_augment(&mut room, 1, now);
+    assert_eq!(command(&mut room, 1, "PICK 1", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("damage seed-cooldown"));
+    room.disconnect(2, now);
+    room.handshake_v4(3, false, "host-secret", &["RESUME", "5", "room-id", "guest-key"], now).unwrap();
+    for update in [&refreshed, &initial, &selected, &selected] {
+        assert_eq!(command(&mut room, 3, update, now), "OK\n");
+    }
+    assert!(command(&mut room, 1, "SYNC", now).contains(" 3 1 1 seed-cooldown damage seed-cooldown"));
+    assert_eq!(command(&mut room, 3, "PICK 1", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("ROOM P 1 "));
 }
 
 #[test]
@@ -124,8 +161,14 @@ fn room_service_syncs_avatar_changes_for_each_member_and_preserves_them_on_resum
     }
 
     room.disconnect(2, now);
-    room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now)
-        .unwrap();
+    room.handshake_v4(
+        3,
+        false,
+        "host-secret",
+        &["RESUME", "5", "room-id", "guest-key"],
+        now,
+    )
+    .unwrap();
     assert_eq!(command(&mut room, 2, "AVATAR 2", now), "ERR SESSION\n");
     assert!(command(&mut room, 3, "SYNC", now).contains("MEMBER 2 2 1 0 0 4775657374\n"));
 }
@@ -214,7 +257,13 @@ fn room_service_reconnect_replaces_socket_and_kick_blocks_the_identity_until_sta
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     assert_eq!(
-        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now),
+        room.handshake_v4(
+            3,
+            false,
+            "host-secret",
+            &["RESUME", "5", "room-id", "guest-key"],
+            now
+        ),
         Ok(())
     );
     room.disconnect(2, now);
@@ -239,7 +288,7 @@ fn room_service_retries_an_initial_host_handshake_only_for_the_original_local_ho
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     let hello = [
         "HOST",
-        "4",
+        "5",
         "room-id",
         "host-secret",
         "host-key",
@@ -250,11 +299,17 @@ fn room_service_retries_an_initial_host_handshake_only_for_the_original_local_ho
     let mut wrong_identity = hello;
     wrong_identity[5] = "someone-else";
     assert_eq!(
-        room.handshake(2, true, &wrong_identity, now),
+        room.handshake_v4(2, true, "host-secret", &wrong_identity, now),
         Err("HOST_BUSY")
     );
-    assert_eq!(room.handshake(2, false, &hello, now), Err("NOT_HOST"));
-    assert_eq!(room.handshake(2, true, &hello, now), Ok(()));
+    assert_eq!(
+        room.handshake_v4(2, false, "host-secret", &hello, now),
+        Err("NOT_HOST")
+    );
+    assert_eq!(
+        room.handshake_v4(2, true, "host-secret", &hello, now),
+        Ok(())
+    );
     room.disconnect(1, now);
     assert_eq!(command(&mut room, 1, "PING", now), "ERR SESSION\n");
     assert_eq!(command(&mut room, 2, "PING", now), "PONG\n");
@@ -354,17 +409,17 @@ fn room_service_keeps_used_mower_rows_across_successive_defender_departures() {
         assert_eq!(command(&mut room, 3, "M 1 MOWERS 4", now), "OK\n");
     }
     assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 4\n"));
+    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 4 1 0\n"));
     assert_eq!(command(&mut room, 2, "M 1 MOWERS 8", now), "OK\n");
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 12\n"));
+    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 12 1 0\n"));
 
     assert_eq!(command(&mut room, 1, "M 1 CLEAR 0", now), "OK\n");
     let next = now + Duration::from_secs(5);
     assert_eq!(command(&mut room, 1, "START", next), "OK\n");
     let snapshot = command(&mut room, 1, "SYNC", next);
     assert!(snapshot.contains("ROOM L 2 "));
-    assert!(snapshot.contains("room-id - R\n"));
+    assert!(snapshot.contains("room-id - R 0 1 0\n"));
 }
 
 #[test]
@@ -408,13 +463,14 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
     }
     assert!(
         command(&mut room, 1, "SYNC", now + Duration::from_secs(36))
-            .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A\n")
+            .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A 0 1 0\n")
     );
     assert_eq!(
-        room.handshake(
+        room.handshake_v4(
             3,
             false,
-            &["RESUME", "4", "room-id", "guest-key"],
+            "host-secret",
+            &["RESUME", "5", "room-id", "guest-key"],
             now + Duration::from_secs(36)
         ),
         Err("SESSION")
@@ -457,7 +513,13 @@ fn room_service_blocks_a_new_last_seat_breach_until_reconnect_without_losing_rec
     assert_eq!(command(&mut room, 1, "M 1 CLEAR 1", now), "RETRY\n");
     assert!(command(&mut room, 1, "SYNC", now).contains("STATE 0 1 R 1 01-1\n"));
     assert_eq!(
-        room.handshake(4, false, &["RESUME", "4", "room-id", "key-two"], now),
+        room.handshake_v4(
+            4,
+            false,
+            "host-secret",
+            &["RESUME", "5", "room-id", "key-two"],
+            now
+        ),
         Ok(())
     );
     assert_eq!(command(&mut room, 1, last_seat, now), "BREACHED 10\n");
@@ -472,12 +534,20 @@ fn room_service_selection_releases_when_a_picked_player_resumes() {
     assert_eq!(command(&mut room, 1, "START", now), "OK\n");
     assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
     assert_eq!(command(&mut room, 2, "LOAD 1", now), "OK\n");
+    skip_empty_augment(&mut room, 2, now);
     assert_eq!(command(&mut room, 2, "PICK 1", now), "OK\n");
     room.disconnect(2, now);
+    skip_empty_augment(&mut room, 1, now);
     assert_eq!(command(&mut room, 1, "PICK 1", now), "OK\n");
     assert!(command(&mut room, 1, "SYNC", now).contains("ROOM C 1 "));
     assert_eq!(
-        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now),
+        room.handshake_v4(
+            3,
+            false,
+            "host-secret",
+            &["RESUME", "5", "room-id", "guest-key"],
+            now
+        ),
         Ok(())
     );
     assert!(command(&mut room, 1, "SYNC", now).contains("ROOM P 1 "));
@@ -491,7 +561,13 @@ fn room_service_reconnect_preserves_a_members_manual_pause() {
     assert_eq!(command(&mut room, 2, "M 1 PAUSE 1", now), "OK\n");
     room.disconnect(2, now);
     assert_eq!(
-        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], now),
+        room.handshake_v4(
+            3,
+            false,
+            "host-secret",
+            &["RESUME", "5", "room-id", "guest-key"],
+            now
+        ),
         Ok(())
     );
     assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 1 R 0 11\n"));
@@ -524,7 +600,13 @@ fn room_service_waiting_reservation_keeps_the_trailing_seat_until_expiration() {
         "OK\n"
     );
     assert_eq!(
-        room.handshake(3, false, &["RESUME", "4", "room-id", "guest-key"], expired),
+        room.handshake_v4(
+            3,
+            false,
+            "host-secret",
+            &["RESUME", "5", "room-id", "guest-key"],
+            expired
+        ),
         Err("SESSION")
     );
 }

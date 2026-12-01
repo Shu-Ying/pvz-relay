@@ -1,14 +1,10 @@
-mod network;
-#[cfg(test)]
-mod network_tests;
-mod room;
-mod room_service;
-#[cfg(test)]
-mod room_service_tests;
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use room::{BUCKETHEAD_ZOMBIE, BreachId, Error, GiftId, MAX_SUN, Pause, Room, SunDrop, Zombie};
+use pvz_relay::{
+    network,
+    room::{BUCKETHEAD_ZOMBIE, BreachId, Error, GiftId, MAX_SUN, Pause, Room, SunDrop, Zombie},
+    room_service,
+};
 
 const SUN_FADE_START_TICKS: u64 = 750;
 const SUN_FADE_TICKS: u64 = 15;
@@ -76,6 +72,8 @@ fn sample_zombie() -> Zombie {
         body_hp: 38,
         helmet_hp: 12,
         chilled_ticks: 90,
+        freeze_meter_bp: 0,
+        freeze_immune_ticks: 0,
     }
 }
 
@@ -85,8 +83,8 @@ fn main() -> Result<(), Error> {
         let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
         let (address, seats) = match arguments.as_slice() {
             ["--room-service", secret] | ["--room-service", secret, _] => {
-                let config = arguments.get(2).copied().unwrap_or("relay-p2p.json");
-                if let Err(error) = room_service::serve(secret, config) {
+                let log = arguments.get(2).copied().unwrap_or("relay-network.log");
+                if let Err(error) = room_service::serve(secret, std::path::Path::new(log)) {
                     eprintln!("Relay room service: {error}");
                     std::process::exit(1);
                 }
@@ -97,7 +95,7 @@ fn main() -> Result<(), Error> {
             ["--listen", address, "--seats", "3"] => (*address, 3),
             _ => {
                 eprintln!(
-                    "Usage: pvz-relay-prototype [--listen IPv4:port [--seats 2|3] | --room-service secret [p2p-config]]"
+                    "Usage: pvz-relay-prototype [--listen IPv4:port [--seats 2|3] | --room-service secret [log-location]]"
                 );
                 std::process::exit(2);
             }
@@ -165,7 +163,7 @@ fn main() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use room::{MatchStatus, Outcome};
+    use pvz_relay::room::{MatchStatus, Outcome};
 
     #[test]
     fn offline_seat_remains_the_target_and_replays_until_acknowledged() {

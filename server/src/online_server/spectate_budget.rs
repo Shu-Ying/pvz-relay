@@ -1,0 +1,165 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
+
+pub(super) struct Bucket {
+    rate: u64,
+    capacity: u128,
+    credit: u128,
+    updated: Instant,
+}
+
+impl Bucket {
+    pub fn new(rate: u64, burst: usize, now: Instant) -> Self {
+        let capacity = burst as u128 * NANOS_PER_SECOND;
+        Self {
+            rate,
+            capacity,
+            credit: capacity,
+            updated: now,
+        }
+    }
+
+    pub fn allows(&mut self, bytes: usize, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.updated).as_nanos();
+        self.credit = self.capacity.min(
+            self.credit
+                .saturating_add(elapsed.saturating_mul(self.rate.into())),
+        );
+        self.updated = self.updated.max(now);
+        self.credit >= bytes as u128 * NANOS_PER_SECOND
+    }
+
+    pub fn take(&mut self, bytes: usize) {
+        self.credit -= bytes as u128 * NANOS_PER_SECOND;
+    }
+}
+
+pub(super) struct GlobalBudget {
+    bucket: Bucket,
+    waiting: BTreeSet<(Instant, u64)>,
+    active: BTreeMap<u64, (Instant, Instant)>,
+}
+
+impl GlobalBudget {
+    pub fn new(rate: u64, burst: usize, now: Instant) -> Self {
+        Self {
+            bucket: Bucket::new(rate, burst, now),
+            waiting: BTreeSet::new(),
+            active: BTreeMap::new(),
+        }
+    }
+
+    fn remove(&mut self, id: u64) {
+        if let Some((entered, _)) = self.active.remove(&id) {
+            self.waiting.remove(&(entered, id));
+        }
+    }
+
+    fn try_take(&mut self, id: u64, bytes: usize, now: Instant) -> bool {
+        while let Some(&(_, first)) = self.waiting.first() {
+            if now.saturating_duration_since(self.active[&first].1) < Duration::from_millis(250) {
+                break;
+            }
+            self.remove(first);
+        }
+        if let Some((_, last_poll)) = self.active.get_mut(&id) {
+            *last_poll = now;
+        } else {
+            self.active.insert(id, (now, now));
+            self.waiting.insert((now, id));
+        }
+        if self.waiting.first().is_some_and(|&(_, first)| first == id)
+            && self.bucket.allows(bytes, now)
+        {
+            self.remove(id);
+            self.bucket.take(bytes);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(super) struct ViewerBudget {
+    id: u64,
+    local: Bucket,
+    global: Arc<Mutex<GlobalBudget>>,
+    queued: bool,
+}
+
+impl ViewerBudget {
+    pub fn new(
+        id: u64,
+        rate: u64,
+        burst: usize,
+        global: Arc<Mutex<GlobalBudget>>,
+        now: Instant,
+    ) -> Self {
+        Self {
+            id,
+            local: Bucket::new(rate, burst, now),
+            global,
+            queued: false,
+        }
+    }
+
+    pub fn try_take(&mut self, bytes: usize, now: Instant) -> bool {
+        if !self.local.allows(bytes, now) {
+            self.clear_wait();
+            return false;
+        }
+        let allowed = self.global.lock().unwrap().try_take(self.id, bytes, now);
+        self.queued = !allowed;
+        if allowed {
+            self.local.take(bytes);
+        }
+        allowed
+    }
+
+    pub fn clear_wait(&mut self) {
+        if self.queued {
+            self.global.lock().unwrap().remove(self.id);
+            self.queued = false;
+        }
+    }
+}
+
+impl Drop for ViewerBudget {
+    fn drop(&mut self) {
+        self.clear_wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_viewers_across_rooms_take_turns_using_global_credit() {
+        let now = Instant::now();
+        let global = Arc::new(Mutex::new(GlobalBudget::new(1000, 100, now)));
+        let mut first = ViewerBudget::new(1, 2000, 100, global.clone(), now);
+        let mut second = ViewerBudget::new(2, 2000, 100, global, now);
+        assert!(first.try_take(100, now));
+        assert!(!second.try_take(100, now));
+        let refill = now + Duration::from_millis(100);
+        assert!(!first.try_take(100, refill));
+        assert!(second.try_take(100, refill));
+        assert!(first.try_take(100, refill + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn one_viewer_never_borrows_from_a_faster_global_bucket() {
+        let now = Instant::now();
+        let global = Arc::new(Mutex::new(GlobalBudget::new(10000, 100, now)));
+        let mut viewer = ViewerBudget::new(1, 1000, 100, global, now);
+        assert!(viewer.try_take(100, now));
+        assert!(!viewer.try_take(100, now + Duration::from_millis(99)));
+        assert!(viewer.try_take(100, now + Duration::from_millis(100)));
+    }
+}

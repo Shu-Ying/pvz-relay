@@ -131,7 +131,7 @@ jobs:
           overwrite: true
 
   windows:
-    name: Windows x64 client and relay
+    name: Windows x64 client and servers
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -147,7 +147,7 @@ jobs:
         shell: pwsh
         run: rustup toolchain install stable --profile minimal
 
-      - name: Build the C++ client and Rust room service
+      - name: Build the C++ client and LAN room service
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -157,8 +157,19 @@ jobs:
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
           cmake --build build/windows --config Release --parallel
           cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target `
-            --features p2p --bin pvz-relay-prototype
+            --bin pvz-relay-prototype
           Copy-Item -LiteralPath server/target/release/pvz-relay-prototype.exe -Destination build/windows/Release/
+
+      - name: Build the Windows hosted relay server
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target `
+            --target x86_64-pc-windows-msvc --features online-server --bin pvz-relay-server
+          Copy-Item -LiteralPath server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe `
+            -Destination (Join-Path $env:RUNNER_TEMP 'pvz-relay-server-windows-x64.exe')
 
       - name: Package Windows executables and mod assets
         shell: pwsh
@@ -203,6 +214,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Upload the Windows hosted relay server
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/pvz-relay-server-windows-x64.exe
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
   rust:
     name: Rust tests and Clippy
     runs-on: ubuntu-latest
@@ -218,21 +237,21 @@ jobs:
       - name: Set up Rust stable with Clippy
         run: rustup toolchain install stable --profile minimal --component clippy
 
-      - name: Test the room service
-        run: cargo +stable test --locked --features p2p,signaling
+      - name: Test LAN and hosted online play
+        run: cargo +stable test --locked --all-features
 
-      - name: Lint the room service
-        run: cargo +stable clippy --locked --all-targets --features p2p,signaling
+      - name: Lint LAN and hosted online play
+        run: cargo +stable clippy --locked --all-targets --all-features
 
-      - name: Build the Linux signaling service
+      - name: Build the Linux hosted relay server
         run: |
-          cargo +stable build --locked --release --features signaling --bin pvz-relay-signaling
-          cp target/release/pvz-relay-signaling "$RUNNER_TEMP/pvz-relay-signaling-linux-x64"
+          cargo +stable build --locked --release --features online-server --bin pvz-relay-server
+          cp target/release/pvz-relay-server "$RUNNER_TEMP/pvz-relay-server-linux-x64"
 
-      - name: Upload the Linux signaling service
+      - name: Upload the Linux hosted relay server
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/pvz-relay-signaling-linux-x64
+          path: ${{ runner.temp }}/pvz-relay-server-linux-x64
           archive: false
           if-no-files-found: error
           overwrite: true
@@ -262,6 +281,20 @@ jobs:
           path: release-assets
           skip-decompress: true
 
+      - name: Download the Windows hosted relay server
+        uses: actions/download-artifact@v8
+        with:
+          name: pvz-relay-server-windows-x64.exe
+          path: release-assets
+          skip-decompress: true
+
+      - name: Download the Linux hosted relay server
+        uses: actions/download-artifact@v8
+        with:
+          name: pvz-relay-server-linux-x64
+          path: release-assets
+          skip-decompress: true
+
       - name: Publish tagged artifacts
         shell: bash
         env:
@@ -269,14 +302,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          apk='release-assets/pvz-relay-android-arm64-v8a-release.apk'
-          zip='release-assets/pvz-relay-windows-x64.zip'
-          test -s "$apk"
-          test -s "$zip"
+          assets=(
+            'release-assets/pvz-relay-android-arm64-v8a-release.apk'
+            'release-assets/pvz-relay-windows-x64.zip'
+            'release-assets/pvz-relay-server-windows-x64.exe'
+            'release-assets/pvz-relay-server-linux-x64'
+          )
+          for file in "${assets[@]}"; do
+            test -s "$file"
+          done
 
           if existing_assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'); then
             missing_assets=()
-            for file in "$apk" "$zip"; do
+            for file in "${assets[@]}"; do
               if ! grep -Fxq -- "${file##*/}" <<< "$existing_assets"; then
                 missing_assets+=("$file")
               fi
@@ -289,5 +327,5 @@ jobs:
             if [[ "$RELEASE_TAG" == *-* ]]; then
               options+=(--prerelease)
             fi
-            gh release create "$RELEASE_TAG" "$apk" "$zip" "${options[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" "${options[@]}"
           fi

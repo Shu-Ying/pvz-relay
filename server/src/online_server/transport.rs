@@ -1,0 +1,419 @@
+use std::{
+    io::{self, Cursor},
+    time::{Duration, Instant},
+};
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::{
+    io::{
+        AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Chain, Join,
+    },
+    net::{
+        TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit},
+    time::timeout,
+};
+use tokio_tungstenite::{
+    WebSocketStream, accept_hdr_async_with_config,
+    tungstenite::{Message, handshake::server, http::StatusCode, protocol::WebSocketConfig},
+};
+
+use crate::room_service::{MemberProfile, RoomAdmission, RoomError, RoomSettings};
+
+use super::{
+    config::Settings,
+    protocol::{Health, Reply, Request, VERSION},
+    rooms::{Membership, Rooms},
+    spectate,
+};
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const HEADER_LIMIT: u64 = 8192;
+const MESSAGE_LIMIT: usize = 4096;
+const ROOM_COMMAND_LIMIT: usize = 1024;
+const MAX_REQUESTS_PER_SECOND: u16 = 128;
+
+pub(super) struct Slots {
+    game: Semaphore,
+    spectate: Semaphore,
+}
+
+impl Slots {
+    pub fn new(max_rooms: usize) -> Self {
+        Self {
+            game: Semaphore::new(max_rooms * 4 + 32),
+            spectate: Semaphore::new(max_rooms * 4 + 16),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Game,
+    Spectate,
+}
+
+impl Route {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Game => "/game",
+            Self::Spectate => "/spectate",
+        }
+    }
+}
+
+type Socket =
+    WebSocketStream<Join<Chain<Cursor<Vec<u8>>, BufReader<OwnedReadHalf>>, OwnedWriteHalf>>;
+
+pub(super) async fn handle(
+    socket: TcpStream,
+    connection: u64,
+    header_slot: OwnedSemaphorePermit,
+    slots: &Slots,
+    settings: &Settings,
+    rooms: &Rooms,
+    spectate: Option<&spectate::Service>,
+) {
+    let _ = socket.set_nodelay(true);
+    let Ok(Ok(Some((mut ws, route, _slot)))) =
+        timeout(HTTP_TIMEOUT, accept(socket, settings, slots, header_slot)).await
+    else {
+        return;
+    };
+    match route {
+        Route::Game => {
+            serve_game(&mut ws, connection, settings, rooms, spectate).await;
+            let _ = timeout(WRITE_TIMEOUT, ws.close(None)).await;
+        }
+        Route::Spectate => {
+            if let Some(spectate) = spectate {
+                spectate::serve(ws, connection, spectate).await;
+            }
+        }
+    }
+}
+
+async fn accept<'a>(
+    socket: TcpStream,
+    settings: &Settings,
+    slots: &'a Slots,
+    header_slot: OwnedSemaphorePermit,
+) -> io::Result<Option<(Socket, Route, SemaphorePermit<'a>)>> {
+    let (read, mut write) = socket.into_split();
+    let mut reader = BufReader::new(read);
+    let mut headers = Vec::new();
+    let mut limited = (&mut reader).take(HEADER_LIMIT + 1);
+    loop {
+        let start = headers.len();
+        if limited.read_until(b'\n', &mut headers).await? == 0
+            || headers.len() as u64 > HEADER_LIMIT
+        {
+            return Ok(None);
+        }
+        if &headers[start..] == b"\r\n" {
+            break;
+        }
+    }
+
+    let request_line = headers
+        .split_inclusive(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    drop(header_slot);
+    match request_line {
+        b"GET /health HTTP/1.1\r\n"
+        | b"GET /health HTTP/1.0\r\n"
+        | b"HEAD /health HTTP/1.1\r\n"
+        | b"HEAD /health HTTP/1.0\r\n" => {
+            let body = serde_json::to_vec(&Health {
+                status: "ok",
+                protocol_version: VERSION,
+                requires_password: settings.requires_password(),
+                spectate_enabled: settings.spectate.is_some(),
+            })?;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            write.write_all(header.as_bytes()).await?;
+            if request_line.starts_with(b"GET ") {
+                write.write_all(&body).await?;
+            }
+            write.shutdown().await?;
+            return Ok(None);
+        }
+        _ => {}
+    }
+
+    let path = std::str::from_utf8(request_line)
+        .ok()
+        .and_then(|line| line.split_ascii_whitespace().nth(1));
+    let (route, slots, limit) = match path {
+        Some("/game") => (Route::Game, &slots.game, MESSAGE_LIMIT),
+        Some("/spectate") if settings.spectate.is_some() => {
+            (Route::Spectate, &slots.spectate, spectate::MAX_PAYLOAD)
+        }
+        _ => {
+            write
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+            return Ok(None);
+        }
+    };
+    let Ok(slot) = slots.try_acquire() else {
+        write.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+        return Ok(None);
+    };
+
+    let stream = tokio::io::join(Cursor::new(headers).chain(reader), write);
+    let config = WebSocketConfig::default()
+        .read_buffer_size(4096)
+        .write_buffer_size(0)
+        .max_write_buffer_size(256 * 1024)
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
+    #[expect(
+        clippy::result_large_err,
+        reason = "Tungstenite's handshake callback requires an unboxed HTTP error response"
+    )]
+    let ws = accept_hdr_async_with_config(
+        stream,
+        |request: &server::Request, response| {
+            if request.uri().path() == route.path() && request.uri().query().is_none() {
+                return Ok(response);
+            }
+            let mut error = server::ErrorResponse::new(None);
+            *error.status_mut() = StatusCode::NOT_FOUND;
+            Err(error)
+        },
+        Some(config),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    Ok(Some((ws, route, slot)))
+}
+
+async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    connection: u64,
+    settings: &Settings,
+    rooms: &Rooms,
+    spectate: Option<&spectate::Service>,
+) {
+    let Ok(Some(Ok(Message::Text(hello)))) = timeout(HELLO_TIMEOUT, ws.next()).await else {
+        return;
+    };
+    let reply = match serde_json::from_str::<Request>(&hello) {
+        Ok(Request::Hello {
+            protocol_version, ..
+        }) if protocol_version != VERSION => Reply::Error { code: "VERSION" },
+        Ok(Request::Hello {
+            server_password, ..
+        }) if settings.permits(server_password.as_deref()) => Reply::Hello {
+            protocol_version: VERSION,
+            join_resume_token: true,
+        },
+        Ok(Request::Hello { .. }) => Reply::Error {
+            code: "SERVER_PASSWORD",
+        },
+        _ => Reply::Error {
+            code: "HELLO_REQUIRED",
+        },
+    };
+    let authenticated = matches!(reply, Reply::Hello { .. });
+    if write_reply(ws, reply).await.is_err() || !authenticated {
+        return;
+    }
+
+    let mut membership: Option<Membership> = None;
+    let mut period_start = Instant::now();
+    let mut requests = 0;
+    loop {
+        let frame = tokio::select! {
+            biased;
+            _ = wait_for_revocation(&mut membership) => break,
+            frame = timeout(IDLE_TIMEOUT, ws.next()) => frame,
+        };
+        let Ok(Some(Ok(frame))) = frame else { break };
+        let now = Instant::now();
+        if now.duration_since(period_start) >= Duration::from_secs(1) {
+            period_start = now;
+            requests = 0;
+        }
+        requests += 1;
+        if requests > MAX_REQUESTS_PER_SECOND {
+            let _ = write_reply(ws, Reply::Error { code: "RATE_LIMIT" }).await;
+            break;
+        }
+        let reply = match frame {
+            Message::Text(text) => {
+                serde_json::from_str(&text)
+                    .map_err(|_| "INVALID")
+                    .and_then(|request| {
+                        dispatch(rooms, &mut membership, connection, request, now, spectate)
+                    })
+            }
+            Message::Ping(_) => {
+                if !timeout(WRITE_TIMEOUT, ws.flush())
+                    .await
+                    .is_ok_and(|result| result.is_ok())
+                {
+                    break;
+                }
+                continue;
+            }
+            Message::Pong(_) => continue,
+            Message::Close(_) => break,
+            _ => Err("INVALID"),
+        };
+        if write_reply(ws, reply.unwrap_or_else(|code| Reply::Error { code }))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+async fn wait_for_revocation(membership: &mut Option<Membership>) {
+    match membership {
+        Some(member) => {
+            let _ = (&mut member.revoked).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+fn dispatch(
+    rooms: &Rooms,
+    membership: &mut Option<Membership>,
+    connection: u64,
+    request: Request,
+    now: Instant,
+    spectate: Option<&spectate::Service>,
+) -> Result<Reply, RoomError> {
+    let (room_id, token, member) = match request {
+        Request::Hello { .. } => return Err("HELLO_ALREADY_ACCEPTED"),
+        Request::List => {
+            return Ok(Reply::Rooms {
+                rooms: rooms.list(),
+            });
+        }
+        Request::Command { line } => {
+            let member = membership.as_ref().ok_or("SESSION")?;
+            if line.len() > ROOM_COMMAND_LIMIT || line.chars().any(char::is_control) {
+                return Err("INVALID");
+            }
+            let parts: Vec<_> = line.split_ascii_whitespace().collect();
+            let text = member.command(&parts, now);
+            if text == "LEFT\n" {
+                *membership = None;
+            }
+            return Ok(Reply::Command { text });
+        }
+        Request::SpectateTicket { match_id } => {
+            let member = membership.as_ref().ok_or("SESSION")?;
+            let service = spectate.ok_or("SPECTATE_DISABLED")?;
+            let ticket = service
+                .issue(member.spectate_hub(), connection, match_id, now)
+                .ok_or("MATCH")?;
+            return Ok(Reply::SpectateTicket { ticket });
+        }
+        _ if membership.is_some() => return Err("ALREADY_IN_ROOM"),
+        Request::Create {
+            capacity,
+            difficulty,
+            name_hex,
+            room_password_hex,
+            identity,
+            avatar,
+            player_name_hex,
+        } => {
+            let settings = RoomSettings::hosted(
+                capacity,
+                difficulty,
+                &name_hex,
+                room_password_hex.as_deref().unwrap_or("-"),
+            )?;
+            let token = format!("{:032x}", rand::random::<u128>());
+            let profile = MemberProfile {
+                key: &token,
+                identity: &identity,
+                avatar: &avatar.to_string(),
+                name_hex: &player_name_hex,
+            };
+            let (id, member) = rooms.create(connection, settings, profile, now)?;
+            (id, token, member)
+        }
+        Request::Join {
+            room_id,
+            resume_token,
+            room_password_hex,
+            identity,
+            avatar,
+            player_name_hex,
+        } => {
+            let token = match resume_token {
+                Some(token)
+                    if token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                {
+                    token
+                }
+                Some(_) => return Err("INVALID"),
+                None => format!("{:032x}", rand::random::<u128>()),
+            };
+            let profile = MemberProfile {
+                key: &token,
+                identity: &identity,
+                avatar: &avatar.to_string(),
+                name_hex: &player_name_hex,
+            };
+            let member = rooms.attach(
+                &room_id,
+                connection,
+                RoomAdmission::Join {
+                    profile,
+                    password_hex: room_password_hex.as_deref().unwrap_or("-"),
+                },
+                now,
+            )?;
+            (room_id, token, member)
+        }
+        Request::Resume {
+            room_id,
+            resume_token,
+        } => {
+            let member = rooms.attach(
+                &room_id,
+                connection,
+                RoomAdmission::Resume { key: &resume_token },
+                now,
+            )?;
+            (room_id, resume_token, member)
+        }
+    };
+    *membership = Some(member);
+    Ok(Reply::Joined {
+        room_id,
+        resume_token: token,
+    })
+}
+
+async fn write_reply<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    reply: Reply,
+) -> io::Result<()> {
+    timeout(
+        WRITE_TIMEOUT,
+        ws.send(Message::Text(serde_json::to_string(&reply)?.into())),
+    )
+    .await?
+    .map_err(io::Error::other)
+}

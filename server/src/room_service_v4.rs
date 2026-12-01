@@ -1,0 +1,380 @@
+use std::{fmt::Write as _, time::Instant};
+
+use crate::{room::SeatId, room_wire::append_deliveries};
+
+use super::{
+    AugmentDraft, MAX_NAME_BYTES, MAX_PASSWORD_BYTES, MemberProfile, Phase, RoomAdmission, RoomError,
+    RoomSettings, RoomState, validate_hex,
+};
+
+pub(super) enum RoomCommand<'a> {
+    Ping,
+    Sync,
+    Close,
+    Leave,
+    Avatar(&'a str),
+    Ready(bool),
+    Move(&'a str),
+    Swap(&'a str, &'a str),
+    SwapReply(bool, &'a str),
+    SwapCancel,
+    Configure(&'a [&'a str]),
+    Kick(&'a str, &'a str),
+    Start,
+    Load(&'a str),
+    Pick(&'a str),
+    Augment(&'a str, &'a [&'a str]),
+    Cancel(&'a str),
+    Match(&'a str, &'a [&'a str]),
+    Unknown,
+}
+
+impl<'a> RoomCommand<'a> {
+    fn parse(parts: &'a [&'a str]) -> Self {
+        match parts {
+            ["PING"] => Self::Ping,
+            ["SYNC"] => Self::Sync,
+            ["CLOSE"] => Self::Close,
+            ["LEAVE"] => Self::Leave,
+            ["AVATAR", avatar] => Self::Avatar(avatar),
+            ["READY", ready @ ("0" | "1")] => Self::Ready(*ready == "1"),
+            ["MOVE", target] => Self::Move(target),
+            ["SWAP", target, member_id] => Self::Swap(target, member_id),
+            ["SWAPREPLY", accept @ ("0" | "1"), requester_id] => {
+                Self::SwapReply(*accept == "1", requester_id)
+            }
+            ["SWAPCANCEL"] => Self::SwapCancel,
+            ["CONFIG", settings @ ..] => Self::Configure(settings),
+            ["KICK", target, member_id] => Self::Kick(target, member_id),
+            ["START"] => Self::Start,
+            ["LOAD", id] => Self::Load(id),
+            ["PICK", id] => Self::Pick(id),
+            ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
+            ["CANCEL", id] => Self::Cancel(id),
+            ["M", id, combat @ ..] => Self::Match(id, combat),
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(super) fn closed_reply(&self) -> Option<&'static str> {
+        match self {
+            Self::Close => Some("CLOSED\n"),
+            Self::Leave => Some("LEFT\n"),
+            _ => None,
+        }
+    }
+}
+
+impl RoomState {
+    pub(super) fn handshake_v4(
+        &mut self,
+        connection: u64,
+        local: bool,
+        host_secret: &str,
+        parts: &[&str],
+        now: Instant,
+    ) -> Result<(), RoomError> {
+        self.tick(now);
+        self.ensure_open()?;
+        let [
+            mode @ ("HOST" | "JOIN" | "RESUME"),
+            version,
+            requested,
+            rest @ ..,
+        ] = parts
+        else {
+            return Err("COMMAND");
+        };
+        if *version != "5" {
+            return Err("VERSION");
+        }
+        if *requested != self.id && (*mode != "JOIN" || *requested != "-") {
+            return Err("NOT_FOUND");
+        }
+        let admission = match (*mode, rest) {
+            ("HOST", [secret, key, identity, avatar, name_hex]) => {
+                if !local || *secret != host_secret {
+                    return Err("NOT_HOST");
+                }
+                RoomAdmission::Host(MemberProfile {
+                    key,
+                    identity,
+                    avatar,
+                    name_hex,
+                })
+            }
+            ("JOIN", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Join {
+                profile: MemberProfile {
+                    key,
+                    identity,
+                    avatar,
+                    name_hex,
+                },
+                password_hex,
+            },
+            ("RESUME", [key]) => RoomAdmission::Resume { key },
+            _ => return Err("COMMAND"),
+        };
+        self.attach_member(connection, admission, now)
+    }
+
+    pub(super) fn discovery(&self) -> Option<String> {
+        if self.phase != Phase::Waiting {
+            return None;
+        }
+        let host = self.member(self.host_seat()?);
+        Some(format!(
+            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {}",
+            self.id,
+            self.settings.port?,
+            self.settings.capacity,
+            self.members.iter().flatten().count(),
+            self.settings.difficulty,
+            self.settings.locked(),
+            self.settings.name,
+            host.name
+        ))
+    }
+
+    pub(super) fn control_port(&mut self, id: &str, now: Instant) -> Result<u16, RoomError> {
+        self.tick(now);
+        if self.id != id || self.phase == Phase::Closed {
+            return Err("CLOSED");
+        }
+        self.settings.port.ok_or("CLOSED")
+    }
+
+    /// Apply a V4 command from an attached connection and encode the reply.
+    pub fn command(&mut self, connection: u64, parts: &[&str], now: Instant) -> String {
+        self.tick(now);
+        self.try_command(connection, RoomCommand::parse(parts), now)
+            .unwrap_or_else(error_reply)
+    }
+
+    pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str]) -> Result<(), RoomError> {
+        let ["1", tier, revision, refreshes, status, selected, candidates @ ..] = fields else {
+            return Err("INVALID");
+        };
+        let revision = revision.parse::<u64>().map_err(|_| "INVALID")?;
+        let refreshes = refreshes.parse::<u64>().map_err(|_| "INVALID")?;
+        let status = status.parse::<u8>().map_err(|_| "INVALID")?;
+        if tier.parse::<u8>() != Ok(self.augment_tiers[0])
+            || revision == 0
+            || candidates.len() > 3
+            || candidates.iter().enumerate().any(|(index, id)| {
+                id.is_empty() || id.len() > 64 || candidates[..index].contains(id)
+                    || !id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    || *id == "-"
+            })
+            || match status {
+                0 | 2 => candidates.is_empty() || *selected != "-",
+                1 => !candidates.contains(selected),
+                3 => !candidates.is_empty() || *selected != "-",
+                _ => true,
+            }
+        {
+            return Err("INVALID");
+        }
+        let update = AugmentDraft {
+            revision, refreshes, status, selected: (*selected).into(),
+            candidates: candidates.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let old = &mut self.member_mut(seat).augment;
+        if update.revision < old.revision || update == *old {
+            return Ok(());
+        }
+        if old.status != 0 || old.revision.checked_add(1) != Some(revision) {
+            return Err("INVALID");
+        }
+        let valid = if old.revision == 0 {
+            refreshes == 0 && matches!(status, 0 | 3)
+        } else if status == 0 {
+            old.refreshes.checked_add(1) == Some(refreshes)
+                && old.candidates.len() == update.candidates.len()
+                && old.candidates.iter().zip(&update.candidates).filter(|(a, b)| a != b).count() == 1
+        } else {
+            status != 3 && refreshes == old.refreshes && update.candidates == old.candidates
+        };
+        if !valid {
+            return Err("INVALID");
+        }
+        *old = update;
+        Ok(())
+    }
+
+    pub(super) fn sync(&mut self, seat: SeatId) -> String {
+        let mut reply = String::new();
+        for (index, member) in self
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.as_ref().map(|member| (index, member)))
+        {
+            writeln!(
+                reply,
+                "MEMBER {} {} {} {} {} {}",
+                index + 1,
+                member.id,
+                u8::from(member.online()),
+                u8::from(member.ready),
+                member.avatar,
+                member.name
+            )
+            .expect("string writer");
+        }
+        let (swap_from, swap_to) = self.swap_for(seat).unwrap_or((0, 0));
+        let result = self.phase.result();
+        let host = self.host_seat().expect("joined host");
+        let password = if seat == host {
+            &self.settings.password
+        } else {
+            "-"
+        };
+        write!(
+            reply,
+            "ROOM {} {} {} {}",
+            self.phase.code(),
+            if self.combat.is_some() {
+                self.match_id
+            } else {
+                0
+            },
+            self.settings.capacity,
+            self.settings.difficulty,
+        )
+        .expect("string writer");
+        if let Some(port) = self.settings.port {
+            write!(reply, " {port}").expect("string writer");
+        }
+        write!(
+            reply,
+            " {} {seat} {host} {swap_from} {swap_to} {} {} {password} {result}",
+            self.settings.locked(),
+            self.settings.name,
+            self.id,
+        )
+        .expect("string writer");
+        if let Some(progress) = &self.member(seat).progress {
+            let (level, experience) = progress.level_and_experience();
+            write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
+        } else if self.used_mower_rows != 0 {
+            write!(reply, " {}", self.used_mower_rows).expect("string writer");
+        }
+        reply.push('\n');
+        if self.phase == Phase::Choosing {
+            let viewer = self.member(seat);
+            for member in self.members.iter().flatten().filter(|member| viewer.picked || member.id == viewer.id) {
+                let draft = &member.augment;
+                write!(reply, "AUGMENT {} {} 1 {} {} {} {} {} {}", self.match_id, member.id,
+                    self.augment_tiers[0], u8::from(member.picked), draft.revision, draft.refreshes,
+                    draft.status, if draft.selected.is_empty() { "-" } else { &draft.selected })
+                    .expect("string writer");
+                for id in &draft.candidates {
+                    write!(reply, " {id}").expect("string writer");
+                }
+                reply.push('\n');
+            }
+        }
+        if let Some(combat) = &mut self.combat {
+            if self.phase == Phase::Playing {
+                append_deliveries(combat, seat, &mut reply);
+            }
+            let roster: String = self
+                .members
+                .iter()
+                .map(|slot| match slot {
+                    Some(member) if member.online() => '1',
+                    Some(_) => '0',
+                    None => '-',
+                })
+                .collect();
+            let connected = !roster.contains('0');
+            let ready = connected && matches!(self.phase, Phase::Playing | Phase::Finished { .. });
+            let paused = self.phase == Phase::Playing && (!connected || combat.is_paused());
+            writeln!(
+                reply,
+                "STATE {} {} {result} {} {roster}",
+                u8::from(ready),
+                u8::from(paused),
+                combat.board_revision(seat).expect("active match seat")
+            )
+            .expect("string writer");
+        } else {
+            reply.push_str("STATE 0 0 R 0 -\n");
+        }
+        reply
+    }
+}
+
+impl RoomSettings {
+    pub fn parse(parts: &[&str]) -> Result<Self, RoomError> {
+        let [capacity, difficulty, port, name, password] = *parts else {
+            return Err("COMMAND");
+        };
+        let capacity = capacity
+            .parse::<usize>()
+            .ok()
+            .filter(|capacity| (2..=4).contains(capacity))
+            .ok_or("CAPACITY")?;
+        let difficulty = difficulty
+            .parse::<u8>()
+            .ok()
+            .filter(|difficulty| *difficulty <= 2)
+            .ok_or("INVALID")?;
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("PORT")?;
+        validate_hex(name, MAX_NAME_BYTES, true)?;
+        validate_hex(password, MAX_PASSWORD_BYTES, true)?;
+        Ok(Self {
+            capacity,
+            difficulty,
+            port: Some(port),
+            name: name.into(),
+            password: password.into(),
+        })
+    }
+
+    pub(super) fn parse_hosted(parts: &[&str]) -> Result<Self, RoomError> {
+        let [capacity, difficulty, name, password] = *parts else {
+            return Err("COMMAND");
+        };
+        let capacity = capacity
+            .parse()
+            .ok()
+            .filter(|n| (2..=4).contains(n))
+            .ok_or("CAPACITY")?;
+        let difficulty = difficulty.parse().map_err(|_| "INVALID")?;
+        Self::hosted(capacity, difficulty, name, password)
+    }
+}
+
+impl Phase {
+    fn code(self) -> char {
+        match self {
+            Self::Waiting => 'W',
+            Self::Loading(_) => 'L',
+            Self::Choosing => 'C',
+            Self::Playing => 'P',
+            Self::Finished { .. } => 'F',
+            Self::Closed => 'X',
+        }
+    }
+
+    fn result(self) -> char {
+        match self {
+            Self::Finished { result, .. } => result,
+            _ => 'R',
+        }
+    }
+}
+
+pub(super) fn closed_reply(parts: &[&str]) -> Option<&'static str> {
+    RoomCommand::parse(parts).closed_reply()
+}
+
+pub(super) fn error_reply(error: RoomError) -> String {
+    format!("ERR {error}\n")
+}

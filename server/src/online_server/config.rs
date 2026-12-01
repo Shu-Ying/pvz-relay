@@ -1,0 +1,130 @@
+use std::{env, fs, io, net::SocketAddr, time::Duration};
+
+use ring::digest::{Digest, SHA256, digest};
+use serde::Deserialize;
+use subtle::ConstantTimeEq;
+
+use super::spectate::Limits;
+
+const FILE_NAME: &str = "pvz-relay-server.json";
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileSettings {
+    bind: SocketAddr,
+    max_rooms: usize,
+    server_password: Option<String>,
+    spectate_enabled: bool,
+    spectate_per_viewer_bytes_per_sec: u64,
+    spectate_global_bytes_per_sec: u64,
+    spectate_publish_bytes_per_sec: u64,
+    spectate_publish_max_fps: u32,
+    empty_room_ttl_seconds: u64,
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        Self {
+            bind: ([127, 0, 0, 1], 8765).into(),
+            max_rooms: 32,
+            server_password: None,
+            spectate_enabled: false,
+            spectate_per_viewer_bytes_per_sec: 128 * 1024,
+            spectate_global_bytes_per_sec: 1024 * 1024,
+            spectate_publish_bytes_per_sec: 128 * 1024,
+            spectate_publish_max_fps: 30,
+            empty_room_ttl_seconds: 30,
+        }
+    }
+}
+
+pub(super) struct Settings {
+    pub bind: SocketAddr,
+    pub max_rooms: usize,
+    pub empty_room_ttl: Duration,
+    pub spectate: Option<Limits>,
+    password: Option<Digest>,
+}
+
+impl Settings {
+    pub fn load() -> io::Result<Self> {
+        let path = env::current_exe()?.with_file_name(FILE_NAME);
+        let result = fs::read(&path).and_then(|contents| Self::parse(&contents));
+        result.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    }
+
+    pub(super) fn parse(contents: &[u8]) -> io::Result<Self> {
+        let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents);
+        let settings: FileSettings = serde_json::from_slice(contents).map_err(|error| {
+            invalid(format!(
+                "invalid configuration at line {}, column {}",
+                error.line(),
+                error.column()
+            ))
+        })?;
+        if settings.bind.port() == 0 {
+            return Err(invalid("bind port must be nonzero"));
+        }
+        if !(1..=256).contains(&settings.max_rooms) {
+            return Err(invalid("max_rooms must be between 1 and 256"));
+        }
+        if !(1..=3600).contains(&settings.empty_room_ttl_seconds) {
+            return Err(invalid("empty_room_ttl_seconds must be between 1 and 3600"));
+        }
+        let limits = Limits {
+            publisher_bytes: settings.spectate_publish_bytes_per_sec,
+            publisher_fps: settings.spectate_publish_max_fps,
+            viewer_bytes: settings.spectate_per_viewer_bytes_per_sec,
+            global_bytes: settings.spectate_global_bytes_per_sec,
+        };
+        if limits.viewer_bytes == 0 || limits.global_bytes == 0 || limits.publisher_bytes == 0 {
+            return Err(invalid("spectate bandwidth limits must be nonzero"));
+        }
+        if !(1..=60).contains(&limits.publisher_fps) {
+            return Err(invalid("spectate_publish_max_fps must be between 1 and 60"));
+        }
+        if settings.spectate_enabled && limits.max_frame_bytes() == 0 {
+            return Err(invalid(
+                "spectate egress limits must fit the frame header and payload",
+            ));
+        }
+        if settings.server_password.as_ref().is_some_and(|password| {
+            password.trim().is_empty()
+                || password.len() > 128
+                || password.chars().any(char::is_control)
+        }) {
+            return Err(invalid(
+                "server_password must contain 1–128 UTF-8 bytes and no control characters",
+            ));
+        }
+        Ok(Self {
+            bind: settings.bind,
+            max_rooms: settings.max_rooms,
+            empty_room_ttl: Duration::from_secs(settings.empty_room_ttl_seconds),
+            spectate: settings.spectate_enabled.then_some(limits),
+            password: settings
+                .server_password
+                .map(|password| digest(&SHA256, password.as_bytes())),
+        })
+    }
+
+    pub fn requires_password(&self) -> bool {
+        self.password.is_some()
+    }
+
+    pub fn permits(&self, password: Option<&str>) -> bool {
+        self.password.as_ref().is_none_or(|expected| {
+            password.is_some_and(|password| {
+                bool::from(
+                    expected
+                        .as_ref()
+                        .ct_eq(digest(&SHA256, password.as_bytes()).as_ref()),
+                )
+            })
+        })
+    }
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}

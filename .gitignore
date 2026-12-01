@@ -14,7 +14,7 @@ __pycache__/
 /server/target/
 *.apk
 *.aab
-relay-p2p.json
+relay-servers.json
 
 # Android signing credentials
 keystore.properties

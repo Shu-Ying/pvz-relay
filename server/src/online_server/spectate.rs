@@ -1,0 +1,673 @@
+use std::{
+    array,
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{Notify, watch},
+    time::{MissedTickBehavior, interval_at, sleep_until, timeout},
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Bytes, Error, Message},
+};
+
+use crate::spectate_wire::{MAX_FRAGMENT, MAX_FRAGMENTS};
+
+use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget};
+
+pub(super) const FRAME_HEADER: usize = 18;
+pub(super) const MAX_PAYLOAD: usize = MAX_FRAGMENT * MAX_FRAGMENTS;
+const SEATS: usize = 4;
+const TICKET_TTL: Duration = Duration::from_secs(10);
+const BIND_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+const BUDGET_RETRY: Duration = Duration::from_millis(16);
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) struct Attendance {
+    pub match_id: u64,
+    pub players: [Option<u64>; SEATS],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub publisher_bytes: u64,
+    pub publisher_fps: u32,
+    pub viewer_bytes: u64,
+    pub global_bytes: u64,
+}
+
+impl Limits {
+    pub fn max_frame_bytes(self) -> usize {
+        self.publisher_bytes
+            .min(self.viewer_bytes.saturating_sub(FRAME_HEADER as u64))
+            .min(self.global_bytes.saturating_sub(FRAME_HEADER as u64))
+            .min(MAX_PAYLOAD as u64) as usize
+    }
+}
+
+pub(super) struct Service {
+    limits: Limits,
+    tickets: Mutex<BTreeMap<u64, Ticket>>,
+    global: Arc<Mutex<GlobalBudget>>,
+}
+
+struct Ticket {
+    nonce: u128,
+    expires: Instant,
+    hub: Arc<Hub>,
+    match_id: u64,
+    seat: usize,
+    connection: u64,
+}
+
+impl Service {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            tickets: Mutex::default(),
+            global: Arc::new(Mutex::new(GlobalBudget::new(
+                limits.global_bytes,
+                limits.max_frame_bytes() + FRAME_HEADER,
+                Instant::now(),
+            ))),
+        }
+    }
+
+    pub fn issue(
+        &self,
+        hub: Arc<Hub>,
+        connection: u64,
+        match_id: u64,
+        now: Instant,
+    ) -> Option<String> {
+        let attendance = *hub.attendance.borrow();
+        let seat = attendance
+            .players
+            .iter()
+            .position(|id| *id == Some(connection))?;
+        if match_id == 0 || attendance.match_id != match_id {
+            return None;
+        }
+        let nonce = rand::random::<u128>();
+        self.tickets.lock().unwrap().insert(
+            connection,
+            Ticket {
+                nonce,
+                expires: now + TICKET_TTL,
+                hub,
+                match_id,
+                seat,
+                connection,
+            },
+        );
+        Some(format!("{connection:016x}{nonce:032x}"))
+    }
+
+    fn claim(&self, credential: &str, now: Instant) -> Option<Ticket> {
+        if credential.len() != 48 || !credential.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let (connection, nonce) = credential.split_at(16);
+        let connection = u64::from_str_radix(connection, 16).ok()?;
+        let nonce = u128::from_str_radix(nonce, 16).ok()?;
+        let mut tickets = self.tickets.lock().unwrap();
+        let ticket = tickets.get(&connection)?;
+        if !bool::from(ticket.nonce.to_le_bytes().ct_eq(&nonce.to_le_bytes()))
+            || now >= ticket.expires
+        {
+            return None;
+        }
+        let ticket = tickets.remove(&connection)?;
+        ticket.is_current().then_some(ticket)
+    }
+
+    pub fn sweep(&self, now: Instant) {
+        self.tickets
+            .lock()
+            .unwrap()
+            .retain(|_, ticket| ticket.expires > now);
+    }
+}
+
+impl Ticket {
+    fn is_current(&self) -> bool {
+        let attendance = self.hub.attendance.borrow();
+        self.match_id == attendance.match_id
+            && attendance.players[self.seat] == Some(self.connection)
+    }
+}
+
+pub(super) struct Hub {
+    attendance: watch::Sender<Attendance>,
+    room: Mutex<Room>,
+}
+
+struct Room {
+    participants: [Option<Participant>; SEATS],
+    next_sequence: u32,
+}
+
+struct Participant {
+    id: u64,
+    connection: u64,
+    match_id: u64,
+    target: Option<(usize, u32)>,
+    demand: watch::Sender<bool>,
+    mailbox: Arc<Mailbox>,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    latest: Mutex<Option<Delivery>>,
+    changed: Notify,
+}
+
+struct Frame {
+    match_id: u64,
+    source: u8,
+    sequence: u32,
+    payload: Bytes,
+}
+
+struct Delivery {
+    frame: Arc<Frame>,
+    generation: u32,
+}
+
+struct Session {
+    ticket: Ticket,
+    id: u64,
+    demand: watch::Receiver<bool>,
+    mailbox: Arc<Mailbox>,
+}
+
+impl Hub {
+    pub fn new() -> Self {
+        Self {
+            attendance: watch::Sender::new(Attendance::default()),
+            room: Mutex::new(Room {
+                participants: array::from_fn(|_| None),
+                next_sequence: 0,
+            }),
+        }
+    }
+
+    pub fn set_attendance(&self, attendance: Attendance) {
+        self.attendance.send_if_modified(|previous| {
+            if *previous == attendance {
+                return false;
+            }
+            *previous = attendance;
+            true
+        });
+    }
+
+    fn bind(ticket: Ticket, id: u64) -> Option<Session> {
+        let (sender, demand) = watch::channel(false);
+        let mailbox = Arc::new(Mailbox::default());
+        {
+            let mut room = ticket.hub.room.lock().unwrap();
+            if !ticket.is_current() {
+                return None;
+            }
+            room.participants[ticket.seat] = Some(Participant {
+                id,
+                connection: ticket.connection,
+                match_id: ticket.match_id,
+                target: None,
+                demand: sender,
+                mailbox: Arc::clone(&mailbox),
+            });
+            room.refresh_demand(*ticket.hub.attendance.borrow());
+        }
+        Some(Session {
+            ticket,
+            id,
+            demand,
+            mailbox,
+        })
+    }
+}
+
+impl Room {
+    fn refresh_demand(&self, attendance: Attendance) {
+        for (seat, source) in self.participants.iter().enumerate() {
+            let Some(source) = source else { continue };
+            let demand = source.matches(seat, attendance)
+                && self.participants.iter().enumerate().any(|(index, viewer)| {
+                    viewer.as_ref().is_some_and(|viewer| {
+                        viewer.matches(index, attendance)
+                            && viewer.target.is_some_and(|(target, _)| target == seat)
+                    })
+                });
+            source.demand.send_if_modified(|value| {
+                if *value == demand {
+                    return false;
+                }
+                *value = demand;
+                true
+            });
+        }
+    }
+}
+
+impl Participant {
+    fn matches(&self, seat: usize, attendance: Attendance) -> bool {
+        self.match_id == attendance.match_id && attendance.players[seat] == Some(self.connection)
+    }
+}
+
+impl Session {
+    fn watch(&self, seat: u8, generation: u32) -> bool {
+        let target = match usize::from(seat) {
+            0 => None,
+            seat if seat <= SEATS && seat - 1 != self.ticket.seat && generation != 0 => {
+                Some((seat - 1, generation))
+            }
+            _ => return false,
+        };
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        let Some(viewer) = room.participants[self.ticket.seat]
+            .as_mut()
+            .filter(|viewer| viewer.id == self.id)
+        else {
+            return false;
+        };
+        if viewer.target != target {
+            viewer.target = target;
+            *viewer.mailbox.latest.lock().unwrap() = None;
+            viewer.mailbox.changed.notify_one();
+            room.refresh_demand(*self.ticket.hub.attendance.borrow());
+        }
+        true
+    }
+
+    fn publish(&self, payload: Bytes) {
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        let attendance = *self.ticket.hub.attendance.borrow();
+        let source = self.ticket.seat;
+        if !room.participants[source].as_ref().is_some_and(|member| {
+            member.id == self.id && member.matches(source, attendance) && *member.demand.borrow()
+        }) {
+            return;
+        }
+        room.next_sequence = room.next_sequence.wrapping_add(1).max(1);
+        let frame = Arc::new(Frame {
+            match_id: self.ticket.match_id,
+            source: (source + 1) as u8,
+            sequence: room.next_sequence,
+            payload,
+        });
+        for (seat, viewer) in room.participants.iter().enumerate() {
+            let Some(viewer) = viewer
+                .as_ref()
+                .filter(|viewer| viewer.matches(seat, attendance))
+            else {
+                continue;
+            };
+            if let Some((target, generation)) = viewer.target
+                && target == source
+            {
+                *viewer.mailbox.latest.lock().unwrap() = Some(Delivery {
+                    frame: Arc::clone(&frame),
+                    generation,
+                });
+                viewer.mailbox.changed.notify_one();
+            }
+        }
+    }
+
+    async fn wait_revoked(&self) {
+        let mut changes = self.ticket.hub.attendance.subscribe();
+        while self.ticket.is_current() && changes.changed().await.is_ok() {}
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        let slot = &mut room.participants[self.ticket.seat];
+        if slot.as_ref().is_some_and(|member| member.id == self.id) {
+            *slot = None;
+            room.refresh_demand(*self.ticket.hub.attendance.borrow());
+        }
+    }
+}
+
+impl Delivery {
+    fn into_message(self) -> Message {
+        let mut bytes = Vec::with_capacity(FRAME_HEADER + self.frame.payload.len());
+        bytes.push(1);
+        bytes.extend_from_slice(&self.frame.match_id.to_le_bytes());
+        bytes.push(self.frame.source);
+        bytes.extend_from_slice(&self.generation.to_le_bytes());
+        bytes.extend_from_slice(&self.frame.sequence.to_le_bytes());
+        bytes.extend_from_slice(&self.frame.payload);
+        Message::Binary(bytes.into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Bind { ticket: String },
+    Watch { seat: u8, generation: u32 },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Reply {
+    Bound,
+    Error {
+        code: &'static str,
+    },
+    Publish {
+        max_bytes_per_sec: u64,
+        max_fps: u32,
+        max_frame_bytes: usize,
+    },
+}
+
+impl Reply {
+    fn message(&self) -> Message {
+        Message::Text(
+            serde_json::to_string(self)
+                .expect("serializable spectate message")
+                .into(),
+        )
+    }
+}
+
+pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    mut ws: WebSocketStream<S>,
+    id: u64,
+    service: &Service,
+) {
+    let Ok(Some(Ok(Message::Text(text)))) = timeout(BIND_TIMEOUT, ws.next()).await else {
+        return;
+    };
+    if text.len() > 512 {
+        return;
+    }
+    let session = match serde_json::from_str(&text) {
+        Ok(Request::Bind { ticket }) => service
+            .claim(&ticket, Instant::now())
+            .and_then(|ticket| Hub::bind(ticket, id)),
+        _ => None,
+    };
+    let Some(session) = session else {
+        let _ = write(
+            &mut ws,
+            Reply::Error {
+                code: "SPECTATE_TICKET",
+            }
+            .message(),
+        )
+        .await;
+        return;
+    };
+    if !write(&mut ws, Reply::Bound.message()).await {
+        return;
+    }
+    let (writer, reader) = ws.split();
+    let flush = Notify::new();
+    tokio::select! {
+        _ = session.wait_revoked() => {},
+        _ = read_side(reader, &session, service.limits, &flush) => {},
+        _ = write_side(writer, &session, service, &flush) => {},
+    }
+}
+
+async fn read_side(
+    mut reader: impl Stream<Item = Result<Message, Error>> + Unpin,
+    session: &Session,
+    limits: Limits,
+    flush: &Notify,
+) {
+    let mut budget = Bucket::new(
+        limits.publisher_bytes,
+        limits.max_frame_bytes(),
+        Instant::now(),
+    );
+    let period = Duration::from_nanos(1_000_000_000_u64.div_ceil(limits.publisher_fps.into()));
+    let mut next_frame = Instant::now();
+    let mut window = next_frame;
+    let mut count = 0;
+    while let Ok(Some(Ok(frame))) = timeout(IDLE_TIMEOUT, reader.next()).await {
+        let now = Instant::now();
+        if now.duration_since(window) >= Duration::from_secs(1) {
+            window = now;
+            count = 0;
+        }
+        count += 1;
+        if count > 128 {
+            return;
+        }
+        match frame {
+            Message::Binary(payload) => {
+                if now >= next_frame
+                    && !payload.is_empty()
+                    && payload.len() <= limits.max_frame_bytes()
+                    && *session.demand.borrow()
+                    && budget.allows(payload.len(), now)
+                {
+                    budget.take(payload.len());
+                    next_frame = now + period;
+                    session.publish(payload);
+                }
+            }
+            Message::Text(text) if text.len() <= 512 => {
+                let Ok(Request::Watch { seat, generation }) = serde_json::from_str(&text) else {
+                    return;
+                };
+                if !session.watch(seat, generation) {
+                    return;
+                }
+            }
+            Message::Ping(_) => flush.notify_one(),
+            Message::Pong(_) => {}
+            _ => return,
+        }
+    }
+}
+
+async fn write_side(
+    mut writer: impl Sink<Message, Error = Error> + Unpin,
+    session: &Session,
+    service: &Service,
+    flush: &Notify,
+) {
+    let limits = service.limits;
+    let mut demand = session.demand.clone();
+    let mut budget = ViewerBudget::new(
+        session.id,
+        limits.viewer_bytes,
+        limits.max_frame_bytes() + FRAME_HEADER,
+        Arc::clone(&service.global),
+        Instant::now(),
+    );
+    let mut ping = interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut retry = None;
+    loop {
+        let publishing = *demand.borrow_and_update();
+        let notice = Reply::Publish {
+            max_bytes_per_sec: if publishing {
+                limits.publisher_bytes
+            } else {
+                0
+            },
+            max_fps: if publishing { limits.publisher_fps } else { 0 },
+            max_frame_bytes: if publishing {
+                limits.max_frame_bytes()
+            } else {
+                0
+            },
+        };
+        if !write(&mut writer, notice.message()).await {
+            return;
+        }
+        loop {
+            tokio::select! {
+                changed = demand.changed() => {
+                    if changed.is_err() { return; }
+                    break;
+                }
+                _ = ping.tick() => {
+                    if !write(&mut writer, Message::Ping(Bytes::new())).await { return; }
+                    continue;
+                }
+                _ = flush.notified() => {
+                    if !timeout(WRITE_TIMEOUT, writer.flush()).await.is_ok_and(|result| result.is_ok()) { return; }
+                    continue;
+                }
+                _ = session.mailbox.changed.notified(), if retry.is_none() => {},
+                _ = retry_at(retry) => {},
+            }
+            let delivery = {
+                let mut latest = session.mailbox.latest.lock().unwrap();
+                match latest.as_ref() {
+                    Some(frame)
+                        if budget
+                            .try_take(FRAME_HEADER + frame.frame.payload.len(), Instant::now()) =>
+                    {
+                        retry = None;
+                        latest.take()
+                    }
+                    Some(_) => {
+                        retry = Some(tokio::time::Instant::now() + BUDGET_RETRY);
+                        None
+                    }
+                    None => {
+                        budget.clear_wait();
+                        retry = None;
+                        None
+                    }
+                }
+            };
+            if let Some(delivery) = delivery
+                && !write(&mut writer, delivery.into_message()).await
+            {
+                return;
+            }
+        }
+    }
+}
+
+async fn retry_at(deadline: Option<tokio::time::Instant>) {
+    if let Some(deadline) = deadline {
+        sleep_until(deadline).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn write(writer: &mut (impl Sink<Message, Error = Error> + Unpin), message: Message) -> bool {
+    match timeout(WRITE_TIMEOUT, writer.send(message)).await {
+        Ok(result) => result.is_ok(),
+        Err(_) => {
+            eprintln!("pvz-relay-server spectate write_timeout");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> Limits {
+        Limits {
+            publisher_bytes: 128 * 1024,
+            publisher_fps: 30,
+            viewer_bytes: 128 * 1024,
+            global_bytes: 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn single_upload_replaces_the_pending_frame_for_each_viewer() {
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        hub.set_attendance(Attendance {
+            match_id: 7,
+            players: [Some(1), Some(2), Some(3), None],
+        });
+        let now = Instant::now();
+        let attach = |game, side| {
+            let token = service.issue(Arc::clone(&hub), game, 7, now).unwrap();
+            Hub::bind(service.claim(&token, now).unwrap(), side).unwrap()
+        };
+        let publisher = attach(1, 11);
+        let first = attach(2, 12);
+        let second = attach(3, 13);
+        assert!(first.watch(1, 4));
+        assert!(second.watch(1, 9));
+        assert!(*publisher.demand.borrow());
+
+        publisher.publish(Bytes::from_static(b"old"));
+        publisher.publish(Bytes::from_static(b"new"));
+        let first_frame = first.mailbox.latest.lock().unwrap().take().unwrap();
+        let second_frame = second.mailbox.latest.lock().unwrap().take().unwrap();
+        assert_eq!((first_frame.generation, second_frame.generation), (4, 9));
+        assert!(Arc::ptr_eq(&first_frame.frame, &second_frame.frame));
+        assert_eq!(&first_frame.frame.payload[..], b"new");
+        assert!(first.watch(0, 4));
+        drop(second);
+        assert!(!*publisher.demand.borrow());
+    }
+
+    #[test]
+    fn tickets_are_single_use_and_revoked_with_the_game_connection() {
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        hub.set_attendance(Attendance {
+            match_id: 7,
+            players: [Some(1), None, None, None],
+        });
+        let now = Instant::now();
+        assert!(service.issue(Arc::clone(&hub), 2, 7, now).is_none());
+        assert!(service.issue(Arc::clone(&hub), 1, 8, now).is_none());
+        let token = service.issue(Arc::clone(&hub), 1, 7, now).unwrap();
+        assert!(service.claim(&token, now).is_some());
+        assert!(service.claim(&token, now).is_none());
+
+        let expired = service.issue(Arc::clone(&hub), 1, 7, now).unwrap();
+        assert!(service.claim(&expired, now + TICKET_TTL).is_none());
+        let replaced = service.issue(Arc::clone(&hub), 1, 7, now).unwrap();
+        hub.set_attendance(Attendance {
+            match_id: 7,
+            players: [Some(3), None, None, None],
+        });
+        assert!(service.claim(&replaced, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_blocked_viewer_write_exits_at_the_frame_deadline() {
+        let (server, _slow_reader) = tokio::io::duplex(16);
+        let mut ws = WebSocketStream::from_raw_socket(
+            server,
+            tokio_tungstenite::tungstenite::protocol::Role::Server,
+            None,
+        )
+        .await;
+        assert!(
+            !timeout(
+                WRITE_TIMEOUT + Duration::from_secs(1),
+                write(&mut ws, Message::Binary(vec![0; 1024].into()))
+            )
+            .await
+            .unwrap()
+        );
+    }
+}

@@ -1,6 +1,8 @@
 # Windows 局域网接力协议
 
-## V4 游戏大厅
+公网托管使用另一套协议。对局控制走 `/game`，草坪观战走 `/spectate`，使用与同一场对局绑定的短期票据。消息、观战帧和限速配置见[公网协议 v2](../docs/hosted-online-deployment.md#公网协议-v2)。
+
+## 游戏大厅与 V5 对局连接
 
 游戏启动 `pvz-relay-prototype --room-service host_secret`，用本地标准输入和输出控制子进程。仅存在房间时绑定 IPv4 TCP 房间端口和 UDP `27016`。同一台机器只有一个房间能占用发现端口。局域网连接的客户端与服务端须使用相同协议版本。TCP 和本地控制通道每行以 LF 结尾，请求最多 1024 字节。名称与密码使用小写 UTF-8 字节十六进制编码，空值写 `-`。名称最多 192 字节，密码最多 128 字节。这些连接面向可信局域网，房间密码与重连凭证以明文传输。
 
@@ -14,9 +16,9 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 4 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 4 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 4 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 5 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 5 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 5 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功返回 `JOINED room_id`，失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -29,29 +31,31 @@
 | `CONFIG capacity difficulty port name_hex password_hex` | 房主调整等待室。缩容只能移除尾端空位，端口须等于建房时的值。难度变更清除队友准备状态。 |
 | `KICK seat member_id` | 房主移除成员，在下次成功开局前禁止该安装身份重新加入。被移除的连接下次发命令收到 `ERR KICKED`。 |
 | `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
-| `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后进入开局三选一流程。全员在线并完成战前准备后开始战斗。 |
+| `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后先选植物再选海克斯。`PICK` 要求当关海克斯轮次已结束。全员在线并完成战前准备后开始战斗。 |
+| `AUGMENT match_id round quality revision refreshes status selected [candidate_ids...]` | 上报当前成员的海克斯状态。首版仅接受 `round=1`。每轮上报从 `revision=1` 递增。同一上报可安全补送。 |
 | `CANCEL match_id` | 房主在加载或选卡时取消本局并返回等待室。 |
 | `LEAVE`、`CLOSE` | 成员退出收到 `LEFT`，房主解散收到 `CLOSED`。其他成员下次发命令收到 `ERR CLOSED`。 |
 | `M match_id command` | 发送下文 V3 的战斗命令。本局以外的请求收到 `ERR MATCH`。 |
 | `M match_id MOWERS rows` | 当前守底玩家累计上报本地已触发的小车。`rows` 为十进制位掩码，第 1 至 5 行分别对应 `1`、`2`、`4`、`8`、`16`。服务端合并本局记录，重复上报可安全处理。 |
+| `M match_id KILL sequence kind` | 上报本地植物或被迷惑僵尸的击杀。受理和重复确认均返回 `KILLED sequence`，经验只记入发送者的本趟进度。局域网和托管房间共用此命令。 |
 
 控制命令成功通常返回 `OK`。其他错误包括 `FULL`、`STARTED`、`PASSWORD`、`VERSION`、`PORT`、`HOST_BUSY`、`READY`、`SEAT`、`CAPACITY`、`NOT_HOST`、`SWAP`、`SESSION`、`NOT_FOUND`、`INVALID` 和 `COMMAND`。
 
-每次 `SYNC` 返回已占座位的 `MEMBER seat member_id online ready avatar name_hex`，接着是 `ROOM phase match_id capacity difficulty port locked self_seat host_seat swap_from swap_to name_hex room_id password_hex result [used_mower_rows]`。`member_id` 是房间内的公开整数标识，换位和重连时保持不变。`SWAP` 与 `KICK` 要求目标座位仍由同一成员占据。没有当前对局时 `match_id` 为 `0`。`swap_from` 和 `swap_to` 仅反映当前客户端参与的换位请求，否则均为 `0`。密码仅房主可见。阶段 `W`、`L`、`C`、`P`、`F` 依次表示等待、加载、选卡、战斗、结果。`used_mower_rows` 为本局累计使用的小车行位掩码，全部未使用时省略。战斗阶段接着返回待确认的 `ZOMBIE` 与 `SUN`，最后一行始终是 `STATE ready paused result board_revision roster`。`roster` 按房间座位编排，`1` 在线、`0` 离线、`-` 未参战，等待室只返回一个 `-`。结果 `R`、`V`、`D`、`A` 表示进行中、胜利、失败、中止。
+每次 `SYNC` 返回已占座位的 `MEMBER seat member_id online ready avatar name_hex`，随后返回 `ROOM phase match_id capacity difficulty port locked self_seat host_seat swap_from swap_to name_hex room_id password_hex result [used_mower_rows [level xp]]`。`member_id` 是房间内的公开整数标识，换位和重连时保持不变。`SWAP` 与 `KICK` 要求目标座位仍由同一成员占据。没有当前对局时 `match_id` 为 `0`。`swap_from` 和 `swap_to` 仅反映当前客户端参与的换位请求，否则均为 `0`。密码仅房主可见。阶段 `W`、`L`、`C`、`P`、`F` 依次表示等待、加载、选卡、战斗、结果。`used_mower_rows` 为本局累计使用的小车行位掩码。当前有对局时，掩码为 `0` 也会返回，其后是查询者个人的等级与当前等级内的经验，满级时 `xp` 为 `0`。等待室省略这三个字段。战斗阶段接着返回待确认的 `ZOMBIE` 与 `SUN`，最后一行始终是 `STATE ready paused result board_revision roster`。`roster` 按房间座位编排，`1` 在线、`0` 离线、`-` 未参战，等待室只返回一个 `-`。结果 `R`、`V`、`D`、`A` 表示进行中、胜利、失败、中止。
+
+选卡阶段在 `ROOM` 和 `STATE` 之间返回 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...]`。自己的状态始终返回，服务端确认自己的战前 `PICK` 后也返回队友状态。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项，局域网和托管房间使用相同格式。
+
+`KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。普通僵尸（0）计 10 经验，路障僵尸（2）计 20 经验，其余计 30 经验。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部 `KILLED` 后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算；跳号、序号为 `0` 或僵尸编号无效时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
+
+每趟从 1 级、0 经验开始。前四次升级依次需要 100、150、200、250 经验，超出门槛的经验带入下一级，最高 5 级。胜利时服务端将当前进度结转为下一关的初始进度。当前版本在首关结算后回到等待室，再次开始即从 1 级、0 经验开启新一趟。
 
 6 秒无活动后判定离线。等待室保留座位 15 秒并取消准备。加载阶段最多 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。选卡或战斗的重连期限为各自判定离线后 30 秒。开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。战斗中有人掉线时全队暂停，成员超时则中止本局，房主超时则关闭房间。结果约展示 5 秒，随后保留房间并释放离线成员座位、重置准备和对局状态。
 
-## V4 跨网传输
-
-Windows 使用本地控制命令 `CREATEWAN 4 host_hex capacity difficulty port name_hex password_hex` 创建跨网房。其 TCP 端口仅接受房主的本机回环连接，跨网房不绑定 UDP 发现端口。`WANSTATUS 4 room_id` 返回 `PENDING`、`REGISTERED` 或 `UNAVAILABLE`，用于建房表单等待信令登记。Android 与 Windows 房主之间通过可靠有序的 WebRTC DataChannel 承载 V4 游戏消息，以 LF 分帧。Android 发 `JOIN` 或 `RESUME`，房主密码仍由本地 Rust 房间服务校验。
-
-独立信令在 `/signal` 通过 WSS 收发带 `type` 的 JSON。连接首先以 `hello` 提交 `protocol_version=4`、`signaling_version=1` 和两端一致的 `app_version`。房主以 `register` 和 `heartbeat` 管理房间登记，每 15 秒续租，45 秒过期。列表只返回该版本可加入的等待室。会话协商使用 `attempt_id` 和 `path` 路由 `offer`、`answer` 与 `candidate`。开启 TURN 时，服务可以在协商响应中返回标准 ICE Server 配置和短期凭证。服务重启后，保留原房间的 Windows 房主会重新登记，已经建立的对局链路继续独立运行。 [配置与部署](../docs/p2p-deployment.md)
-
 ## V4 队友观战
 
-`SPECTATE 4 match_id target_seat generation` 由已入局的成员在可靠控制连接上发送。目标为 `0` 时取消观看。收到 `SPECTATE token_hex demand udp_port link` 后，发布者只在 `demand=1` 时发送草坪快照。`link` 为 `lan`、`direct`、`turn` 或 `unknown`；缺省或尚无选中 ICE 候选对的 WebRTC 连接按 TURN 限流。令牌绑定当前对局和连接，重连会重新获取。局域网和房主本机使用响应中的独立 UDP 端口，跨网使用独立的无序、零重传 DataChannel，端口字段为 `0`。UDP 由客户端发带令牌的心跳建立回送地址。`SPECTATE - 0 0` 表示本次观战请求不可用，对局连接保持原状。验收时客户端与房主服务使用同一批构建。
+`SPECTATE 4 match_id target_seat generation` 由已入局的成员在可靠控制连接上发送。目标为 `0` 时取消观看。收到 `SPECTATE token_hex demand udp_port lan` 后，发布者只在 `demand=1` 时发送草坪快照。令牌绑定当前对局和连接，重连会重新获取。客户端按照响应中的 UDP 端口发带令牌的心跳，建立回送地址。`SPECTATE - 0 0` 表示本次观战请求不可用，对局连接保持原状。验收时客户端与房主服务使用同一批构建。
 
-快照分片最多 28 个，每个有效载荷最多 1177 字节。上行含令牌、帧号和分片索引；房主转发添加源席位和订阅代次，并按源席位重写帧号。缺片时保留上一张完整画面。房主按订阅转发，服务端核对对局及座位身份，并分别限制直连档和 TURN 档的总出站。
+快照分片最多 28 个，每个有效载荷最多 1177 字节。上行含令牌、帧号和分片索引。房主转发添加源席位和订阅代次，并按源席位重写帧号。缺片时保留上一张完整画面。房间进程核对对局和座位身份，按订阅转发并限制总出站。
 
 当前快照载荷版本为 1。完整帧独立压缩与分片，房主无需解析载荷。观看端收到完整快照即更新画面。各链路的采样上限、发布与转发预算见[观战限速](../docs/teammate-spectating.md#当前链路限速)。
 
@@ -68,11 +72,11 @@ V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIF
 | `JOIN 3 seat key` | `JOINED` 或 `ERR JOIN`。首次加入座位。 |
 | `RESUME 3 seat key` | `JOINED` 或 `ERR JOIN`。原座位与键须存在于同一场对局。 |
 | `SYNC` | 零条或多条投递，最后一行 `STATE ready paused result board_revision roster`。结果为 `R`、`V` 或 `D`。名单按座位顺序编码，如三人房 `101` 表示座位 2 离线。 |
-| `BREACH id kind row body helmet chill` | `BREACHED id` 或 `REJECT id`。重复 ID 和相同载荷返回原受理结果。 |
+| `BREACH id kind row body helmet chill [freeze_meter_bp freeze_immune_ticks]` | `BREACHED id` 或 `REJECT id`。重复 ID 和相同载荷返回原受理结果。可选尾部字段传递冰冻槽（万分比 `0..=10000`）与解冻免疫期（游戏刻），省略时默认为 `0`。 |
 | `ACKZ source id` | `OK`。草坪生成僵尸后确认。 |
 | `GIFT id to` | `GIFTED id` 或 `REJECT id`。客户端确认后扣 100，服务端只向指定座位投递 80 点阳光。 |
 | `ACKS source id` | `OK`。这笔赠送的阳光生成后确认。 |
 | `PAUSE value` | `OK`。值为 0 或 1，更新当前座位的手动暂停。 |
 | `CLEAR board_revision` | `OK` 或 `RETRY`。草坪清场并处理完本地待确认事件后发送。 |
 
-僵尸投递格式为 `ZOMBIE source id kind row body helmet chill`，阳光为 `SUN source id amount`。接收端生成一枚对应点数的阳光，在草坪生成后按来源座位及 ID 去重。新突破会使相关草坪的旧清场报告失效。
+僵尸投递格式为 `ZOMBIE source id kind row body helmet chill [freeze_meter_bp freeze_immune_ticks]`，阳光为 `SUN source id amount`。接收端生成一枚对应点数的阳光，在草坪生成后按来源座位及 ID 去重。新突破会使相关草坪的旧清场报告失效。

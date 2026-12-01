@@ -1,0 +1,546 @@
+use std::{
+    collections::VecDeque,
+    ffi::c_char,
+    future::pending,
+    ptr, slice,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use tokio::{
+    sync::{Notify, Semaphore, mpsc, oneshot},
+    task::{JoinHandle, JoinSet},
+    time::{Instant, sleep_until, timeout},
+};
+use url::Url;
+
+use super::net::{
+    Code, INVALID_RESPONSE, Reply, Request, ServerSocket, TIMEOUT, UNAVAILABLE, address_from_c,
+    error_line, open_game, parse_reply, password_from_c, read_frame, receive, runtime, send,
+    valid_token,
+};
+use super::spectate::{Spectate, TicketRequest, side_error};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const COMMAND_SPACING: Duration = Duration::from_millis(8);
+const MAX_PENDING: usize = 64;
+const MAX_COMMAND: usize = 1024;
+const MAX_ADMISSION: usize = 2048;
+const COMMAND_CAPACITY: usize = 64 * 1024;
+const REPLY_CAPACITY: usize = 512 * 1024;
+const CREATE_UNCERTAIN: Code = "CREATE_UNCERTAIN";
+
+#[derive(Default)]
+struct Buffers {
+    commands: VecDeque<u8>,
+    replies: VecDeque<u8>,
+    closed: bool,
+    create_started: bool,
+}
+
+impl Buffers {
+    fn command_capacity(&self) -> usize {
+        if self.closed {
+            0
+        } else {
+            COMMAND_CAPACITY - self.commands.len()
+        }
+    }
+
+    fn push_reply(&mut self, text: &str) -> Result<(), Code> {
+        if text.len() > REPLY_CAPACITY - self.replies.len() {
+            return Err(UNAVAILABLE);
+        }
+        self.replies.extend(text.bytes());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Connection {
+    buffers: Mutex<Buffers>,
+    command_available: Notify,
+    spectate: Arc<Spectate>,
+}
+
+impl Connection {
+    fn push_reply(&self, text: &str) -> Result<(), Code> {
+        self.buffers.lock().unwrap().push_reply(text)
+    }
+
+    fn finish(&self, error: Option<Code>) {
+        self.spectate.stop();
+        let mut buffers = self.buffers.lock().unwrap();
+        if let Some(error) = error {
+            let _ = buffers.push_reply(&error_line(error));
+        }
+        buffers.closed = true;
+        buffers.commands.clear();
+    }
+
+    fn pop_command(&self, limit: usize) -> Result<Option<String>, Code> {
+        let mut buffers = self.buffers.lock().unwrap();
+        if buffers.commands.is_empty() {
+            return Ok(None);
+        }
+        let Some(end) = buffers
+            .commands
+            .iter()
+            .take(limit + 1)
+            .position(|&byte| byte == b'\n')
+        else {
+            return Err("INVALID");
+        };
+        let mut line: Vec<u8> = buffers.commands.drain(..=end).collect();
+        line.pop();
+        let line = String::from_utf8(line).map_err(|_| "INVALID")?;
+        if line.is_empty() || line.chars().any(char::is_control) {
+            return Err("INVALID");
+        }
+        Ok(Some(line))
+    }
+
+    async fn next_command(&self, limit: usize) -> Result<String, Code> {
+        loop {
+            if let Some(line) = self.pop_command(limit)? {
+                return Ok(line);
+            }
+            self.command_available.notified().await;
+        }
+    }
+}
+
+pub struct Peer {
+    connection: Arc<Connection>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl Peer {
+    fn open(address: Url, password: Option<String>) -> Result<Self, Code> {
+        let connection = Arc::new(Connection::default());
+        let worker = Arc::clone(&connection);
+        let task = runtime()?.spawn(async move {
+            worker.finish(run_peer(&worker, &address, password.as_deref()).await.err());
+        });
+        Ok(Self {
+            connection,
+            task: Some(task),
+        })
+    }
+
+    fn failure(code: Code) -> Self {
+        let connection = Arc::new(Connection::default());
+        connection.finish(Some(code));
+        Self {
+            connection,
+            task: None,
+        }
+    }
+
+    pub(super) fn spectate(&self) -> &Spectate {
+        &self.connection.spectate
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+async fn run_peer(
+    connection: &Connection,
+    address: &Url,
+    password: Option<&str>,
+) -> Result<(), Code> {
+    static PEER_SLOTS: Semaphore = Semaphore::const_new(8);
+    let _permit = PEER_SLOTS.try_acquire().map_err(|_| "BUSY")?;
+    let (mut ws, join_resume_token) = timeout(CONNECT_TIMEOUT, open_game(address, password, false))
+        .await
+        .map_err(|_| TIMEOUT)??;
+    let line = timeout(COMMAND_TIMEOUT, connection.next_command(MAX_ADMISSION))
+        .await
+        .map_err(|_| TIMEOUT)??;
+    if !admit(connection, &mut ws, &line, join_resume_token).await? {
+        return Ok(());
+    }
+    let (tickets, mut ticket_requests) = mpsc::channel(1);
+    let mut side_task = JoinSet::new();
+    let spectate = Arc::clone(&connection.spectate);
+    let side_address = address.clone();
+    side_task.spawn(async move { spectate.run(&side_address, tickets).await });
+    match serve_commands(connection, &mut ws, &mut ticket_requests).await {
+        // The caller uses the resume token after a transport interruption.
+        Err(UNAVAILABLE | TIMEOUT) => Ok(()),
+        result => result,
+    }
+}
+
+async fn admit(
+    connection: &Connection,
+    ws: &mut ServerSocket,
+    line: &str,
+    join_resume_token: bool,
+) -> Result<bool, Code> {
+    let (request, expected_room) = admission_request(line, join_resume_token)?;
+    let create = matches!(request, Request::Create { .. });
+    let expected_token = match &request {
+        Request::Join { resume_token, .. } => *resume_token,
+        Request::Resume { resume_token, .. } => Some(*resume_token),
+        _ => None,
+    };
+    if create {
+        let mut buffers = connection.buffers.lock().unwrap();
+        if buffers.closed {
+            return Ok(false);
+        }
+        buffers.create_started = true;
+    }
+    // After sending begins, an ambiguous result may mean the server created a room.
+    let ambiguous = |code| if create { CREATE_UNCERTAIN } else { code };
+    let reply = timeout(COMMAND_TIMEOUT, async {
+        send(ws, request).await?;
+        receive(ws).await
+    })
+        .await
+        .map_err(|_| ambiguous(TIMEOUT))?
+        .map_err(ambiguous)?;
+    match reply {
+        Reply::Joined {
+            room_id,
+            resume_token,
+        } if valid_token(&room_id)
+            && valid_token(&resume_token)
+            && expected_room.is_none_or(|expected| room_id == expected)
+            && expected_token.is_none_or(|expected| resume_token == expected) =>
+        {
+            connection.push_reply(&format!("JOINED {room_id} {resume_token}\n"))?;
+            Ok(true)
+        }
+        Reply::Error { code } => {
+            connection.push_reply(&error_line(&code))?;
+            Ok(false)
+        }
+        _ => Err(ambiguous(INVALID_RESPONSE)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_cancel_and_check_create(peer: *const Peer) -> bool {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return false;
+    };
+    let mut buffers = peer.connection.buffers.lock().unwrap();
+    buffers.closed = true;
+    buffers.create_started
+}
+
+fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>, Option<&str>), Code> {
+    let parts: Vec<_> = line.split_ascii_whitespace().collect();
+    match parts.as_slice() {
+        [
+            "CREATE",
+            capacity,
+            difficulty,
+            name_hex,
+            password,
+            identity,
+            avatar,
+            player_name_hex,
+        ] => Ok((
+            Request::Create {
+                capacity: capacity.parse().map_err(|_| "CAPACITY")?,
+                difficulty: difficulty.parse().map_err(|_| "INVALID")?,
+                name_hex,
+                room_password_hex: (*password != "-").then_some(*password),
+                identity,
+                avatar: avatar.parse().map_err(|_| "INVALID")?,
+                player_name_hex,
+            },
+            None,
+        )),
+        [
+            "JOIN",
+            "5",
+            room_id,
+            resume_token,
+            identity,
+            avatar,
+            player_name_hex,
+            password,
+        ] => Ok((
+            Request::Join {
+                room_id,
+                resume_token: (join_resume_token && *resume_token != "-").then_some(*resume_token),
+                room_password_hex: (*password != "-").then_some(*password),
+                identity,
+                avatar: avatar.parse().map_err(|_| "INVALID")?,
+                player_name_hex,
+            },
+            Some(room_id),
+        )),
+        ["RESUME", "5", room_id, resume_token] => Ok((
+            Request::Resume {
+                room_id,
+                resume_token,
+            },
+            Some(room_id),
+        )),
+        _ => Err("INVALID"),
+    }
+}
+
+enum PendingReply {
+    RoomCommand(Instant),
+    SpectateTicket(oneshot::Sender<Result<String, Code>>),
+}
+
+async fn serve_commands(
+    connection: &Connection,
+    ws: &mut ServerSocket,
+    ticket_requests: &mut mpsc::Receiver<TicketRequest>,
+) -> Result<(), Code> {
+    let mut replies = VecDeque::new();
+    let mut next_send = Instant::now();
+    let mut ticket_in_flight = false;
+    let mut tickets_open = true;
+    loop {
+        // Ticket timeouts are handled by the side task. Keep their FIFO position
+        // until a reply arrives so a late ticket cannot consume a room response.
+        let deadline = replies.iter().find_map(|reply| match reply {
+            PendingReply::RoomCommand(deadline) => Some(*deadline),
+            PendingReply::SpectateTicket(_) => None,
+        });
+        tokio::select! {
+            frame = ws.next() => {
+                let Some(text) = read_frame(ws, frame).await? else { continue; };
+                match replies.pop_front().ok_or(INVALID_RESPONSE)? {
+                    PendingReply::SpectateTicket(reply) => {
+                        ticket_in_flight = false;
+                        let result = match parse_reply(&text) {
+                            Ok(Reply::SpectateTicket { ticket }) if valid_token(&ticket) => Ok(ticket),
+                            Ok(Reply::Error { code }) => Err(side_error(&code)),
+                            _ => Err(INVALID_RESPONSE),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    PendingReply::RoomCommand(_) => {
+                        let text = match parse_reply(&text)? {
+                            Reply::Command { text } => legacy_room_reply(&text)?,
+                            Reply::Error { code } => error_line(&code),
+                            _ => return Err(INVALID_RESPONSE),
+                        };
+                        connection.push_reply(&text)?;
+                        if text == "LEFT\n" || text == "CLOSED\n" {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            command = paced_command(connection, next_send), if replies.len() < MAX_PENDING => {
+                let line = command?;
+                let line = hosted_command(&line);
+                next_send = Instant::now() + COMMAND_SPACING;
+                send(ws, Request::Command { line: &line }).await?;
+                replies.push_back(PendingReply::RoomCommand(Instant::now() + COMMAND_TIMEOUT));
+            }
+            ticket = paced_ticket(ticket_requests, next_send), if tickets_open && !ticket_in_flight && replies.len() < MAX_PENDING => {
+                let Some(TicketRequest { match_id, reply }) = ticket else {
+                    tickets_open = false;
+                    continue;
+                };
+                if reply.is_closed() {
+                    continue;
+                }
+                next_send = Instant::now() + COMMAND_SPACING;
+                send(ws, Request::SpectateTicket { match_id }).await?;
+                replies.push_back(PendingReply::SpectateTicket(reply));
+                ticket_in_flight = true;
+            }
+            _ = response_deadline(deadline) => return Err(TIMEOUT),
+        }
+    }
+}
+
+async fn paced_command(connection: &Connection, next_send: Instant) -> Result<String, Code> {
+    sleep_until(next_send).await;
+    connection.next_command(MAX_COMMAND).await
+}
+
+async fn paced_ticket(
+    tickets: &mut mpsc::Receiver<TicketRequest>,
+    next_send: Instant,
+) -> Option<TicketRequest> {
+    sleep_until(next_send).await;
+    tickets.recv().await
+}
+
+async fn response_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => pending().await,
+    }
+}
+
+fn hosted_command(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.starts_with("CONFIG ") {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if let ["CONFIG", capacity, difficulty, _port, name, password] = fields.as_slice() {
+            return format!("CONFIG {capacity} {difficulty} {name} {password}").into();
+        }
+    }
+    line.into()
+}
+
+fn legacy_room_reply(text: &str) -> Result<String, Code> {
+    if !text.ends_with('\n') || text.chars().any(|c| c != '\n' && c.is_control()) {
+        return Err(INVALID_RESPONSE);
+    }
+    let mut output = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("ROOM ") {
+            let mut fields = line.splitn(6, ' ');
+            let prefix = fields.by_ref().take(5).collect::<Vec<_>>().join(" ");
+            let rest = fields.next().ok_or(INVALID_RESPONSE)?;
+            output.push_str(&prefix);
+            output.push_str(" 0 ");
+            output.push_str(rest);
+        } else {
+            output.push_str(line);
+        }
+    }
+    Ok(output)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_open(
+    address: *const c_char,
+    password: *const c_char,
+    allow_insecure: bool,
+) -> *mut Peer {
+    let peer = (|| {
+        // The caller supplies NUL-terminated strings for the duration of this call.
+        let address = unsafe { address_from_c(address, allow_insecure) }?;
+        let password = unsafe { password_from_c(password) }?;
+        Peer::open(address, password)
+    })();
+    Box::into_raw(Box::new(peer.unwrap_or_else(Peer::failure)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_free(peer: *mut Peer) {
+    if !peer.is_null() {
+        drop(unsafe { Box::from_raw(peer) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_poll(peer: *mut Peer, out: *mut u8, len: usize) -> isize {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return -1;
+    };
+    if out.is_null() || len == 0 {
+        return -1;
+    }
+    let mut buffers = peer.connection.buffers.lock().unwrap();
+    let count = len.min(buffers.replies.len());
+    if count == 0 {
+        return if buffers.closed { -1 } else { 0 };
+    }
+    let (head, tail) = buffers.replies.as_slices();
+    let head_count = head.len().min(count);
+    unsafe {
+        ptr::copy_nonoverlapping(head.as_ptr(), out, head_count);
+        ptr::copy_nonoverlapping(tail.as_ptr(), out.add(head_count), count - head_count);
+    }
+    buffers.replies.drain(..count);
+    count as isize
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_send(
+    peer: *mut Peer,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return false;
+    };
+    if len == 0 || len > COMMAND_CAPACITY || data.is_null() {
+        return false;
+    }
+    let input = unsafe { slice::from_raw_parts(data, len) };
+    if input.last() != Some(&b'\n') {
+        return false;
+    }
+    {
+        let mut buffers = peer.connection.buffers.lock().unwrap();
+        if len > buffers.command_capacity() {
+            return false;
+        }
+        buffers.commands.extend(input);
+    }
+    peer.connection.command_available.notify_one();
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_capacity(peer: *mut Peer) -> usize {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return 0;
+    };
+    peer.connection.buffers.lock().unwrap().command_capacity()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_create_fields_fit_admission_queue() {
+        let name = "41".repeat(192);
+        let password = "70".repeat(128);
+        let identity = "i".repeat(128);
+        let line = format!("CREATE 4 2 {name} {password} {identity} 4 {name}\n");
+        assert!(line.len() > MAX_COMMAND);
+
+        let connection = Connection::default();
+        connection
+            .buffers
+            .lock()
+            .unwrap()
+            .commands
+            .extend(line.bytes());
+        let command = connection.pop_command(MAX_ADMISSION).unwrap().unwrap();
+        let (request, expected) = admission_request(&command, true).unwrap();
+        let request = serde_json::to_value(request).unwrap();
+        assert_eq!(expected, None);
+        assert_eq!(
+            request,
+            serde_json::json!({
+                "type": "create", "capacity": 4, "difficulty": 2, "name_hex": name,
+                "room_password_hex": password, "identity": identity, "avatar": 4,
+                "player_name_hex": name
+            })
+        );
+    }
+
+    #[test]
+    fn hosted_room_inserts_port_without_changing_other_lines() {
+        let input = "MEMBER 1 21 1 1 0 41\nROOM W 0 2 1 1 1 1 0 0 4e id 70 R 3\nSTATE 0 0 R 0 -\n";
+        let expected =
+            "MEMBER 1 21 1 1 0 41\nROOM W 0 2 1 0 1 1 1 0 0 4e id 70 R 3\nSTATE 0 0 R 0 -\n";
+        assert_eq!(legacy_room_reply(input).unwrap(), expected);
+    }
+
+    #[test]
+    fn config_removes_only_legacy_port() {
+        let hosted = "CONFIG 4 2 4e -";
+        assert_eq!(hosted_command("CONFIG 4 2 27015 4e -"), hosted);
+        assert_eq!(hosted_command(hosted), hosted);
+    }
+}

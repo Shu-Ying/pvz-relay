@@ -1,0 +1,164 @@
+# 公网托管服务部署与验收
+
+`pvz-relay-server` 在 Windows 或 Linux 托管多房间对局。Windows 和 Android 都可创建公网房间。服务在同一个 TCP 端口提供 `/health`、对局控制 `/game` 和可选的观战 `/spectate`。客户端通过两条独立的 WebSocket 连接收发对局命令和观战快照。
+
+## 下载或构建
+
+从 GitHub Releases 或对应的 **CI and Release** 运行下载 `pvz-relay-server-windows-x64.exe` 或 `pvz-relay-server-linux-x64`。本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。部署时可分别改名为 `pvz-relay-server.exe` 或 `pvz-relay-server`。Linux 下载后执行 `chmod +x ./pvz-relay-server`。如果目标 Linux 的系统库版本与 CI 产物不兼容，在目标发行版上从源码构建。 [CI 产物与下载位置](ci-release-plan.md#ci-产物)
+
+从仓库根目录在 Windows PowerShell 执行以下命令。使用 MSVC x64 工具链，独立 EXE 使用静态 CRT。
+
+```powershell
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --manifest-path server/Cargo.toml --locked --release --target x86_64-pc-windows-msvc --features online-server --bin pvz-relay-server
+Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+```
+
+Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在仓库根目录执行 `cargo build --manifest-path server/Cargo.toml --locked --release --features online-server --bin pvz-relay-server`，产物位于 `server/target/release/`。
+
+## 配置和启动
+
+将 UTF-8 配置保存为与可执行文件同目录的 `pvz-relay-server.json`。以下示例适合先用 `8766` 做试运行，切换主服时 Caddy 可继续使用同一后端端口。将示例口令换成自选值，限制配置文件只让服务账号和部署管理员读取。
+
+```json
+{
+  "bind": "127.0.0.1:8766",
+  "max_rooms": 32,
+  "server_password": "replace-this-password",
+  "empty_room_ttl_seconds": 30,
+  "spectate_enabled": true,
+  "spectate_per_viewer_bytes_per_sec": 131072,
+  "spectate_global_bytes_per_sec": 1048576,
+  "spectate_publish_bytes_per_sec": 131072,
+  "spectate_publish_max_fps": 30
+}
+```
+
+省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`32` 和 `30` 秒。`max_rooms` 接受 1–256，空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例开启观战，并列出各项默认限额。
+
+| 配置项 | 含义 |
+| --- | --- |
+| `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
+| `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
+| `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
+| `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 30。 |
+
+字节率必须为正整数。出站限额包含每个二进制快照的 18 字节应用头，按实发的每份副本计费，允许最多一个最大帧的突发额度。测量时扣除 WebSocket、TLS、TCP 开销和控制消息。每帧上传载荷上限为 32,956 字节，受发布与出站预算共同限制。出站预算必须容纳应用头和载荷，预算过小时装不下实际快照。
+
+```powershell
+.\pvz-relay-server.exe
+```
+
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=2`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+
+## Caddy、HTTPS 与防火墙
+
+将测试子域名的 DNS 指向 Caddy 所在机器。下例假设 Caddy 与 Rust 服务在同一台主机。改用 `pvz.diuse.work` 时，把匹配器和 `handle` 放入该域名已有的站点块，保留站点的其他路由。`handle` 直接转发原路径，两个 WebSocket 路径都由 Caddy 处理升级。 [Caddy WebSocket 反代](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
+
+```caddyfile
+relay-test.example.com {
+    @relay path /health /game /spectate
+    handle @relay {
+        reverse_proxy 127.0.0.1:8766
+    }
+}
+```
+
+将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
+
+没有域名的局域网私服可把 JSON 的 `bind` 改为本机私有 IPv4，例如 `192.168.1.25:8766`。Windows Server 可按可信网段放行 TCP 端口，玩家在服务器列表填 `http://192.168.1.25:8766`。公网上的明文地址还需玩家对该条目显式允许 HTTP/WS，明文连接中的口令可被链路观察者读取。
+
+```powershell
+New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound -Action Allow `
+    -Protocol TCP -LocalAddress 192.168.1.25 -LocalPort 8766 -RemoteAddress 192.168.1.0/24
+```
+
+## 公网协议 v2
+
+在 `ws://127.0.0.1:8766/game` 上收发 JSON 文本消息。每个请求得到一条响应。连接的第一条应用消息必须是 `hello`，错误口令或版本不匹配会返回错误并关闭连接。通过后，列表、房间操作和对局命令使用同一条连接。观战快照使用独立的 `/spectate` 连接。
+
+| `type` | 字段和响应 |
+| --- | --- |
+| `hello` | `protocol_version: 2`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
+| `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
+| `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id` 和 `resume_token`。 |
+| `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id` 和 `resume_token`。 |
+| `resume` | `room_id`、`resume_token`。成功返回 `joined`，保留原席位及凭证，旧连接被关闭。每条新连接先完成 `hello`。 |
+| `command` | `line` 为一条不带换行的对局命令，例如 `SYNC`、`READY 1` 或 `LEAVE`。返回 `command` 和 `text`。命令错误沿用 `ERR code`。公网 `ROOM` 行从 [局域网对局顺序](../protocol/relay.md) 中去掉 `port` 字段，`CONFIG` 为 `CONFIG capacity difficulty name_hex password_hex`。公网通过 `LEAVE` 离开房间。 |
+| `spectate_ticket` | `match_id` 必须是成员当前正在玩的对局。成功返回 `spectate_ticket` 和字符串 `ticket`。关闭观战时返回 `SPECTATE_DISABLED`。 |
+
+`*_hex` 是 UTF-8 的小写十六进制编码。房间口令省略或设为 `-` 表示无口令。`identity` 是安装标识，使用 1–128 个 ASCII 字母、数字、连字符或下划线，`avatar` 为 0–4。JSON 层失败返回 `{"type":"error","code":"..."}`，例如 `SERVER_PASSWORD`、`VERSION`、`SERVER_FULL`、`FULL` 或 `SESSION`。恢复凭证仅用于原服务器和房间，应避免复制到日志或邀请文本。
+
+在房间内，每隔不到 6 秒发送 `SYNC` 或应用层 `PING`。等待室断线席位保留 15 秒，对局内保留 30 秒。房主主动离开或保留期结束后，在线席位中编号最小者接任。无人在线但仍有可恢复席位时，首个恢复者接任。战斗期间房主退席后，其他在线玩家继续同一局。加载和选卡期间退回等待室。最后一个席位释放后开始空房计时，回收后可再次建房。
+
+### `/spectate` 观战 WebSocket
+
+1. 在已认证的 `/game` 上申请票据，再连接 `/spectate` 并发送 `{"type":"bind","ticket":"..."}`。服务器返回 `{"type":"bound"}`。票据有效期 10 秒，绑定原房间、对局、席位和 `/game` 连接，只能使用一次。无效、已用或过期票据返回 `SPECTATE_TICKET` 并关闭连接。
+2. 观看者发送 `{"type":"watch","seat":2,"generation":1}`。座位编号为 1–4，必须是其他席位，观看代次使用非零整数。切换对象时使用新的代次，发 `seat=0` 取消订阅。
+3. 发布者收到 `publish` 消息，包含 `max_bytes_per_sec`、`max_fps` 和 `max_frame_bytes`。按上限发送二进制压缩完整快照。没有观众时三个上限为零，停止发帧。服务器会跳过超出发布上限的帧，收到超过协议大小上限的消息时关闭观战连接。
+4. 每位观看者最多有一帧待写，后来的完整帧覆盖尚未写入的旧帧。下载头依次是版本 `1`（1 字节）、`match_id`（8 字节）、来源座位（1 字节）、`generation`（4 字节）、帧序号（4 字节），多字节字段为小端序，随后是压缩快照。
+5. 单帧写入超过 1.5 秒时，服务端关闭该观战连接。仍在对局的客户端依次等待 0.5、1、2、4、8 秒，上限为 8 秒。每次取新票据并恢复当前订阅。观战连接稳定保持至少 10 秒后，下次断开的退避从 0.5 秒开始。退出观战取消订阅，离开对局取消重连。
+
+## 手动检查
+
+在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
+
+```json
+{"type":"hello","protocol_version":2,"server_password":"replace-this-password"}
+{"type":"create","capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
+{"type":"join","room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
+{"type":"command","line":"SYNC"}
+```
+
+1. **部署端**将测试服的 `max_rooms` 设为 `2`、`empty_room_ttl_seconds` 设为 `2`。**A、C 连接**分别创建房间。**B 连接**发 `list`，应看到两个不同房间号。用 B 尝试建第三房，预期 `SERVER_FULL`。
+2. **B 连接**加入 A 的房间。记录 B 的恢复凭证，用新连接完成 `hello` 后发 `resume`。预期 B 保留原座位，旧连接关闭，新连接持续 `SYNC`。
+3. **A 连接**发 `LEAVE`。**B 连接**继续 `SYNC`，确认 `host_seat` 更新为 B 的座位号，且 B 可执行 `START`。**C 连接**所在房间保持可用。
+4. **C 连接**发 `LEAVE` 后等待约 3 秒。**A 连接**重新 `list`，确认 C 的旧房间已消失，并可再次建房。
+5. **Windows 双开**复跑 [LAN 验收](teammate-spectating.md#实机入口)，确认能发现、加入、开局、观战、解散和重建。
+
+## Windows 与 Android 双端构建
+
+**Rust 验证入口**为 `cargo test --manifest-path server/Cargo.toml --locked --target x86_64-pc-windows-msvc --all-features`。
+
+1. **构建端**按[中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)更新本地资源。Windows 从仓库根目录运行 `./scripts/Build-Windows.ps1 -Configuration Release`。
+2. **Android 构建端**配置 SDK、NDK、独立的 Android vcpkg 和项目签名，并执行 `rustup target add aarch64-linux-android`。从 `client/android/` 运行 `./gradlew.bat :app:assembleRelease --no-daemon --no-configuration-cache -PusePrebuiltLibs=false`。要在 APK 内置资源，再传 `-PpvzGameResources=<本地中文资源绝对路径>`。产物为 `app/build/outputs/apk/release/app-release.apk`。
+3. **服务部署端**按前面的部署步骤启动测试实例。两端先在服务器列表选择测试实例，切换主服后再检查默认地址。
+
+Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次使用显示内置主服。通过大厅的服务器列表增删改条目，用户删除所有条目后可重新添加。示例供核对配置格式。
+
+```json
+{
+  "servers": [
+    { "name": "Test server", "address": "https://relay-test.example.com" },
+    { "name": "Home server", "address": "http://192.168.1.25:8766", "server_password": "replace-me" }
+  ]
+}
+```
+
+域名或 IP 省略协议时默认采用 HTTPS。允许局域网或私有 IP 显式以 `http://` 访问，其他明文地址需要在该条目勾选「允许不安全 HTTP/WS」。客户端用同一地址做 `/health` 探测和 `/game` 连接。HTTPS 与 WSS 使用 Rust 内置根证书和正常的主机名校验。若证书校验失败，应修正证书或地址。选择记住口令时，口令将保存在本地 JSON 的对应条目中。
+
+## 双端联机检查
+
+1. **Windows 和 Android**分别添加测试 HTTPS 服务器，确认健康状态、往返延迟、协议版本和入服口令标记。把不存在的服务加入列表或使用证书主机名错误的地址，确认出现对应错误；快速切换服务器时只显示当前服的结果。
+2. **Android**建一个带房间口令的公网房间，**Windows**从同服列表加入。分别用错误的入服口令和错误的房间口令确认提示对应的错误。对调主客端复测。开局后验证选卡、暂停恢复、赠礼、接力和结算。
+3. **房主端**复制房间邀请，**另一端**在大厅粘贴并确认加入。检查邀请只包含服务器地址和房间号。分别试验服务器已保存和未保存两种情况，确认可以输入入服口令和房间口令。重启后检查选择记住的入服口令仍可使用，未选择记住的口令需要重新输入。
+4. **Android**把游戏短暂切到后台并在席位保留期内返回，确认恢复同一服务器、房间和座位。再让当前房主永久离开，确认另一端继续同一局并收到新房主身份。
+5. **两端**在同一 Wi-Fi 添加 `http://<私有IPv4>:8766`，确认可用纯 IP 私服并在输入口令时看到明文提示。**Android 17 端**分别用纯 IP 和解析到同一私有 IP 的域名复测首次授权、拒绝提示和授权后重新探测。使用明文域名时，先在服务器条目中开启 HTTP/WS 许可。测试公开 IP 的 HTTP 时，先确认未经许可会被拒绝，再勾选许可并连接已部署的测试地址。 [Android 本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission?hl=zh-cn)
+6. **Windows**使用双开工具复测 LAN 不依赖公网服务，包括 UDP 发现、建房、TCP 入房、观战和房主解散。
+7. **测试服和访客端**验证公网加入、取消和恢复。服务端接收加入后，测试链路只断开本次连接，使访客暂时收不到 `joined`。恢复链路并取消加入，房主应看到原席位释放，访客可重新加入。再在席位保留期限内完成 `resume`，让首个 `SYNC` 响应晚于原期限，客户端应留在房间。
+8. **公网房主与队友**在有在线队友时正常关闭房主客户端，队友应在服务端收到离房命令后接任。另开一房，房主移除访客后立即开局，被移除端应收到踢出提示。
+
+## 观战与流控验收
+
+1. **构建端**按[双端构建步骤](#windows-与-android-双端构建)运行 Rust 测试并生成 Windows 和 Android Release。**部署端**用 `spectate_enabled: true` 启动测试服。两端添加同一个 HTTPS 测试地址，确认 `/health` 返回 `spectate_enabled=true`，Caddy 上两个 WebSocket 路径都完成升级。
+2. **Windows A、Android B 与第三位玩家 C**加入同一个三人或四人房，开局后由 B、C 同时点击 A 的头像。三端确认 B、C 看到同一个战场，A 每个更新只上传一份二进制快照。**B**再切换到 C，确认收到 C 的首张完整快照后才换画面。**C**退出观战，确认 A 停止上传，B 取消后 C 也停止上传。
+3. **部署端**用 `spectate_publish_max_fps: 10` 重启测试服，打开两场对局做观战，再把每路和全局出站上限分别调为 `65536` 和 `98304` 做限速复测。两场对局持续制造画面变化，核对发布通知中的限额、单个发布者每秒至多 10 帧，以及观战降帧后仍能跟上最新画面。用可解帧的代理统计至少 10 秒的二进制消息，出站应用字节上限等于相应速率乘观测时长，再加上最多一帧的初始额度。
+4. **流量观测端**只阻塞一名观众的 `/spectate` 下行。使用能对该连接停止读取上游的测试代理，让 TCP 缓冲填满，持续发帧直至写超时。**被限观众**同时操作暂停、恢复或赠礼，**其他玩家**确认相应操作与其他观众的画面照常到达。记录该观众重新取票和连接的间隔，连续快速失败时退避应增长到 8 秒。解除阻塞后应自动恢复当前订阅，且不会补播旧帧。若代理持续读取并缓存上游，服务器写入仍可能成功，无法触发本项超时。
+5. **协议观测端**可用同一套测试服复核边界。两房都有同编号的对局和座位时，各凭据只收到原房间快照。重放已用票据应返回 `SPECTATE_TICKET`。在绑定的 `/spectate` 上发送超过 32,956 字节的二进制消息，应只关闭该观战连接，原 `/game` 仍可 `PING`。**部署端**再单独重载 Caddy，若连接被关掉，**双端**应在席位保留期内回到原对局并恢复当前观战。
+6. **部署端**设 `spectate_enabled: false` 后重启。**双端**确认健康探测显示 `false`，点击队友观战显示服务端已关闭观战，对局控制仍可用。**Windows**再用 `Play-Lobby-Dual.bat` 复测 LAN 发现、开局、互看观战、解散重建。
+
+## 主服切换与回退
+
+1. **发布端**先从同一版本构建或下载 Windows ZIP、Android APK 和目标平台的公网服务端。确认 Windows ZIP 含 `pvz-portable.exe` 与 `pvz-relay-prototype.exe`，并能单独运行下载的 `pvz-relay-server`。在测试子域名或临时端口完成以上双端与观战验收，Windows 再断开公网复测 LAN。
+2. **部署端**备份现有代理配置和旧服务启动配置。在预定维护窗口启动已验收的 `pvz-relay-server`，并把 `pvz.diuse.work` 的 `/health`、`/game`、`/spectate` 路由指向新服务。用 HTTPS 检查健康信息，用本批 Windows 与 Android 包的默认服务器条目互相建房、开局和观战。社区私服保持各自地址，客户端可继续在本地列表切换。
+3. **部署端**确认主服正常后，停止旧服务、移除旧代理路径，并关闭专用于旧服务且未被其他服务使用的端口和防火墙规则。客户端需要更新到本批版本才能连接新主服，旧对局无法迁移。如果切换失败，恢复原代理与旧服务启动配置，并用对应旧客户端复核原入口。

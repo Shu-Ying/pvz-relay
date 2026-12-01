@@ -1,5 +1,7 @@
 # 开发与联调
 
+[项目文档索引](README.md)
+
 ## 工作区
 
 `client/` 基于 PvZ-Portable `0.3.0`（`2c454bdb7fef01895b3380dc56f45c8df6bace5f`），客户端开发分支为 `relay-dev`。工作区根目录与 `client/` 各自有 Git 仓库。
@@ -20,11 +22,13 @@
 
 Steam 游戏资源保存在 Git 忽略的 `local/`。构建、测试和实机操作由用户执行，助手按 [AGENTS.md](../AGENTS.md) 做静态检查。 [当前架构与早期设计](PVZ.md) · [CI 和发布](ci-release-plan.md)
 
-## 扩展开局增益
+## 扩展海克斯
 
-新增数值增益时，在 [RelayPerks.cpp](../client/src/Lawn/System/RelayPerks.cpp) 的 `RelayPerks` 表添加一项。每项填写稳定且唯一的 ID、英文名称和说明及对应字符串键、效果类型、每层百分比、等级上限和适用植物。等级上限填 `0` 可重复升级，填 `1` 表示最多选一次。植物名单留空表示全通用，填一株表示专属，填一组表示家族。同一植物可以出现在多个家族名单里。
+新增或修改海克斯数值效果前，必须按[全局数值增益结算规范](attribute-resolution.md)扫描现有结算链路，并通过统一属性结算接口接入。发放、品质、数值与刷新规则见[关卡设计](level-design.md#海克斯品质与发放)。
 
-下面两项用于说明写法。把植物名单定义放在表前，把条目放进同一张表。
+在 [RelayPerks.cpp](../client/src/Lawn/System/RelayPerks.cpp) 的 `RelayPerks` 表维护稳定且唯一的 ID、英文名称和说明及对应字符串键、效果类型、数值、选取上限和适用植物。ID 最多 64 个字符，使用小写英文字母、数字或连字符，单独的 `-` 保留给协议。选取上限填 `0` 表示可重复，填 `1` 表示最多选一次。植物名单留空表示没有持卡门槛，填一株表示植物专属，填一组表示植物系列。本档词条填写所属品质，默认金色。跨品质通用词条使用 `RelayPerkQuality::None` 并填写三档数值。没有持卡门槛的本档词条仍属于本档池。
+
+下面是现有注册表的写法示例。把植物名单定义放在表前，把条目放进同一张表。
 
 ```cpp
 constexpr SeedType SunflowerOnly[] = {SEED_SUNFLOWER};
@@ -41,15 +45,17 @@ constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
 
 给 [relay-zh-CN.json](../config/relay-zh-CN.json) 加上每项的名称和说明键。上述示例可以分别使用「向日葵生长」和「向日葵产阳频率提高 20%。」，以及「豌豆家族伤害」和「豌豆射手、寒冰射手和双发豌豆的伤害提高 10%。」。按[资源生成步骤](i18n_plan.md#4-steam-年度版中文资源生成)更新中文资源并核对字符串键和字形覆盖。
 
-- 初次抽取和付费刷新共用开局可用牌池筛出的候选。专属要求持有对应卡，家族要求持有任一成员。已达上限的增益退出候选。战斗中按实际植物匹配效果，模仿者的卡片冷却与变身后的战斗属性按复制目标计算。
-- 已有的效果类型覆盖植物伤害、攻击与产阳频率、血量、卡片冷却和全通用天降阳光频率。伤害、血量及频率先加总命中的百分比。卡片冷却逐层相乘，最低 0.5 秒。投射物直击、溅射及爆炸沿用发射植物的类型，火炬转换保留该来源。
-- 新机制在对应的战斗结算入口接入。例如新增产阳数量效果时，在植物产阳处读取增益状态。三选一、付费刷新和上限筛选沿用现有流程。每局开场选一次。注册表有五项通用增益，以及需要持有豌豆射手的「双发快射」和「混元动力」两项增益。当前初始卡包含豌豆射手，星级门槛尚未接入。
+- 初次抽取和付费刷新共用品质与资格筛选。专属要求持有对应卡，家族要求持有任一成员。达到选取上限的词条退出候选。战斗中按实际植物匹配效果，模仿者的卡片冷却与变身后的战斗属性按复制目标计算。
+- `RelayPerkState` 将词条与星级效果交给 `AttributeResolution` 结算。卡槽冷却逐项按剩余比例相乘，最低为基础冷却的 25%。火炬转换保留发射植物的来源。 [统一结算实现](../client/src/Lawn/System/AttributeResolution.h) · [植物星级](plant-star-system.md)
+- 新机制在对应的战斗结算入口读取海克斯状态。现有词条均沿用稳定 ID，五项通用词条可以跨品质出现，「双发快射」和「混元动力」归金色。已有 `starRequirements` 资格筛选继续沿用，当前七项均未设置星级门槛。
 
 ## Windows 构建
 
 构建脚本支持 Visual Studio 2022 和 2026，使用对应的 MSVC x64、CMake 和 vcpkg。已有 `build/windows/CMakeCache.txt` 时沿用其中的生成器，新目录优先使用已安装的 VS2026。缓存来自当前不可用的生成器时，先将旧的 `build/windows/` 目录移到别处，再重新运行脚本。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
 
 从仓库根目录执行 `scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
+
+Release 同时构建独立公网服务端，Cargo 产物位于 `server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe`。需要部署或联调公网 Windows 与 Android 客户端时，使用[公网托管服务部署与验收](hosted-online-deployment.md)。
 
 ## 运行 Rust 接力原型
 

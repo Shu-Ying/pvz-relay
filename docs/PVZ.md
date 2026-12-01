@@ -1,6 +1,6 @@
 # PVZ 多人接力防守与肉鸽魔改版 — 技术架构与实现方案（PC + Android 互通版）
 
-本文保留早期玩法愿景和设计草案。第 2、3、5 节说明当前工作区的实现。其余章节中的可选技术、协议示例和路线图是历史设计记录。 [游玩指南](playing.md) · [关卡设计](level-design.md) · [实际房间协议](../protocol/relay.md)
+本文保留早期玩法愿景和设计草案。第 2、3、5 节说明当前工作区的实现。其余章节中的可选技术、协议示例和路线图是历史设计记录。 [项目文档索引](README.md) · [游玩指南](playing.md) · [关卡设计](level-design.md) · [实际房间协议](../protocol/relay.md)
 
 ## 1. 项目愿景与核心玩法摘要
 
@@ -20,24 +20,22 @@
 | 组件 | 当前职责 |
 | --- | --- |
 | Windows x64 与 Android arm64 客户端 | 基于 PvZ-Portable 的原生 C++ 游戏。每名参战玩家在自己的设备模拟独立草坪，并通过房间服务收发接力、暂停、赠礼和结算消息。 |
-| Windows 房间服务 | 同目录的 Rust `pvz-relay-prototype.exe` 维护 2–4 座 V4 房间、重连和团队结果。局域网房用 UDP 发现和 TCP 对局连接。跨网房由房主进程承接 WebRTC 会话。 |
-| Android 网络模块 | Rust 静态库通过 C ABI 接入游戏，连接跨网房。Windows 当前提供建房能力。 |
-| 公网信令 | `pvz-relay-signaling` 提供跨网房间列表和 WSS 协商，可在 Linux 或 Windows 部署。直连建立后，游戏消息沿 WebRTC 数据通道传输。 |
-| TURN | 直连不可用时可经 `pvz-turn`、coturn 或兼容的 TURN/UDP 服务中继。 |
-| 队友观战 | 参战客户端按订阅发布草坪快照，由房主进程转发。LAN 和 WebRTC 直连最多采样 60 FPS，TURN 最多 30 FPS。观看端收到完整快照即显示。快照使用独立 UDP 或无序、零重传 WebRTC DataChannel，房间命令沿用可靠流。 |
+| Windows 局域网房间服务 | 同目录的 Rust `pvz-relay-prototype.exe` 维护 2–4 座 V4 房间、重连和团队结果。客户端使用 UDP 发现、TCP 对局和独立 UDP 观战。 |
+| 公网托管服务 | Windows 或 Linux 上的 `pvz-relay-server` 托管多个房间，维护对局、房主权限移交和空房回收。 |
+| 公网客户端网络模块 | Windows 与 Android 通过 Rust 静态库接入 HTTPS 与 WSS，可在本地增删服务器、探测在线状态并通过邀请加入。 |
+| 队友观战 | 当前参战成员按订阅发布自己的草坪快照。局域网由房主电脑的房间进程转发，公网使用托管服务的独立 `/spectate`。 |
+| 植物星级与数值结算 | 客户端按档案累计进度，六种植物已有星级线。当前档位的数值奖励与开局词条通过共享属性函数结算。 [植物星级系统](plant-star-system.md) |
 
-固定座位的 V3 原型仍可用调试脚本单独启动。 [开发与联调](development.md) · [跨网部署](p2p-deployment.md) · [观战实现](teammate-spectating.md)
+固定座位的 V3 原型仍可用调试脚本单独启动。 [开发与联调](development.md) · [公网部署](hosted-online-deployment.md) · [观战实现](teammate-spectating.md)
 
 ## 3. 当前连接路径
 
 ```text
-Windows / Android 跨网玩家 ── WSS ── 公网信令
-            │                          │
-            │                          └── WSS ── Windows 房主
-            └── WebRTC 直连或 TURN ────────────────┤
-Windows 局域网玩家 ── UDP 发现 / TCP 房间连接 ──────┤
-                                                   ▼
-                                         Windows Rust 房间服务
+Windows / Android ── HTTPS /health ────────────────────┐
+                  ├─ WSS /game ────────────────────────┼─ Caddy ── pvz-relay-server
+                  └─ WSS /spectate ────────────────────┘
+
+Windows 局域网玩家 ── UDP 发现 / TCP 对局 / UDP 观战 ── pvz-relay-prototype.exe
 ```
 
 ## 4. 核心玩法模块技术落地
@@ -100,7 +98,7 @@ Windows 局域网玩家 ── UDP 发现 / TCP 房间连接 ──────�
 
 ## 5. Android 构建与联机
 
-工作流使用 JDK 25、Android SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2 和 Gradle Wrapper，构建 arm64-v8a APK。默认 APK 导入用户自备资源，一键发布脚本可将本地生成的中文资源内置到签名 APK。Android 可以加入 Windows 房主创建的跨网房，退到后台后再回到前台可尝试恢复原座位。 [构建和发布](ci-release-plan.md) · [跨网部署和实测](p2p-deployment.md)
+工作流使用 JDK 25、Android SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2 和 Gradle Wrapper，构建 arm64-v8a APK。默认 APK 导入用户自备资源，一键发布脚本可将本地生成的中文资源内置到签名 APK。Android 可以创建和加入公网房间，回到前台可尝试恢复原座位。 [构建和发布](ci-release-plan.md) · [跨网部署和实测](hosted-online-deployment.md)
 
 ### 5.1 早期 Steam 集成设想
 

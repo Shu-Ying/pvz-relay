@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type SeatId = usize;
 
 // These IDs match ZombieType in the current C++ client.
-const NORMAL_ZOMBIE: u32 = 0;
-const CONEHEAD_ZOMBIE: u32 = 2;
+pub(crate) const NORMAL_ZOMBIE: u32 = 0;
+pub(crate) const CONEHEAD_ZOMBIE: u32 = 2;
 pub const BUCKETHEAD_ZOMBIE: u32 = 4;
 pub const MAX_SUN: u32 = 9990;
 const SUN_GIFT_AMOUNT: u32 = 80;
@@ -37,6 +37,8 @@ pub struct Zombie {
     pub body_hp: u32,
     pub helmet_hp: u32,
     pub chilled_ticks: u32,
+    pub freeze_meter_bp: u16,
+    pub freeze_immune_ticks: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +157,7 @@ impl Room {
         self.require_active()?;
         if zombie.row >= self.seats[from].rows
             || zombie.body_hp == 0
+            || zombie.freeze_meter_bp > 10_000
             || !matches!(
                 zombie.kind,
                 NORMAL_ZOMBIE | CONEHEAD_ZOMBIE | BUCKETHEAD_ZOMBIE
