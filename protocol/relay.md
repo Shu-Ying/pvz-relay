@@ -16,9 +16,9 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 7 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 7 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 7 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 8 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 8 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 8 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功返回 `JOINED room_id`，失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -32,13 +32,15 @@
 | `KICK seat member_id` | 房主移除成员，在下次成功开局前禁止该安装身份重新加入。被移除的连接下次发命令收到 `ERR KICKED`。 |
 | `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
 | `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后先选植物再选海克斯。`PICK` 要求当关海克斯轮次已结束。全员在线并完成战前准备后开始战斗。 |
-| `AUGMENT match_id round quality revision refreshes status selected [candidate_ids...]` | 上报当前成员第 `round` 轮（`round >= 1`）的海克斯状态。每轮上报从 `revision=1` 递增。同一上报可安全补送。 |
+| `AUGMENT match_id round quality revision refreshes status selected [candidate_ids...] [quality:reward_id...]` | 上报当前成员第 `round` 轮（`round >= 1`）的海克斯状态。每轮上报从 `revision=1` 递增。同一上报可安全补送。 |
 | `WAVES match_id` | 按需拉取当前关卡的波次表，返回多行 `WAVE wave_index z1,z2,...`（空波为 `-`）并以 `OK` 结尾。 |
 | `CANCEL match_id` | 房主在加载或选卡时取消本局并返回等待室。 |
 | `LEAVE`、`CLOSE` | 成员退出收到 `LEFT`，房主解散收到 `CLOSED`。其他成员下次发命令收到 `ERR CLOSED`。 |
 | `M match_id command` | 发送下文 V3 的战斗命令。本局以外的请求收到 `ERR MATCH`。 |
 | `M match_id MOWERS rows` | 当前守底玩家累计上报本地已触发的小车槽位。`rows` 为 7-bit 十进制位掩码（有效范围 `0..=127`，`bit 7` 保留为 `0`），按陆/水分离映射：5 行图第 1 至 5 行对应 `bit 0..=4`（`1, 2, 4, 8, 16`）；6 行图第 1、2、5、6 行（陆路）对应 `bit 0, 1, 3, 4`，第 3、4 行（水路）对应 `bit 5, 6`（`32, 64`）。服务端合并本趟记录，重复上报可安全处理。 |
+| `M match_id MOWER_EXIT rows` | 玩家累计上报本关从右侧驶出的小车槽位，使用同一掩码。战斗中，服务端仅把当前由该座位持有的小车推进到前一参战座位，跳过空位。已到首位的小车结束接力。重复上报可安全处理。 |
 | `M match_id KILL sequence kind` | 上报本地植物或被迷惑僵尸的击杀。受理和重复确认均返回 `KILLED sequence`，经验只记入发送者的本趟进度。局域网和托管房间共用此命令。 |
+| `TESTHEX match_id flags` | 仅在名为 `Hex Test` 的局域网房间配卡阶段登记测试端的跨草坪海克斯。位值 1、2、4 分别代表菌落共鸣、绝对零度、冰川纪原。确认配卡前可设置，确认后只接受相同值的重发。 |
 | `M match_id BURNKILL request from breach_id plant owner experience star` | 接收方用实际接力回执上报灼烧造成的经验或击杀。`plant` 和 `owner` 必须与该回执保存的点燃来源一致，经验和星级进度分别以 `0` 或 `1` 声明。受理和重放返回 `BURNKILLED request`，回执不匹配时返回 `REJECT request`。 |
 | `ACKBC match_id from breach_id` | 确认已记录 `BURN_CREDIT`。只清除当前房间成员自己的待确认项，可重复确认。 |
 
@@ -46,7 +48,9 @@
 
 每次 `SYNC` 返回已占座位的 `MEMBER seat member_id online ready avatar name_hex`，随后返回 `ROOM phase match_id capacity difficulty port locked self_seat host_seat swap_from swap_to name_hex room_id password_hex result [used_mower_rows [level xp]]`。`member_id` 是房间内的公开整数标识，换位和重连时保持不变。`SWAP` 与 `KICK` 要求目标座位仍由同一成员占据。没有当前对局时 `match_id` 为 `0`。`swap_from` 和 `swap_to` 仅反映当前客户端参与的换位请求，否则均为 `0`。密码仅房主可见。阶段 `W`、`L`、`C`、`P`、`F` 依次表示等待、加载、选卡、战斗、结果。`used_mower_rows` 为本局累计使用的小车行位掩码。当前有对局时，掩码为 `0` 也会返回，其后是查询者个人的等级与当前等级内的经验，满级时 `xp` 为 `0`。等待室省略这三个字段。战斗阶段接着返回待确认的 `ZOMBIE` 与 `SUN`，最后一行始终是 `STATE ready paused result board_revision roster`。`roster` 按房间座位编排，`1` 在线、`0` 离线、`-` 未参战，等待室只返回一个 `-`。结果 `R`、`V`、`D`、`A` 表示进行中、胜利、失败、中止。
 
-选卡阶段在 `ROOM` 和 `STATE` 之间返回 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...]`。自己的状态始终返回，服务端确认自己的战前 `PICK` 后也返回队友状态。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项，局域网和托管房间使用相同格式。
+战斗阶段的 `ROOM` 行在能力标记 `RESULTS ANIM` 后追加可选的 `MOWER rows`，其中 `rows` 为查询者当前应运行的小车槽位。客户端对同一关、同一槽位只启动一次，接入的小车从左侧驶入。主动离场时，服务端把该座位尚在运行的小车推进到前一参战座位。换关会清空运行中的小车，累计使用记录继续保留。
+
+选卡阶段在 `ROOM` 和 `STATE` 之间返回 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...] [quality:reward_id...]`。自己的状态始终返回，服务端确认自己的战前 `PICK` 后也返回队友状态。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项。选中质变时，在候选之后附上实际获得的品质和词条 ID。白银附一个金色结果，金色附一个彩色结果，彩色附两个不同词条的结果。局域网和托管房间使用相同格式。
 
 `KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部 `KILLED` 后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算；跳号、序号为 `0` 或僵尸编号无效时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
@@ -56,9 +60,24 @@
 
 跨草坪的灼烧击杀向原点燃者发放星级进度和适用的本趟经验。服务按接力回执分别去重，每次 `SYNC` 向点燃者返回尚未确认的 `BURN_CREDIT match_id from breach_id plant`，最多 32 条。`from` 和 `breach_id` 来自致死草坪收到的接力事件。待确认记录随房间成员保留，可跨关及重连补发。
 
-每趟从 1 级、0 经验开始，最高 6 级（第 6 级固定发放彩色海克斯）。`Fast / Normal / Hard` 难度五次升级依次需要 3000、4000、5000、6000、7000 经验；`Extreme` 难度五次升级依次需要 4800、6200、7800、9400、10800 经验，超出门槛的经验带入下一级。胜利时服务端将当前进度结转为下一关的初始进度。整趟结束回到等待室后，再次开始即从 1 级、0 经验开启新一趟。
+每趟从 1 级、0 经验开始，最高 6 级（第 6 级固定发放彩色海克斯）。每档使用各自的[逐级经验门槛](../docs/rule.md#14-经验与等级体系-xp--leveling)，超出门槛的经验带入下一级。胜利时服务端将当前进度结转为下一关的初始进度。整趟结束回到等待室后，再次开始即从 1 级、0 经验开启新一趟。
 
-6 秒无活动后判定离线。等待室保留座位 15 秒并取消准备。加载阶段最多 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。选卡或战斗的重连期限为各自判定离线后 30 秒。开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。战斗中有人掉线时全队暂停，成员超时则中止本局，房主超时则关闭房间。结果约展示 5 秒，随后保留房间并释放离线成员座位、重置准备和对局状态。
+6 秒无活动后判定离线。等待室保留座位 15 秒并取消准备。加载阶段最多 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。选卡或战斗的重连期限为各自判定离线后 30 秒。开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。战斗中有人掉线时全队暂停，成员超时则中止本局，房主超时则关闭房间。结束阶段结束后，房间服务按结果推进下一关或返回等待室。返回等待室时释放离线成员座位并重置准备与对局状态。
+
+当活动对局的 `ROOM` 在小车、等级、经验和支援可达座位字段后附带 `RESULTS` 时，客户端可用 `SYNC RESULTS` 取得结算扩展。它在 `STATE` 前返回 `RESULTCAP epoch accepted_local_damage`。结束阶段额外返回 `RESULTS kind remaining_ms`，其中 `S` 表示普通关通过，`P` 表示失败且等待伤害收尾，`V` 与 `D` 分别表示整趟胜利与失败。`V` 和 `D` 同时下发冻结的 `RESULTROW seat name_hex damage sun cards`。普通关演出 2.5 秒，整趟战报由房间服务统一计时，自动展示 10 秒。
+
+当 `ROOM` 的 `RESULTS` 后附带 `ANIM` 时，客户端可使用 `SYNC RESULTS ANIM`。若所有仍参战的成员均启用该扩展，服务端在失败后保留约 11 秒的吃脑过场。该时段的 `RESULTS P` 携带动画剩余毫秒，并随快照下发 `DEFEATSCENE seat zombie_kind row`，表示闯入者所在座位、种类和从 0 开始的行号。随后发送 `RESULTS D` 和逐人数据，仍附带闯入者信息。
+
+本趟原参战者均启用结算扩展时才会下发新过场和战报。混用旧客户端或连接旧房间服务时，继续使用原有结束展示。
+
+| 结算扩展命令 | 效果 |
+| --- | --- |
+| `M match_id DAMAGE epoch cumulative` | 上报当前草坪本关实际伤害的累计计数。同一世代的重复值只记一次。 |
+| `M match_id DMGREBUILD expected_epoch` | 重建草坪时切换计数世代，返回 `DMGBASE epoch accepted_local_damage`。保留原草坪的重连继续使用原计数。 |
+| `M match_id CLEAR board_revision epoch cumulative` | 在清场请求中同时提交本地最终伤害。 |
+| `M match_id BURNDAMAGE epoch from_seat breach_seq seed owner_seat cumulative` | 以接力回执标识上报原点燃玩家在本草坪造成的持续灼烧伤害。 |
+| `M match_id ICEDAMAGE epoch owner_seat cast_seq cumulative` | 以上游施放标识上报原施放者在本草坪造成的远程寒冰菇伤害。 |
+| `M match_id DAMAGEDONE epoch cumulative` | 失败后提交本地最终伤害并确认统计收尾。 |
 
 ## V4 队友观战
 

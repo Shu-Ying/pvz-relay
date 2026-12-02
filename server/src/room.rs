@@ -146,6 +146,22 @@ struct Receipt {
     outcome: Outcome,
     burn_experience_awarded: bool,
     burn_star_awarded: bool,
+    burn_damage_reported: u64,
+}
+
+impl Receipt {
+    fn remote_burn(&self, seat: SeatId, source: i8, owner: SeatId) -> Result<BurnState, Error> {
+        self.zombie.burn.filter(|burn| {
+            self.outcome == (Outcome::Relayed { to: seat })
+                && burn.ticks_left != 0
+                && burn.damage_left != 0
+                && source >= 0
+                && burn.source == source
+                && burn.owner > 0
+                && burn.owner as SeatId == owner
+                && owner != seat
+        }).ok_or(Error::UnknownDelivery)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +187,7 @@ pub struct Room {
     gifts: BTreeMap<GiftId, GiftReceipt>,
     colony_sun_requests: BTreeSet<GiftId>,
     status: MatchStatus,
+    defeat_zombie: Option<(SeatId, u32, u8)>,
 }
 
 impl Room {
@@ -200,6 +217,7 @@ impl Room {
             gifts: BTreeMap::new(),
             colony_sun_requests: BTreeSet::new(),
             status: MatchStatus::Running,
+            defeat_zombie: None,
         })
     }
 
@@ -243,6 +261,7 @@ impl Room {
             }
             None => {
                 self.status = MatchStatus::Defeat;
+                self.defeat_zombie = Some((id.seat, zombie.kind, zombie.row));
                 self.close_pending_gifts();
                 Outcome::Defeat
             }
@@ -254,6 +273,7 @@ impl Room {
             outcome,
             burn_experience_awarded: false,
             burn_star_awarded: false,
+            burn_damage_reported: 0,
         });
         Ok(outcome)
     }
@@ -268,18 +288,33 @@ impl Room {
         award_star: bool,
     ) -> Result<(u32, bool, bool), Error> {
         let receipt = self.receipts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
-        let burn = receipt.zombie.burn.ok_or(Error::UnknownDelivery)?;
-        if receipt.outcome != (Outcome::Relayed { to: seat })
-            || burn.ticks_left == 0 || burn.damage_left == 0 || source < 0 || burn.source != source
-            || burn.owner <= 0 || burn.owner as SeatId != owner || owner == seat
-        {
-            return Err(Error::UnknownDelivery);
-        }
+        receipt.remote_burn(seat, source, owner)?;
         let experience = award_experience && !receipt.burn_experience_awarded;
         let star = award_star && !receipt.burn_star_awarded;
         receipt.burn_experience_awarded |= experience;
         receipt.burn_star_awarded |= star;
         Ok((receipt.zombie.kind, experience, star))
+    }
+
+    pub(crate) fn record_remote_burn_damage(
+        &mut self,
+        seat: SeatId,
+        id: BreachId,
+        source: i8,
+        owner: SeatId,
+        cumulative: u64,
+    ) -> Result<u64, Error> {
+        let receipt = self.receipts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
+        let burn = receipt.remote_burn(seat, source, owner)?;
+        let health = u64::from(receipt.zombie.body_hp)
+            + u64::from(receipt.zombie.helmet_hp)
+            + u64::from(receipt.zombie.shield_hp);
+        if cumulative > u64::from(burn.damage_left).min(health) {
+            return Err(Error::InvalidZombie);
+        }
+        let delta = cumulative.saturating_sub(receipt.burn_damage_reported);
+        receipt.burn_damage_reported += delta;
+        Ok(delta)
     }
 
     pub fn has_breach_receipt(&self, id: BreachId) -> bool {
@@ -515,6 +550,21 @@ impl Room {
         Ok(&self.seats[index].pending_refunds)
     }
 
+    pub(crate) fn confirmed_support(&self, sender: SeatId) -> (u64, u64) {
+        let mut sun = 0;
+        let mut cards = 0;
+        for receipt in self.gifts.values().filter(|receipt| {
+            receipt.state == GiftState::Spawned && receipt.drop.id.seat == sender
+        }) {
+            if receipt.drop.card.is_some() {
+                cards += 1;
+            } else {
+                sun += u64::from(receipt.drop.amount);
+            }
+        }
+        (sun, cards)
+    }
+
     pub fn gift_refund_amount(&self, id: GiftId) -> u32 {
         let drop = self.gifts[&id].drop;
         if drop.amount == COLONY_SUN_AMOUNT {
@@ -617,6 +667,10 @@ impl Room {
 
     pub fn status(&self) -> MatchStatus {
         self.status
+    }
+
+    pub(crate) fn defeat_zombie(&self) -> Option<(SeatId, u32, u8)> {
+        self.defeat_zombie
     }
 
     fn all_lawns_cleared(&self) -> bool {

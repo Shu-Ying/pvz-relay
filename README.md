@@ -9,21 +9,21 @@
 从仓库根目录打开 PowerShell。将自备的英文游戏资源 `main.pak` 和 `properties/` 放在 `local/en-US/`，然后运行以下命令。已有编译产物时可直接执行第二条。
 
 ```powershell
-.\scripts\Build-Windows.ps1
-.\scripts\Run-Windows.ps1 -ResourceDir '.\local\en-US'
+.\Tools\Scripts\Build-Windows.ps1
+.\Tools\Scripts\Run-Windows.ps1 -ResourceDir '.\local\en-US'
 ```
 
 也可以让启动脚本从自己的 Steam 安装目录复制资源。请将示例路径改为本机的游戏安装目录。
 
 ```powershell
-.\scripts\Run-Windows.ps1 -SteamGameDir 'D:\SteamLibrary\steamapps\common\Plants Vs Zombies'
+.\Tools\Scripts\Run-Windows.ps1 -SteamGameDir 'D:\SteamLibrary\steamapps\common\Plants Vs Zombies'
 ```
 
-如已准备 `local/zh-CN/` 并编译客户端，双击 [Play-Chinese.bat](Play-Chinese.bat) 即可使用简体中文资源启动。首次运行会在 `local/play-chinese/userdata/` 创建独立的 `PVZ` 全解锁档案，植物星级从零进度开始，后续运行沿用该档案的进度。
+项目的批处理入口位于 `Tools/`，构建、启动和资源生成脚本位于 `Tools/Scripts/`。如已准备 `local/zh-CN/` 并编译客户端，双击 [Play-Chinese.bat](Tools/Play-Chinese.bat) 即可使用简体中文资源启动。首次运行会在 `local/play-chinese/userdata/` 创建独立的 `PVZ` 全解锁档案，植物星级从零进度开始，后续运行沿用该档案的进度。
 
 ## 一键生成发布产物
 
-准备 Windows 和 Android 工具链、配置下文的 Android 发布签名，并按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](Build-Release.bat)，或在 PowerShell 运行 `./scripts/Build-Release.ps1`。脚本读取根目录 `VERSION`，构建完成后将三个产物写入 `release/`。
+准备 Windows 和 Android 工具链、配置下文的 Android 发布签名，并按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](Tools/Build-Release.bat)，或在 PowerShell 运行 `./Tools/Scripts/Build-Release.ps1`。脚本读取根目录 `VERSION`，构建完成后将三个产物写入 `release/`。
 
 | 文件名 | 内容 |
 | --- | --- |
@@ -40,9 +40,9 @@ git clone https://github.com/microsoft/vcpkg.git .\local\vcpkg
 .\local\vcpkg\bootstrap-vcpkg.bat -disableMetrics
 ```
 
-Windows 与 Android 构建和独立服务部署见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。Windows 单独编译可继续双击 [Build-Windows.bat](Build-Windows.bat)。GitHub Actions 的公开构建由玩家自行导入游戏资源。
+Windows 与 Android 构建和独立服务部署见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。Windows 单独编译可继续双击 [Build-Windows.bat](Tools/Build-Windows.bat)。GitHub Actions 的公开构建由玩家自行导入游戏资源。
 
-只编译 Android 时，配置好 Android 工具链和下文的发布签名，并生成 `local/zh-CN/`，再双击 [Build-Android.bat](Build-Android.bat)，或在仓库根目录运行 `.\scripts\Build-Android.ps1`。脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `client/android/app/build/outputs/apk/release/app-release.apk`。安装后首次启动会自动解包。
+只编译 Android 时，配置好 Android 工具链和下文的发布签名，并生成 `local/zh-CN/`，再双击 [Build-Android.bat](Tools/Build-Android.bat)，或在仓库根目录运行 `.\Tools\Scripts\Build-Android.ps1`。脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `client/android/app/build/outputs/apk/release/app-release.apk`。安装后首次启动会自动解包。
 
 ## Android 发布签名
 

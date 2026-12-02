@@ -4,23 +4,23 @@
 
 ## 一键迁移
 
-1. **旧电脑**安装 Git 和 Python 3.10 或更新版。保存文件并暂停修改，在项目根目录双击 [Pack-Migration.bat](../Pack-Migration.bat)。脚本从两份本地仓库保存分支、标签、当前提交、已暂存和未暂存的改动，以及未忽略的新文件。它会带上 `local/zh-CN/`、现有的 `local/en-US/`、`AGENTS.md` 和本地联机交接稿。能找到的原汉化补丁和字体会放入 `local/migration-sources/`。构建目录、依赖缓存、Android 旧 APK 和本地构建日志可以在新机重建或另行保留。
-2. **旧电脑**从 `dist/migration/` 复制本次生成的 `pvz-migration-*.zip`、`Restore-Migration.bat` 和 `Migrate-Workspace.py` 到新电脑同一目录。这是含自备游戏资源的私人迁移包，通过自己的 U 盘或其他私人存储转移。
+1. **旧电脑**安装 Git 和 Python 3.10 或更新版。保存文件并暂停修改，双击 [Pack-Migration.bat](../Tools/Pack-Migration.bat)。脚本从两份本地仓库保存分支、标签、当前提交、已暂存和未暂存的改动，以及未忽略的新文件。它会带上 `local/zh-CN/`、现有的 `local/en-US/`、`AGENTS.md` 和本地联机交接稿。能找到的原汉化补丁和字体会放入 `local/migration-sources/`。构建目录、依赖缓存、Android 旧 APK 和本地构建日志可以在新机重建或另行保留。
+2. **旧电脑**复制 `dist/migration/pvz-migration-<时间戳>/` 本次生成的整个目录。里面包含 ZIP、`Restore-Migration.bat` 和 `Migrate-Workspace.py`。这是含自备游戏资源的私人迁移包，通过自己的 U 盘或其他私人存储转移。
 3. **新电脑**安装 Git 和 Python 3.10 或更新版。在迁移文件所在目录双击 `Restore-Migration.bat`。有多个 ZIP 时，把要用的 ZIP 拖到 BAT 上。脚本离线恢复到 ZIP 旁的 `PVZ/`，同名目录存在时会停下来。GitHub 登录和 Git 作者信息在新机按需配置。
 4. **新电脑**进入恢复后的 `PVZ/`，运行 `git status -sb` 和 `git -C client status -sb`，再核对 `git ls-tree HEAD client`。打包前无待提交源码改动时，两个仓库应处于相应分支，主仓记录的客户端提交应与 `git -C client rev-parse HEAD` 一致。
 
 `Build-Windows.bat`、`Play-Chinese.bat`、`Play-Lobby-Dual.bat` 和 `Verify-Relay.bat` 已由 Git 跟踪，会随仓库历史还原。迁移工具和本交接文档也由 Git 跟踪。
 
-在项目根目录运行时，可以给打包脚本传 `--patch` 和 `--font` 指定实际输入路径，或传 `--include-saves` 备份存档。默认搜索迁移过来的 `local/migration-sources/` 和旧电脑的 `D:\AI\`。若备份了普通存档，恢复后先核对 `local/migration-saves/PvZPortable/`，再由用户按需复制到 `%APPDATA%\io.github.wszqkzqk\PvZPortable\`。使用 `--include-saves` 时，现有双开存档也会备份并还原到 `local/relay-test/`。解压脚本也支持传入 ZIP 和 `--destination` 指定新目录。
+在项目根目录运行时，可以给打包脚本传 `--patch` 和 `--font` 指定实际输入路径，或传 `--include-saves` 备份存档。默认搜索迁移过来的 `local/migration-sources/` 和旧电脑的 `D:\AI\`。若备份了普通存档，恢复后先核对 `local/migration-saves/PvZPortable/`，再由用户按需复制到 `%APPDATA%\io.github.wszqkzqk\PvZPortable\`。使用 `--include-saves` 时，中文启动、双开和海克斯测试的存档会还原到各自的 `local/` 子目录。解压脚本也支持传入 ZIP 和 `--destination` 指定新目录。
 
 ```powershell
-.\Pack-Migration.bat --include-saves
-.\Restore-Migration.bat 'D:\Transfer\pvz-migration-示例.zip' --destination 'D:\Work\PVZ'
+.\Tools\Pack-Migration.bat --include-saves
+.\Tools\Restore-Migration.bat 'D:\Transfer\pvz-migration-示例.zip' --destination 'D:\Work\PVZ'
 ```
 
 ## 携带 Android 签名密钥
 
-1. **旧电脑**从仓库根目录运行 `.\Pack-Migration.bat --include-android-signing`。带密钥的 ZIP 和两个恢复助手生成到 `dist/migration-signed/`。ZIP 内包含密码保护的项目 PKCS12 文件，密钥密码另行保管。
+1. **旧电脑**从仓库根目录运行 `.\Tools\Pack-Migration.bat --include-android-signing`。带密钥的 ZIP 和两个恢复助手生成到 `dist/migration-signed/pvz-migration-<时间戳>/`。ZIP 内包含密码保护的项目 PKCS12 文件，密钥密码另行保管。
 2. **旧电脑**通过获准的加密渠道传输这三个文件。GitHub 通过 Actions Secrets 获取发布密钥。
 3. **新电脑**运行 `Restore-Migration.bat`，输入并确认原来的密钥库密码。恢复后的密钥位于 `local/signing/pvz-relay-release.p12`，配置位于 `client/android/keystore.properties`。
 4. **新电脑**配置 Android SDK、JDK 和 vcpkg 后，在 `client/android/` 运行 `.\gradlew.bat :app:signingReport --no-daemon --no-configuration-cache`。预期 Debug 和 Release 的 SHA-256 与旧电脑相同。随后按下文验证入口编译 APK。
@@ -53,7 +53,7 @@ git -C client log -1 --oneline
 | 中文资源再生成 | Python 3.10 或更新版、Pillow、原版 V2 汉化补丁和字体。 |
 | Android APK | JDK 25、SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2。设置 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK` 和 `VCPKG_ROOT`。Android 的 `VCPKG_ROOT` 要指向含项目 baseline 的完整 Git checkout。Gradle 9.9.3 由仓库 Wrapper 下载。USB 实测时加装 Platform-Tools。 |
 
-1. **Windows 用户**在项目根目录运行 [Build-Windows.bat](../Build-Windows.bat)，预期 `build/windows/Release/` 同时生成 `pvz-portable.exe` 和 LAN 房间服务 `pvz-relay-prototype.exe`。然后用 [Play-Chinese.bat](../Play-Chinese.bat) 验证中文主菜单。验证同机联机时用 [Play-Lobby-Dual.bat](../Play-Lobby-Dual.bat)，第一个窗口选择局域网房间并建房，第二个窗口加入。需要恢复公网部署时，使用[独立公网服务端的构建与配置](hosted-online-deployment.md)。
+1. **Windows 用户**在项目根目录运行 [Build-Windows.bat](../Tools/Build-Windows.bat)，预期 `build/windows/Release/` 同时生成 `pvz-portable.exe` 和 LAN 房间服务 `pvz-relay-prototype.exe`。然后用 [Play-Chinese.bat](../Tools/Play-Chinese.bat) 验证中文主菜单。验证同机联机时用 [Play-Lobby-Dual.bat](../Tools/Play-Lobby-Dual.bat)，第一个窗口选择局域网房间并建房，第二个窗口加入。需要恢复公网部署时，使用[独立公网服务端的构建与配置](hosted-online-deployment.md)。
 2. **Android 打包端**完成 SDK 和 vcpkg 配置后，在 `client/android/` 运行 `gradlew.bat :app:assembleDebug --no-daemon`，预期得到 `app/build/outputs/apk/debug/app-debug.apk`。**手机端**安装 APK，使用当前源码文案重新生成的中文资源 ZIP 完成首次导入。当前 CI 的 Debug APK 走资源导入流程。
 
 [Windows 构建](development.md) · [联机及 Android 实测](playing.md) · [CI 工具链配置](../.github/workflows/ci-release.yml)

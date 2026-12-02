@@ -28,6 +28,7 @@ use tokio_tungstenite::{
 use url::{Host, Position, Url};
 
 use super::settings::{normalize_address, private_ip};
+use crate::stage::Difficulty;
 
 const VERSION: u32 = 4;
 const MAX_ROOM_COUNT: usize = 256;
@@ -532,7 +533,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
             || !(2..=4).contains(&room.capacity)
             || room.occupied == 0
             || room.occupied > room.capacity
-            || room.difficulty > 2
+            || Difficulty::from_u8(room.difficulty).is_none()
             || !hex_name(&room.name_hex)
             || !hex_name(&room.host_name_hex)
         {

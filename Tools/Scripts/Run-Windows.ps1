@@ -5,11 +5,12 @@ param(
     [string]$ClientExe,
     [switch]$Upstream,
     [switch]$FullUnlockProfile,
+    [switch]$AugmentTest,
     [switch]$PrepareOnly
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $runtime = Join-Path $root 'local\windows'
 $resources = if ($ResourceDir) { (Resolve-Path -LiteralPath $ResourceDir).Path } else { $SteamGameDir }
 $pak = Join-Path $resources 'main.pak'
@@ -52,12 +53,12 @@ if (Test-Path -LiteralPath $strings -PathType Leaf) {
             -not (Test-Path -LiteralPath $preparedData -PathType Container) -or
             -not (Get-ChildItem -LiteralPath $preparedData -Filter '*.txt.local' -File | Select-Object -First 1) -or
             (Get-FileHash -LiteralPath $pak).Hash -ne (Get-FileHash -LiteralPath $preparedPak).Hash) {
-            throw 'This Steam Chinese patch contains GBK text. Prepare matching UTF-8 text and font assets with scripts/Prepare-Steam-Chinese.py. See docs/i18n_plan.md.'
+            throw 'This Steam Chinese patch contains GBK text. Prepare matching UTF-8 text and font assets with Tools/Scripts/Prepare-Steam-Chinese.py. See docs/i18n_plan.md.'
         }
         try {
             $null = $utf8.GetString([IO.File]::ReadAllBytes($preparedStrings))
         } catch [Text.DecoderFallbackException] {
-            throw 'The prepared Chinese strings are not valid UTF-8. Regenerate local/zh-CN using scripts/Prepare-Steam-Chinese.py.'
+            throw 'The prepared Chinese strings are not valid UTF-8. Regenerate local/zh-CN using Tools/Scripts/Prepare-Steam-Chinese.py.'
         }
         $resources = $prepared
         $useResourceDir = $true
@@ -107,8 +108,9 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 $launchArguments = @()
 if (-not $Upstream) { $launchArguments += '-windowed' }
 if ($useResourceDir) { $launchArguments += "-resdir=`"$resources`"" }
-if ($FullUnlockProfile) {
-    $saveDir = Join-Path $root 'local\play-chinese'
+if ($FullUnlockProfile -or $AugmentTest) {
+    $profilePath = if ($AugmentTest) { 'local\augment-test\solo' } else { 'local\play-chinese' }
+    $saveDir = Join-Path $root $profilePath
     $userData = Join-Path $saveDir 'userdata'
     $profileIndex = Join-Path $userData 'users.dat'
     if (-not (Test-Path -LiteralPath $profileIndex -PathType Leaf)) {
@@ -124,6 +126,7 @@ if ($FullUnlockProfile) {
     }
     $launchArguments += "-savedir=`"$saveDir`""
 }
+if ($AugmentTest) { $launchArguments += '-augment-test' }
 if ($launchArguments.Count -eq 0) {
     Start-Process -FilePath $executable -WorkingDirectory $runtime
 } else {

@@ -14,7 +14,7 @@
 ## 2. 原有游戏内容适配
 
 1. 英文 Steam 资源放在 `local/en-US/`，适配后的 Steam 汉化资源放在 `local/zh-CN/`。`local/` 已被 Git 忽略，用来存放游戏资源、字体转换产物和本地导入包。
-2. `scripts/Prepare-Steam-Chinese.py` 保留汉化包的 `main.pak`，将外置 GBK 文案转成 UTF-8，并生成 `properties/pvz-portable.xml` 以补齐图鉴说明、重开按钮和商店价格格式差异。
+2. `Tools/Scripts/Prepare-Steam-Chinese.py` 保留汉化包的 `main.pak`，将外置 GBK 文案转成 UTF-8，并生成 `properties/pvz-portable.xml` 以补齐图鉴说明、重开按钮和商店价格格式差异。
 3. 脚本用用户提供的方正少儿字体生成 `data/` 内的位图和字形描述，覆盖汉化文案使用的汉字及标点。客户端加载原字体后读取同名的 `.txt.local` 补充字形，原字体继续绘制原有字符。Windows 和 Android 运行时都直接读取生成的位图。
 4. Windows 用 `-resdir` 或运行脚本的 `-ResourceDir` 选择资源目录。Android 需要包含补充字形加载代码的客户端。跨端检查包括主菜单贴图、植物图鉴、冒险模式对话、暂停菜单和长文本换行。
 
@@ -32,7 +32,7 @@
 
 ```powershell
 python -m pip install Pillow
-python .\scripts\Prepare-Steam-Chinese.py `
+python .\Tools\Scripts\Prepare-Steam-Chinese.py `
     'D:\path\v1.2.0.1096_Steam_CN_V2_Offline' 'D:\path\方正少儿_GBK.ttf' `
     --zip '.\local\android\steam-zh-CN-assets.zip'
 ```

@@ -2,7 +2,7 @@
 setlocal
 set "testOnly="
 if /i "%~1"=="--test-only" set "testOnly=1"
-pushd "%~dp0" || exit /b 1
+pushd "%~dp0.." || exit /b 1
 for /f "tokens=2 delims=:" %%P in ('chcp') do for /f "tokens=*" %%C in ("%%P") do set "oldCodePage=%%C"
 chcp 65001 >nul
 
@@ -31,9 +31,9 @@ if errorlevel 3 goto failure
 if errorlevel 2 goto success
 if not errorlevel 1 goto failure
 
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0scripts\Run-Relay.ps1"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Scripts\Run-Relay.ps1"
 if errorlevel 1 goto failure
-echo Menu or F7 pauses. F8/F9 pick a teammate, F10 sends 100 sun for 80 received.
+echo Menu or F7 pauses. Press F8 to send 100 sun to the other window, which receives 80.
 echo You can also click the teammate portrait to send.
 echo F11 reports a test breach. Try seat 1 first. A breach on seat 2 ends the match.
 

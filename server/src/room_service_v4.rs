@@ -9,7 +9,7 @@ use super::{
 
 pub(super) enum RoomCommand<'a> {
     Ping,
-    Sync,
+    Sync(bool, bool),
     AckBurnCredit(&'a str, &'a str, &'a str),
     Close,
     Leave,
@@ -24,6 +24,7 @@ pub(super) enum RoomCommand<'a> {
     Start,
     Load(&'a str),
     Pick(&'a str),
+    TestHex(&'a str, &'a str),
     Augment(&'a str, &'a [&'a str]),
     Waves(&'a str),
     Cancel(&'a str),
@@ -35,7 +36,9 @@ impl<'a> RoomCommand<'a> {
     fn parse(parts: &'a [&'a str]) -> Self {
         match parts {
             ["PING"] => Self::Ping,
-            ["SYNC"] => Self::Sync,
+            ["SYNC"] => Self::Sync(false, false),
+            ["SYNC", "RESULTS"] => Self::Sync(true, false),
+            ["SYNC", "RESULTS", "ANIM"] => Self::Sync(true, true),
             ["ACKBC", match_id, from, sequence] => Self::AckBurnCredit(match_id, from, sequence),
             ["CLOSE"] => Self::Close,
             ["LEAVE"] => Self::Leave,
@@ -52,6 +55,7 @@ impl<'a> RoomCommand<'a> {
             ["START"] => Self::Start,
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
+            ["TESTHEX", id, flags] => Self::TestHex(id, flags),
             ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
             ["WAVES", id] => Self::Waves(id),
             ["CANCEL", id] => Self::Cancel(id),
@@ -156,7 +160,7 @@ impl RoomState {
     }
 
     pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str]) -> Result<(), RoomError> {
-        let [round, tier, revision, refreshes, status, selected, candidates @ ..] = fields else {
+        let [round, tier, revision, refreshes, status, selected, options @ ..] = fields else {
             return Err("INVALID");
         };
         let round = round.parse::<usize>().map_err(|_| "INVALID")?;
@@ -169,13 +173,41 @@ impl RoomState {
         else {
             return Err("INVALID");
         };
+        let valid_id = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id != "-"
+                && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        };
+        let (candidates, encoded_rewards) =
+            options.split_at(options.iter().position(|option| option.contains(':')).unwrap_or(options.len()));
+        let mut rewards: Vec<(u8, String)> = Vec::new();
+        for encoded in encoded_rewards {
+            let (quality, id) = encoded.split_once(':').ok_or("INVALID")?;
+            let quality = quality.parse::<u8>().map_err(|_| "INVALID")?;
+            if !valid_id(id) || id == "transmutation" || !(1..=3).contains(&quality)
+                || rewards.len() >= 2 || rewards.iter().any(|(_, previous)| previous.as_str() == id)
+            {
+                return Err("INVALID");
+            }
+            rewards.push((quality, id.to_owned()));
+        }
+        let valid_rewards = if status == 1 && *selected == "transmutation" {
+            match slot.tier {
+                1 => matches!(rewards.as_slice(), [(2, _)]),
+                2 => matches!(rewards.as_slice(), [(3, _)]),
+                3 => rewards.len() == 2,
+                _ => false,
+            }
+        } else {
+            rewards.is_empty()
+        };
         if tier.parse::<u8>() != Ok(slot.tier)
             || revision == 0
             || candidates.len() > 3
+            || !valid_rewards
             || candidates.iter().enumerate().any(|(index, id)| {
-                id.is_empty() || id.len() > 64 || candidates[..index].contains(id)
-                    || !id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                    || *id == "-"
+                !valid_id(id) || candidates[..index].contains(id)
             })
             || match status {
                 0 | 2 => candidates.is_empty() || *selected != "-",
@@ -189,6 +221,7 @@ impl RoomState {
         let update = AugmentDraft {
             revision, refreshes, status, selected: (*selected).into(),
             candidates: candidates.iter().map(|id| (*id).to_owned()).collect(),
+            rewards,
         };
         let old = &mut slot.draft;
         if update.revision < old.revision || update == *old {
@@ -210,15 +243,27 @@ impl RoomState {
             return Err("INVALID");
         }
         let tier = slot.tier;
-        *old = update;
         if status == 1 {
-            let member = self.member_mut(seat);
-            match (tier, *selected) {
-                (2, super::COLONY_RESONANCE_AUGMENT) => member.has_colony_resonance = true,
-                (2, super::ABSOLUTE_ZERO_AUGMENT) => member.has_absolute_zero = true,
-                (3, super::GLACIAL_EPOCH_AUGMENT) => member.has_glacial_epoch = true,
-                _ => {}
+            let granted = std::iter::once((tier, *selected))
+                .chain(update.rewards.iter().map(|(quality, id)| (*quality, id.as_str())));
+            let mut colony = false;
+            let mut absolute = false;
+            let mut glacial = false;
+            for grant in granted {
+                match grant {
+                    (2, super::COLONY_RESONANCE_AUGMENT) => colony = true,
+                    (2, super::ABSOLUTE_ZERO_AUGMENT) => absolute = true,
+                    (3, super::GLACIAL_EPOCH_AUGMENT) => glacial = true,
+                    _ => {}
+                }
             }
+            *old = update;
+            let member = self.member_mut(seat);
+            member.has_colony_resonance |= colony;
+            member.has_absolute_zero |= absolute;
+            member.has_glacial_epoch |= glacial;
+        } else {
+            *old = update;
         }
         Ok(())
     }
@@ -245,7 +290,7 @@ impl RoomState {
         reply
     }
 
-    pub(super) fn sync(&mut self, seat: SeatId) -> String {
+    pub(super) fn sync(&mut self, seat: SeatId, results: bool, defeat_scene: bool, now: Instant) -> String {
         let mut reply = String::new();
         for (index, member) in self
             .members
@@ -301,8 +346,15 @@ impl RoomState {
             let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
             let (level, experience) = progress.level_and_experience(difficulty);
             write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
-            if self.phase == Phase::Playing && let Some(combat) = &self.combat {
-                write!(reply, " {}", combat.card_gift_seats()).expect("string writer");
+            let gift_seats = self.combat.as_ref()
+                .filter(|_| self.phase == Phase::Playing)
+                .map_or(0, crate::room::Room::card_gift_seats);
+            write!(reply, " {gift_seats} RESULTS ANIM").expect("string writer");
+            if self.phase == Phase::Playing {
+                let mower_rows = self.mowing_seats.iter().enumerate().fold(0u8, |rows, (slot, owner)| {
+                    if *owner == Some(seat) { rows | (1 << slot) } else { rows }
+                });
+                write!(reply, " MOWER {mower_rows}").expect("string writer");
             }
         } else if self.used_mower_rows != 0 {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
@@ -366,6 +418,9 @@ impl RoomState {
                     for id in &draft.candidates {
                         write!(reply, " {id}").expect("string writer");
                     }
+                    for (quality, id) in &draft.rewards {
+                        write!(reply, " {quality}:{id}").expect("string writer");
+                    }
                     reply.push('\n');
                 }
             }
@@ -375,6 +430,9 @@ impl RoomState {
                 writeln!(reply, "ICEFIELDS {} {} {} {} {} {}", id.seat, id.sequence, cast.damage_bonus,
                     cast.flat_damage, u8::from(cast.aftershock), u8::from(cast.absolute_zero)).expect("string writer");
             }
+        }
+        if results {
+            self.append_results(seat, defeat_scene, now, &mut reply);
         }
         if let Some(combat) = &mut self.combat {
             if self.phase == Phase::Playing {

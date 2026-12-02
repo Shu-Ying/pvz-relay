@@ -85,6 +85,246 @@ fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
 }
 
 #[test]
+fn mixed_clients_follow_legacy_finish_without_partial_stats() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    room.run.as_mut().unwrap().stages.truncate(1);
+    let legacy = command(&mut room, 2, "SYNC", now);
+    assert!(legacy.contains(" 0 RESULTS ANIM MOWER 0\n"));
+    assert!(!legacy.contains("RESULTCAP "));
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 12", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CLEAR 0", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", now + Duration::from_secs(1));
+    assert!(snapshot.contains("ROOM F 1 "));
+    assert!(!snapshot.contains("RESULTS V "));
+    assert!(!snapshot.contains("RESULTROW "));
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", now + Duration::from_secs(5));
+    assert!(snapshot.contains("ROOM W 0 "));
+}
+
+#[test]
+fn final_results_include_atomic_clear_and_confirmed_support_once() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert!(!command(&mut room, 1, "SYNC", now).contains("RESULTCAP "));
+    assert!(command(&mut room, 1, "SYNC RESULTS", now).contains("RESULTCAP 0 0\n"));
+    start(&mut room, now, &[2]);
+    room.run.as_mut().unwrap().stages.truncate(1);
+
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 10", now), "OK\n");
+    assert_eq!(
+        command(&mut room, 1, "M 1 DMGREBUILD 1", now),
+        "DMGBASE 2 10\n"
+    );
+    assert_eq!(
+        command(&mut room, 1, "M 1 DMGREBUILD 1", now),
+        "DMGBASE 2 10\n"
+    );
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 50", now), "RETRY\n");
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 1 2 99", now), "RETRY\n");
+    assert!(command(&mut room, 1, "SYNC RESULTS", now).contains("RESULTCAP 2 10\n"));
+    assert_eq!(command(&mut room, 1, "M 1 GIFT 1 2", now), "GIFTED 1\n");
+    for seat in [1, 2] {
+        assert_eq!(command(&mut room, seat, "M 1 CARDREADY", now), "OK\n");
+    }
+    assert_eq!(
+        command(&mut room, 1, "M 1 GIFTCARD 2 2 0 -1 50", now),
+        "GIFTED 2\n"
+    );
+    let deliveries = command(&mut room, 2, "SYNC RESULTS", now);
+    assert!(deliveries.contains("SUN 1 1 80\n"));
+    assert!(deliveries.contains("CARD 1 2 0 -1\n"));
+    for id in [1, 1, 2, 2] {
+        assert_eq!(
+            command(&mut room, 2, &format!("M 1 ACKS 1 {id}"), now),
+            "OK\n"
+        );
+    }
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 2 23", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CLEAR 0 1 5", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", now);
+    assert!(snapshot.contains("RESULTS V 10000\n"));
+    assert!(snapshot.contains("RESULTROW 1 486f7374 23 80 1\nRESULTROW 2 4775657374 5 0 0\n"));
+}
+
+#[test]
+fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    for seat in [1, 2] {
+        command(&mut room, seat, "SYNC RESULTS", now);
+    }
+    assert_eq!(
+        command(&mut room, 2, "M 1 BREACH 1 4 0 38 12 0", now),
+        "BREACHED 1\n"
+    );
+    assert!(command(&mut room, 1, "SYNC RESULTS", now).contains("RESULTS P 1500\n"));
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGEDONE 1 23", now), "OK\n");
+    let freeze = now + Duration::from_millis(1500);
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", freeze);
+    assert!(snapshot.contains("RESULTS D 10000\n"));
+    assert!(snapshot.contains("RESULTROW 1 486f7374 23 0 0\n"));
+    assert_eq!(
+        command(&mut room, 2, "M 1 DAMAGEDONE 1 42", freeze),
+        "RETRY\n"
+    );
+    room.disconnect(2, freeze);
+    let reconnect = freeze + Duration::from_secs(2);
+    assert_eq!(
+        room.admit(
+            3,
+            super::RoomAdmission::Resume { key: "guest-key" },
+            reconnect
+        ),
+        Ok(())
+    );
+    let snapshot = command(&mut room, 3, "SYNC RESULTS", reconnect);
+    assert!(snapshot.contains("RESULTS D 8000\n"));
+    assert!(snapshot.contains("RESULTROW 2 4775657374 0 0 0\n"));
+    assert_eq!(
+        command(&mut room, 1, "PING", freeze + Duration::from_secs(5)),
+        "PONG\n"
+    );
+    assert!(
+        command(
+            &mut room,
+            1,
+            "SYNC RESULTS",
+            freeze + Duration::from_secs(10)
+        )
+        .contains("ROOM W 0 ")
+    );
+}
+
+#[test]
+fn defeat_animation_broadcasts_the_breaching_zombie_before_the_results() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    for seat in [1, 2] {
+        command(&mut room, seat, "SYNC RESULTS ANIM", now);
+    }
+    assert_eq!(
+        command(&mut room, 2, "M 1 BREACH 1 4 2 38 12 0", now),
+        "BREACHED 1\n"
+    );
+    for seat in [1, 2] {
+        let snapshot = command(&mut room, seat, "SYNC RESULTS ANIM", now);
+        assert!(snapshot.contains("RESULTS P 11000\nDEFEATSCENE 2 4 2\n"));
+        assert_eq!(
+            command(&mut room, seat, "M 1 DAMAGEDONE 1 10", now),
+            "OK\n"
+        );
+    }
+    let mid = now + Duration::from_millis(5500);
+    for seat in [1, 2] {
+        let snapshot = command(&mut room, seat, "SYNC RESULTS ANIM", mid);
+        assert!(snapshot.contains("RESULTS P 5500\nDEFEATSCENE 2 4 2\n"));
+        assert!(!snapshot.contains("RESULTROW "));
+    }
+    let end = now + Duration::from_secs(11);
+    for seat in [1, 2] {
+        let snapshot = command(&mut room, seat, "SYNC RESULTS ANIM", end);
+        assert!(snapshot.contains("RESULTS D 10000\nDEFEATSCENE 2 4 2\n"));
+        assert!(snapshot.contains("RESULTROW 2 4775657374 10 0 0\n"));
+    }
+}
+
+#[test]
+fn stage_clear_keeps_run_totals_and_credits_burn_to_departed_player() {
+    let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-two-key", "guest-two-id", "-", now).unwrap();
+    join(&mut room, 3, "guest-three-key", "guest-three-id", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+    room.run.as_mut().unwrap().stages.truncate(2);
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 7", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 DAMAGE 1 8", now), "OK\n");
+    room.member_mut(2).has_glacial_epoch = true;
+    assert_eq!(
+        command(&mut room, 2, "M 1 ICECAST 9 20 40 1", now),
+        "ICECASTED 9\n"
+    );
+    assert_eq!(command(&mut room, 1, "M 1 GIFT 1 2", now), "GIFTED 1\n");
+    assert_eq!(
+        command(
+            &mut room,
+            2,
+            "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 BURN 0 0 250 9 10 0 20 2",
+            now
+        ),
+        "BREACHED 1\n"
+    );
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    let delivery = command(&mut room, 3, "SYNC RESULTS", now);
+    assert!(delivery.contains("ZOMBIE 2 1 "));
+    assert!(!delivery.contains("SUN 1 1 80\n"));
+    assert_eq!(command(&mut room, 1, "M 1 ACKR 1", now), "OK\n");
+    assert_eq!(
+        command(&mut room, 1, "M 1 ICEDAMAGE 1 2 8 6", now),
+        "RETRY\n"
+    );
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 1, "M 1 ICEDAMAGE 1 2 9 6", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 3, "M 1 ACKZ 2 1", now), "OK\n");
+    assert_eq!(
+        command(&mut room, 3, "M 1 BURNDAMAGE 1 2 1 20 1 4", now),
+        "RETRY\n"
+    );
+    assert_eq!(
+        command(&mut room, 3, "M 1 BURNDAMAGE 1 2 1 20 2 10", now),
+        "RETRY\n"
+    );
+    for damage in [4, 4, 3, 6] {
+        assert_eq!(
+            command(
+                &mut room,
+                3,
+                &format!("M 1 BURNDAMAGE 1 2 1 20 2 {damage}"),
+                now
+            ),
+            "OK\n"
+        );
+    }
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 9", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "M 1 CLEAR 1 1 0", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", now);
+    assert!(snapshot.contains("RESULTS S 2500\n"));
+    assert!(!snapshot.contains("RESULTROW "));
+
+    let next = now + Duration::from_millis(2500);
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", next);
+    assert!(snapshot.contains("ROOM L 2 "));
+    assert!(snapshot.contains("RESULTCAP 1 0\n"));
+    for seat in [1, 3] {
+        assert_eq!(command(&mut room, seat, "LOAD 2", next), "OK\n");
+    }
+    for seat in [1, 3] {
+        let tiers: Vec<_> = room
+            .member(seat)
+            .augments
+            .iter()
+            .map(|slot| slot.tier)
+            .collect();
+        for (index, tier) in tiers.into_iter().enumerate() {
+            let draft = format!("AUGMENT 2 {} {tier} 1 0 3 -", index + 1);
+            assert_eq!(command(&mut room, seat, &draft, next), "OK\n");
+        }
+        assert_eq!(command(&mut room, seat, "PICK 2", next), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 999", next), "RETRY\n");
+    assert_eq!(command(&mut room, 1, "M 2 CLEAR 0 1 5", next), "OK\n");
+    assert_eq!(command(&mut room, 3, "M 2 CLEAR 0 1 2", next), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", next);
+    assert!(snapshot.contains("RESULTS V 10000\n"));
+    assert!(snapshot.contains(
+        "RESULTROW 1 486f7374 14 0 0\nRESULTROW 2 4775657374 20 0 0\nRESULTROW 3 4775657374 2 0 0\n"
+    ));
+}
+
+#[test]
 fn burn_credit_survives_two_hops_and_replay() {
     let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-two-key", "guest-two-id", "-", now).unwrap();
@@ -433,22 +673,55 @@ fn room_service_keeps_used_mower_rows_across_successive_defender_departures() {
     start(&mut room, now, &[2, 3]);
 
     assert_eq!(command(&mut room, 2, "M 1 MOWERS 2", now), "ERR SEAT\n");
-    assert_eq!(command(&mut room, 3, "M 1 MOWERS 32", now), "ERR INVALID\n");
+    assert_eq!(
+        command(&mut room, 3, "M 1 MOWERS 128", now),
+        "ERR INVALID\n"
+    );
     for _ in 0..2 {
-        assert_eq!(command(&mut room, 3, "M 1 MOWERS 4", now), "OK\n");
+        assert_eq!(command(&mut room, 3, "M 1 MOWERS 36", now), "OK\n");
     }
     assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 4 1 0 0\n"));
-    assert_eq!(command(&mut room, 2, "M 1 MOWERS 8", now), "OK\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 36 1 0 0 RESULTS ANIM MOWER 36\n"));
+    assert_eq!(command(&mut room, 2, "M 1 MOWERS 72", now), "OK\n");
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 12 1 0 0\n"));
+    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 108 1 0 0 RESULTS ANIM MOWER 108\n"));
 
+    room.run.as_mut().unwrap().stages.truncate(1);
     assert_eq!(command(&mut room, 1, "M 1 CLEAR 0", now), "OK\n");
     let next = now + Duration::from_secs(5);
     assert_eq!(command(&mut room, 1, "START", next), "OK\n");
     let snapshot = command(&mut room, 1, "SYNC", next);
     assert!(snapshot.contains("ROOM L 2 "));
-    assert!(snapshot.contains("room-id - R 0 1 0\n"));
+    assert!(snapshot.contains("room-id - R 0 1 0 0 RESULTS ANIM\n"));
+}
+
+#[test]
+fn room_service_advances_mowers_one_board_at_a_time() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "key-two", "guest-two", "-", now).unwrap();
+    join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
+    join(&mut room, 4, "key-four", "guest-four", "-", now).unwrap();
+    start(&mut room, now, &[2, 3, 4]);
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+
+    assert_eq!(command(&mut room, 4, "M 1 MOWERS 3", now), "OK\n");
+    assert!(command(&mut room, 4, "SYNC", now).contains(" MOWER 3\n"));
+    assert_eq!(command(&mut room, 3, "M 1 MOWER_EXIT 1", now), "OK\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 0\n"));
+
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 4, "M 1 MOWER_EXIT 1", now), "OK\n");
+    }
+    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 1\n"));
+    assert!(command(&mut room, 4, "SYNC", now).contains(" MOWER 2\n"));
+    assert_eq!(command(&mut room, 3, "M 1 MOWER_EXIT 1", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains(" MOWER 1\n"));
+
+    assert_eq!(command(&mut room, 1, "M 1 MOWER_EXIT 1", now), "OK\n");
+    assert_eq!(command(&mut room, 4, "M 1 MOWERS 3", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains(" MOWER 0\n"));
+    assert_eq!(command(&mut room, 4, "LEAVE", now), "LEFT\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 2\n"));
 }
 
 #[test]
@@ -619,7 +892,7 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
     }
     assert!(
         command(&mut room, 1, "SYNC", now + Duration::from_secs(36))
-            .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A 0 1 0\n")
+            .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A 0 1 0 0 RESULTS ANIM\n")
     );
     assert_eq!(
         room.handshake_v4(

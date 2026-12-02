@@ -12,7 +12,8 @@
 ├── protocol/          V3 原型与 V4 房间协议
 ├── config/            联机和新增界面的简体中文文案
 ├── docs/              架构、开发、游玩和汉化文档
-├── scripts/           Windows 构建、启动和资源准备脚本
+├── Tools/             Windows 批处理入口
+│   └── Scripts/       构建、启动、迁移和资源准备脚本
 ├── build/windows/     本地 CMake 构建输出
 ├── release/           本地一键发布产物
 └── local/             本机资源、存档和 Android 资源导入 ZIP
@@ -53,13 +54,13 @@ constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
 
 构建脚本支持 Visual Studio 2022 和 2026，使用对应的 MSVC x64、CMake 和 vcpkg。已有 `build/windows/CMakeCache.txt` 时沿用其中的生成器，新目录优先使用已安装的 VS2026。缓存来自当前不可用的生成器时，先将旧的 `build/windows/` 目录移到别处，再重新运行脚本。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
 
-从仓库根目录执行 `scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
+从仓库根目录执行 `.\Tools\Scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
 
 Release 同时构建独立公网服务端，Cargo 产物位于 `server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe`。需要部署或联调公网 Windows 与 Android 客户端时，使用[公网托管服务部署与验收](hosted-online-deployment.md)。
 
 ## 运行 Rust 接力原型
 
-双击 [Verify-Relay.bat](../Verify-Relay.bat) 会先执行 Rust 测试，再运行离线双座位演示。离线演示应显示拾取一枚阳光后余额从 `0` 增至 `80`，最后输出 `Victory`。也可以用 `Verify-Relay.bat --test-only` 完成测试和演示后直接结束，跳过双开提示。
+双击 [Verify-Relay.bat](../Tools/Verify-Relay.bat) 会先执行 Rust 测试，再运行离线双座位演示。离线演示应显示拾取一枚阳光后余额从 `0` 增至 `80`，最后输出 `Victory`。也可以用 `.\Tools\Verify-Relay.bat --test-only` 完成测试和演示后直接结束，跳过双开提示。
 
 从仓库根目录运行。Windows 上可使用已配置 Rust 的 Visual Studio Developer PowerShell。
 
@@ -72,9 +73,9 @@ cargo test --offline --manifest-path server/Cargo.toml
 
 ## 单台 Windows PC 双开
 
-正式房间流程可用 [Play-Lobby-Dual.bat](../Play-Lobby-Dual.bat) 双开验证。两个窗口使用独立存档。一端在大厅建房，另一端发现并加入，完整操作见[局域网联机](playing.md#局域网联机)。
+正式房间流程可用 [Play-Lobby-Dual.bat](../Tools/Play-Lobby-Dual.bat) 双开验证。两个窗口使用独立存档。一端在大厅建房，另一端发现并加入，完整操作见[局域网联机](playing.md#局域网联机)。
 
-重新编译 Windows 客户端后，在 [Verify-Relay.bat](../Verify-Relay.bat) 中按 `Y`，会在 `127.0.0.1:27015` 启动服务端并启动两个客户端，自动加入同一场对局。也可从仓库根目录运行 `./scripts/Run-Relay.ps1`。两个窗口分别用 `local/relay-test/seat-1/` 和 `seat-2/` 保存数据。重开前关闭两个客户端及服务端窗口。
+先构建 Windows Release，再在 [Verify-Relay.bat](../Tools/Verify-Relay.bat) 中按 `Y`，会用 Release 目录下同批构建的客户端和房间服务在 `127.0.0.1:27015` 启动 V3 对局。也可从仓库根目录运行 `./Tools/Scripts/Run-Relay.ps1`。两个窗口分别用 `local/relay-test/seat-1/` 和 `seat-2/` 保存数据。重开前关闭两个客户端及服务端窗口。
 
 | 操作 | 观察 |
 | --- | --- |
@@ -97,7 +98,7 @@ $repo = (Get-Location).Path
 
 ## V3 原型近端联调
 
-单机三开可运行 `./scripts/Run-Relay.ps1 -Players 3`。在座位 1 按座位 2 头像旁的 `F8`，确认 2 的草坪出现相应阳光，座位 3 没有这笔掉落。服务端及所有游戏窗口要使用同版本。
+单机三开可运行 `./Tools/Scripts/Run-Relay.ps1 -Players 3`。在座位 1 按座位 2 头像旁的 `F8`，确认 2 的草坪出现相应阳光，座位 3 没有这笔掉落。服务端及所有游戏窗口要使用同版本。
 
 V3 调试路径也可以跨两台 Windows 电脑验证。各自准备新编译的客户端和资源，接入同一个可信局域网。仅开服电脑需要 Rust。在开服电脑的项目根目录执行下面的命令。
 
@@ -110,8 +111,8 @@ cargo run --offline --manifest-path server/Cargo.toml -- --listen 0.0.0.0:27015
 用 `ipconfig` 查开服电脑的局域网 IPv4。将下面的 `192.168.1.20` 换成实际地址。开服电脑另开窗口执行第一条，另一台电脑执行第二条。
 
 ```powershell
-.\scripts\Run-Relay.ps1 -Seat 1 -ServerAddress 127.0.0.1
-.\scripts\Run-Relay.ps1 -Seat 2 -ServerAddress 192.168.1.20
+.\Tools\Scripts\Run-Relay.ps1 -Seat 1 -ServerAddress 127.0.0.1
+.\Tools\Scripts\Run-Relay.ps1 -Seat 2 -ServerAddress 192.168.1.20
 ```
 
 若无法加入，检查双方网络能否互访，以及主机的专用网络防火墙是否允许服务端监听的 TCP 端口。保留两个游戏进程时，短暂断线可自动重连。每次开服承载一局，重开时重新启动服务端和两个客户端。

@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 from PIL import Image, ImageFont
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 COMPAT = runpy.run_path(str(ROOT / "client/scripts/make-compat-overrides.py"))
 
 

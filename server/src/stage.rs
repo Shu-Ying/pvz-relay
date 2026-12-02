@@ -32,7 +32,9 @@ pub const MAX_DIFFICULTY: u8 = 3;
 pub const MAX_MOWER_MASK: u8 = 0x7F;
 pub const YETI_MAX_PER_RUN: u8 = 3;
 pub const MAX_LEVEL: usize = 6;
-pub const STANDARD_LEVEL_REQUIREMENTS: [u32; 5] = [3_000, 4_000, 5_000, 6_000, 7_000];
+pub const FAST_LEVEL_REQUIREMENTS: [u32; 5] = [800, 1_100, 1_500, 1_800, 2_300];
+pub const NORMAL_LEVEL_REQUIREMENTS: [u32; 5] = [2_500, 3_500, 4_500, 5_500, 6_000];
+pub const HARD_LEVEL_REQUIREMENTS: [u32; 5] = [3_000, 4_000, 5_000, 6_000, 7_000];
 pub const EXTREME_LEVEL_REQUIREMENTS: [u32; 5] = [4_800, 6_200, 7_800, 9_400, 10_800];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +97,10 @@ impl Difficulty {
 
     pub fn level_requirements(self) -> [u32; 5] {
         match self {
+            Self::Fast => FAST_LEVEL_REQUIREMENTS,
+            Self::Normal => NORMAL_LEVEL_REQUIREMENTS,
+            Self::Hard => HARD_LEVEL_REQUIREMENTS,
             Self::Extreme => EXTREME_LEVEL_REQUIREMENTS,
-            Self::Fast | Self::Normal | Self::Hard => STANDARD_LEVEL_REQUIREMENTS,
         }
     }
 
@@ -475,6 +479,8 @@ mod tests {
         assert_eq!(Difficulty::Normal.stage_clear_augment_picks(), 2);
         assert_eq!(Difficulty::Hard.stage_clear_augment_picks(), 1);
         assert_eq!(Difficulty::Extreme.stage_clear_augment_picks(), 1);
+        assert_eq!(Difficulty::Fast.max_experience(), 7_500);
+        assert_eq!(Difficulty::Normal.max_experience(), 22_000);
         assert_eq!(Difficulty::Hard.max_experience(), 25_000);
         assert_eq!(Difficulty::Extreme.max_experience(), 39_000);
         assert_eq!(kill_experience(ZOMBIE_NORMAL), Some(10));

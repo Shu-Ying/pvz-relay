@@ -13,7 +13,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 PATCH_NAME = "v1.2.0.1096_Steam_CN_V2_Offline"
 FONT_NAME = "方正少儿_GBK.ttf"
 ANDROID_KEYSTORE = Path("local/signing/pvz-relay-release.p12")
@@ -107,13 +107,14 @@ def copy_assets(root, stage, args):
         profiles = Path(appdata) / "io.github.wszqkzqk/PvZPortable" if appdata else None
         if profiles and profiles.is_dir():
             copy_local(profiles, assets / "local/migration-saves/PvZPortable")
-        if (root / "local/relay-test").is_dir():
-            copy_local(root / "local/relay-test", assets / "local/relay-test")
+        for rel in ("local/play-chinese", "local/relay-test", "local/augment-test"):
+            if (root / rel).is_dir():
+                copy_local(root / rel, assets / rel)
 
 
 def pack(args):
     root = args.root.resolve()
-    if not (root / "scripts/Migrate-Workspace.py").is_file():
+    if not (root / "Tools/Scripts/Migrate-Workspace.py").is_file():
         raise ValueError(f"Expected a PVZ source checkout: {root}")
     folder = "migration-signed" if args.include_android_signing else "migration"
     output = (args.output or root / "dist" / folder).resolve()
@@ -121,16 +122,18 @@ def pack(args):
         raise ValueError("Choose an output under the project's ignored dist directory or outside the workspace")
     output.mkdir(parents=True, exist_ok=True)
     helpers = (
-        (root / "Restore-Migration.bat", "Restore-Migration.bat"),
-        (root / "scripts/Migrate-Workspace.py", "Migrate-Workspace.py"),
+        root / "Tools/Restore-Migration.bat",
+        root / "Tools/Scripts/Migrate-Workspace.py",
     )
-    for path, name in helpers:
-        target = output / name
-        if target.exists() and target.read_bytes() != path.read_bytes():
-            raise ValueError(f"Different restore helper already exists: {target}")
+    package_name = f"pvz-migration-{datetime.now():%Y%m%d-%H%M%S-%f}"
+    destination = output / package_name
+    archive_name = package_name + ".zip"
 
     with tempfile.TemporaryDirectory(prefix=".pvz-migration-", dir=output) as temp:
-        stage = Path(temp)
+        stage = Path(temp) / "workspace"
+        stage.mkdir()
+        package = Path(temp) / "package"
+        package.mkdir()
         gitlink = git_text(root, "ls-files", "--stage", "--", "client").split()
         if len(gitlink) != 4 or gitlink[0] != "160000" or gitlink[2:] != ["0", "client"]:
             raise ValueError("Expected a single client submodule index entry")
@@ -142,17 +145,15 @@ def pack(args):
         }
         (stage / "migration.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         copy_assets(root, stage, args)
-        archive_name = f"pvz-migration-{datetime.now():%Y%m%d-%H%M%S-%f}.zip"
-        temporary_zip = stage / archive_name
-        with ZipFile(temporary_zip, "x", compression=ZIP_DEFLATED, compresslevel=3) as archive:
+        with ZipFile(package / archive_name, "x", compression=ZIP_DEFLATED, compresslevel=3) as archive:
             for file in sorted(stage.rglob("*")):
-                if file.is_file() and file != temporary_zip:
+                if file.is_file():
                     archive.write(file, file.relative_to(stage).as_posix())
-        for path, name in helpers:
-            shutil.copy2(path, output / name)
-        temporary_zip.rename(output / archive_name)
+        for path in helpers:
+            shutil.copy2(path, package / path.name)
+        package.rename(destination)
 
-    print(f"Move these three files together to the new computer: {output}")
+    print(f"Move these three files together to the new computer: {destination}")
     print(archive_name)
     print("Restore-Migration.bat")
     print("Migrate-Workspace.py")

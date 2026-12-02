@@ -120,8 +120,8 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 **Rust 验证入口**为 `cargo test --manifest-path server/Cargo.toml --locked --target x86_64-pc-windows-msvc --all-features`。
 
-1. **构建端**按[中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)更新本地资源。Windows 从仓库根目录运行 `./scripts/Build-Windows.ps1 -Configuration Release`。
-2. **Android 构建端**配置 SDK、NDK、独立的 Android vcpkg 和项目签名，并执行 `rustup target add aarch64-linux-android`。生成 `local/zh-CN/` 后，从仓库根目录双击 [Build-Android.bat](../Build-Android.bat)。产物为 `client/android/app/build/outputs/apk/release/app-release.apk`，已内置简体中文游戏资源，首次启动会自动解包。 [资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)
+1. **构建端**按[中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)更新本地资源。Windows 从仓库根目录运行 `./Tools/Scripts/Build-Windows.ps1 -Configuration Release`。
+2. **Android 构建端**配置 SDK、NDK、独立的 Android vcpkg 和项目签名，并执行 `rustup target add aarch64-linux-android`。生成 `local/zh-CN/` 后，从仓库根目录双击 [Build-Android.bat](../Tools/Build-Android.bat)。产物为 `client/android/app/build/outputs/apk/release/app-release.apk`，已内置简体中文游戏资源，首次启动会自动解包。 [资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)
 3. **服务部署端**按前面的部署步骤启动测试实例。两端先在服务器列表选择测试实例，切换主服后再检查默认地址。
 
 Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次使用显示内置主服。通过大厅的服务器列表增删改条目，用户删除所有条目后可重新添加。示例供核对配置格式。

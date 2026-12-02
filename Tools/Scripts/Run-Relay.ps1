@@ -20,14 +20,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $client = if ($ClientExe) {
     (Resolve-Path -LiteralPath $ClientExe).Path
 } else {
     Join-Path $root 'build\windows\Release\pvz-portable.exe'
 }
 if (-not (Test-Path -LiteralPath $client -PathType Leaf)) {
-    throw 'Build the Windows client first with scripts/Build-Windows.ps1.'
+    throw 'Run Tools/Build-Windows.bat first.'
 }
 
 $address = [Net.IPAddress]::None
@@ -51,15 +51,12 @@ $localMatch = $PSCmdlet.ParameterSetName -eq 'Local'
 $processes = @()
 try {
     if ($localMatch) {
-        $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
-        $cargoExe = if ($cargo) { $cargo.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
-        if (-not (Test-Path -LiteralPath $cargoExe -PathType Leaf)) { throw 'Cargo was not found.' }
-        $target = Join-Path $root 'server\target'
-        & $cargoExe build --offline --manifest-path (Join-Path $root 'server\Cargo.toml') --target-dir $target
-        if ($LASTEXITCODE -ne 0) { throw 'The Rust build failed.' }
-
-        $serverExe = Join-Path $target 'debug\pvz-relay-prototype.exe'
-        $server = Start-Process -FilePath $serverExe -WorkingDirectory $root -PassThru `
+        $buildDir = Split-Path -Parent $client
+        $serverExe = Join-Path $buildDir 'pvz-relay-prototype.exe'
+        if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) {
+            throw "The matching LAN service is missing from $buildDir. Run Tools/Build-Windows.bat first."
+        }
+        $server = Start-Process -FilePath $serverExe -WorkingDirectory $buildDir -PassThru `
             -ArgumentList '--listen', "127.0.0.1:$Port", '--seats', $Players
         $processes += $server
 

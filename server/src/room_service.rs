@@ -8,11 +8,16 @@ use crate::stage::{
     build_run_stages, generate_stage_waves, kill_experience, roll_yeti_event,
 };
 
+use results::{
+    DEFEAT_REPORT_WINDOW, DEFEAT_SCENE_DISPLAY, FinishReport, RUN_RESULTS_DISPLAY, RunResults, STAGE_CLEAR_DISPLAY,
+};
 use v4::RoomCommand;
 
 #[cfg(test)]
 #[path = "room_service_tests.rs"]
 mod tests;
+#[path = "room_service_results.rs"]
+mod results;
 #[path = "room_service_transport.rs"]
 mod transport;
 #[path = "room_service_v4.rs"]
@@ -26,7 +31,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "7";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "8";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -171,6 +176,8 @@ struct Member {
     notice: Option<RoomError>,
     progress: Option<PlayerProgress>,
     burn_credits: BTreeMap<(u64, BreachId), i8>,
+    results_capable: bool,
+    defeat_scene_capable: bool,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -186,6 +193,7 @@ struct AugmentDraft {
     status: u8,
     selected: String,
     candidates: Vec<String>,
+    rewards: Vec<(u8, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,6 +206,7 @@ struct IceCast {
 
 struct RunState {
     stages: Vec<StageConfig>,
+    results: RunResults,
     stage_index: usize,
     waves: Vec<Vec<u32>>,
     yeti_spawned: u8,
@@ -271,6 +280,7 @@ pub struct RoomState {
     ice_cast_receipts: BTreeMap<BreachId, IceCast>,
     augment_tiers: [u8; 6],
     used_mower_rows: u8,
+    mowing_seats: [Option<SeatId>; 7],
     last_load_timeout: Option<u64>,
     swaps: Vec<(SeatId, SeatId)>,
     kicked_identities: BTreeSet<String>,
@@ -295,6 +305,7 @@ impl RoomState {
             ice_cast_receipts: BTreeMap::new(),
             augment_tiers: [0; 6],
             used_mower_rows: 0,
+            mowing_seats: [None; 7],
             last_load_timeout: None,
             swaps: Vec::new(),
             kicked_identities: BTreeSet::new(),
@@ -398,6 +409,8 @@ impl RoomState {
         member.last_traffic = now;
         member.disconnected_at = None;
         member.hosted_resume_until = None;
+        member.results_capable = false;
+        member.defeat_scene_capable = false;
         if let Some(combat) = &mut self.combat {
             combat
                 .set_match_online(seat, true)
@@ -432,11 +445,17 @@ impl RoomState {
         let host = self.member(seat).host;
         match command {
             RoomCommand::Ping => return Ok("PONG\n".into()),
-            RoomCommand::Sync => {
+            RoomCommand::Sync(results, defeat_scene) => {
                 if let Some(notice) = self.member_mut(seat).notice.take() {
                     return Err(notice);
                 }
-                return Ok(self.sync(seat));
+                if results {
+                    self.enable_results_for(seat);
+                }
+                if defeat_scene {
+                    self.member_mut(seat).defeat_scene_capable = true;
+                }
+                return Ok(self.sync(seat, results, defeat_scene, now));
             }
             RoomCommand::AckBurnCredit(match_id, from, sequence) => {
                 let match_id = match_id.parse().map_err(|_| "INVALID")?;
@@ -581,6 +600,31 @@ impl RoomState {
                 self.member_mut(seat).picked = true;
                 self.begin_pending_battle(now);
             }
+            RoomCommand::TestHex(id, flags) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing
+                    || self.settings.port.is_none()
+                    || self.settings.name != "4865782054657374" // Wire encoding of "Hex Test".
+                {
+                    return Err("INVALID");
+                }
+                let flags = flags
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|flags| *flags <= 7)
+                    .ok_or("INVALID")?;
+                let member = self.member_mut(seat);
+                if member.picked
+                    && (member.has_colony_resonance != (flags & 1 != 0)
+                        || member.has_absolute_zero != (flags & 2 != 0)
+                        || member.has_glacial_epoch != (flags & 4 != 0))
+                {
+                    return Err("INVALID");
+                }
+                member.has_colony_resonance = flags & 1 != 0;
+                member.has_absolute_zero = flags & 2 != 0;
+                member.has_glacial_epoch = flags & 4 != 0;
+            }
             RoomCommand::Augment(id, fields) => {
                 self.require_match(id)?;
                 if self.phase != Phase::Choosing {
@@ -601,6 +645,9 @@ impl RoomState {
                 self.return_to_waiting(false);
             }
             RoomCommand::Match(id, combat) => {
+                if let Some(reply) = self.handle_results_command(seat, id, combat, now) {
+                    return Ok(reply);
+                }
                 self.require_match(id)?;
                 if !matches!(
                     self.phase,
@@ -621,7 +668,26 @@ impl RoomState {
                         .ok()
                         .filter(|rows| *rows <= MAX_MOWER_MASK)
                         .ok_or("INVALID")?;
+                    if self.phase == Phase::Playing {
+                        let started = rows & !self.used_mower_rows;
+                        for (slot, owner) in self.mowing_seats.iter_mut().enumerate() {
+                            if started & (1 << slot) != 0 {
+                                *owner = Some(seat);
+                            }
+                        }
+                    }
                     self.used_mower_rows |= rows;
+                    return Ok("OK\n".into());
+                }
+                if let ["MOWER_EXIT", rows] = combat {
+                    let rows = rows
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|rows| *rows <= MAX_MOWER_MASK)
+                        .ok_or("INVALID")?;
+                    if self.phase == Phase::Playing {
+                        self.advance_mowers(seat, rows);
+                    }
                     return Ok("OK\n".into());
                 }
                 if let ["KILL", sequence, kind] = combat {
@@ -838,6 +904,9 @@ impl RoomState {
         }
         self.run = Some(RunState {
             stages,
+            results: RunResults::new(self.members.iter().enumerate().filter_map(|(index, member)| {
+                member.as_ref().map(|member| (index + 1, member.name.clone(), member.results_capable))
+            })),
             stage_index: 0,
             waves: Vec::new(),
             yeti_spawned: 0,
@@ -866,6 +935,7 @@ impl RoomState {
         let stage_participants = active_seats.len().max(1);
         let (stage_cfg, yeti_event, pending_yeti, pending_lightning) = {
             let run = self.run.as_mut().expect("active run");
+            run.results.prepare_stage();
             let stage_cfg = run.current_stage();
             run.waves = generate_stage_waves(&stage_cfg, difficulty.config(), &mut rng);
             let yeti_event = roll_yeti_event(
@@ -963,6 +1033,7 @@ impl RoomState {
         }
         self.match_id += 1;
         self.ice_cast_receipts.clear();
+        self.mowing_seats.fill(None);
         self.combat = Some(combat);
         self.phase = Phase::Loading(now + LOAD_TIMEOUT);
     }
@@ -1006,6 +1077,7 @@ impl RoomState {
         self.run = None;
         self.augment_tiers = [0; 6];
         self.used_mower_rows = 0;
+        self.mowing_seats.fill(None);
         self.phase = Phase::Waiting;
     }
 
@@ -1031,16 +1103,30 @@ impl RoomState {
             self.return_to_waiting(false);
         } else if self.combat.is_some() {
             self.update_result(now);
+            self.update_defeat_report(now);
         }
     }
 
     fn remove_member(&mut self, seat: SeatId) {
         self.members[seat - 1] = None;
+        self.advance_mowers(seat, MAX_MOWER_MASK);
         self.clear_swap_for(seat);
         if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
             && let Some(combat) = &mut self.combat
         {
             combat.remove_seat(seat).expect("known seat");
+        }
+    }
+
+    fn advance_mowers(&mut self, seat: SeatId, rows: u8) {
+        let previous = self.members[..seat - 1]
+            .iter()
+            .rposition(Option::is_some)
+            .map(|index| index + 1);
+        for (slot, owner) in self.mowing_seats.iter_mut().enumerate() {
+            if rows & (1 << slot) != 0 && *owner == Some(seat) {
+                *owner = previous;
+            }
         }
     }
 
@@ -1064,10 +1150,9 @@ impl RoomState {
     }
 
     fn finish(&mut self, now: Instant, result: char) {
-        self.combat
-            .as_mut()
-            .expect("active match")
-            .close_pending_gifts();
+        let combat = self.combat.as_mut().expect("active match");
+        combat.close_pending_gifts();
+        self.run.as_mut().expect("active run").results.count_confirmed_support(combat);
         if result == 'V' {
             for member in self.members.iter_mut().flatten() {
                 member
@@ -1085,8 +1170,32 @@ impl RoomState {
                 }
             }
         }
+        let results = &mut self.run.as_mut().expect("active run").results;
+        let negotiated = results.use_enhanced_finish();
+        let (display, report) = match (negotiated, result) {
+            (true, 'V') if self.has_next_stage() => (STAGE_CLEAR_DISPLAY, Some(FinishReport::StageClear)),
+            (true, 'V') => (RUN_RESULTS_DISPLAY, Some(FinishReport::Terminal)),
+            (true, 'D') => {
+                let seats = self.result_capable_online_seats();
+                let scene = self.combat.as_ref().and_then(Room::defeat_zombie).is_some()
+                    && self.members.iter().flatten().all(|member| member.defeat_scene_capable);
+                if scene {
+                    self.run.as_mut().expect("active run").results.defeat_scene_until = Some(now + DEFEAT_SCENE_DISPLAY);
+                    (DEFEAT_SCENE_DISPLAY + RUN_RESULTS_DISPLAY, Some(FinishReport::AwaitingDamage {
+                        until: now + DEFEAT_REPORT_WINDOW, seats,
+                    }))
+                } else if seats == 0 {
+                    (RUN_RESULTS_DISPLAY, Some(FinishReport::Terminal))
+                } else {
+                    let until = now + DEFEAT_REPORT_WINDOW;
+                    (DEFEAT_REPORT_WINDOW + RUN_RESULTS_DISPLAY, Some(FinishReport::AwaitingDamage { until, seats }))
+                }
+            }
+            _ => (FINISH_DISPLAY, None),
+        };
+        self.run.as_mut().expect("active run").results.finish = report;
         self.phase = Phase::Finished {
-            until: now + FINISH_DISPLAY,
+            until: now + display,
             result,
         };
     }
@@ -1136,6 +1245,7 @@ impl RoomState {
             }
         }
         self.tick_lightning(now);
+        self.update_defeat_report(now);
         if self.settings.port.is_none() {
             self.tick_hosted(now);
             return;
@@ -1295,6 +1405,7 @@ impl RoomState {
         self.kicked_connections.remove(&connection);
         if let Some(seat) = self.connection_seat(connection) {
             self.mark_offline(seat, now);
+            self.update_defeat_report(now);
         }
     }
 
@@ -1446,6 +1557,8 @@ fn prepare_member(
         notice: None,
         progress: None,
         burn_credits: BTreeMap::new(),
+        results_capable: false,
+        defeat_scene_capable: false,
     })
 }
 
