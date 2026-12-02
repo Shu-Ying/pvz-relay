@@ -32,7 +32,7 @@ impl Default for FileSettings {
             spectate_per_viewer_bytes_per_sec: 128 * 1024,
             spectate_global_bytes_per_sec: 1024 * 1024,
             spectate_publish_bytes_per_sec: 128 * 1024,
-            spectate_publish_max_fps: 30,
+            spectate_publish_max_fps: 60,
             empty_room_ttl_seconds: 30,
         }
     }

@@ -11,7 +11,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 
 use crate::room_service::{MemberProfile, RoomAdmission, RoomSettings};
 
-use super::{config::Settings, rooms::Rooms};
+use super::{config::Settings, protocol::VERSION, rooms::Rooms};
 
 #[test]
 fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
@@ -92,14 +92,14 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
     let health: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(
         health,
-        json!({"status":"ok", "protocol_version":2, "requires_password":true, "spectate_enabled":false})
+        json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false})
     );
 
     let url = format!("ws://{address}/game");
     let mut wrong = Peer::connect(&url).await;
     assert_eq!(
         wrong
-            .request(json!({"type":"hello", "protocol_version":2, "server_password":"wrong"}))
+            .request(json!({"type":"hello", "protocol_version":VERSION, "server_password":"wrong"}))
             .await["code"],
         "SERVER_PASSWORD"
     );
@@ -199,10 +199,10 @@ impl Peer {
         let mut peer = Self::connect(url).await;
         let reply = peer
             .request(
-                json!({"type":"hello", "protocol_version":2, "server_password":"server-secret"}),
+                json!({"type":"hello", "protocol_version":VERSION, "server_password":"server-secret"}),
             )
             .await;
-        assert_eq!(reply, json!({"type":"hello", "protocol_version":2, "join_resume_token":true}));
+        assert_eq!(reply, json!({"type":"hello", "protocol_version":VERSION, "join_resume_token":true}));
         peer
     }
 

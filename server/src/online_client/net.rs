@@ -29,7 +29,7 @@ use url::{Host, Position, Url};
 
 use super::settings::{normalize_address, private_ip};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 4;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;

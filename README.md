@@ -42,6 +42,8 @@ git clone https://github.com/microsoft/vcpkg.git .\local\vcpkg
 
 Windows 与 Android 构建和独立服务部署见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。Windows 单独编译可继续双击 [Build-Windows.bat](Build-Windows.bat)。GitHub Actions 的公开构建由玩家自行导入游戏资源。
 
+只编译 Android 时，配置好 Android 工具链和下文的发布签名，并生成 `local/zh-CN/`，再双击 [Build-Android.bat](Build-Android.bat)，或在仓库根目录运行 `.\scripts\Build-Android.ps1`。脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `client/android/app/build/outputs/apk/release/app-release.apk`。安装后首次启动会自动解包。
+
 ## Android 发布签名
 
 正式包名为 `io.github.shuying.pvzrelay`，调试包名为 `io.github.shuying.pvzrelay.debug`。两者可以同机安装，旧包的存档仍在旧应用目录。两个构建都必须配置签名，并使用同一把项目密钥。

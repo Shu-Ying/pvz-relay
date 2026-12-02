@@ -265,7 +265,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
         )),
         [
             "JOIN",
-            "5",
+            crate::room_service::ROOM_HANDSHAKE_VERSION,
             room_id,
             resume_token,
             identity,
@@ -283,7 +283,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             },
             Some(room_id),
         )),
-        ["RESUME", "5", room_id, resume_token] => Ok((
+        ["RESUME", crate::room_service::ROOM_HANDSHAKE_VERSION, room_id, resume_token] => Ok((
             Request::Resume {
                 room_id,
                 resume_token,

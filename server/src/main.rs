@@ -74,6 +74,9 @@ fn sample_zombie() -> Zombie {
         chilled_ticks: 90,
         freeze_meter_bp: 0,
         freeze_immune_ticks: 0,
+        shield_hp: 0,
+        flags: 0,
+        burn: None,
     }
 }
 
@@ -267,12 +270,12 @@ mod tests {
     #[test]
     fn an_unsupported_zombie_leaves_the_delivery_queue_unchanged() {
         let mut room = Room::new(&[5, 5]).unwrap();
-        let pole_vaulter = Zombie {
-            kind: 3,
+        let bungee = Zombie {
+            kind: 20, // ZOMBIE_BUNGEE cannot breach the left line
             ..sample_zombie()
         };
         assert_eq!(
-            room.report_breach(breach(1, 1), pole_vaulter),
+            room.report_breach(breach(1, 1), bungee),
             Err(Error::InvalidZombie)
         );
         assert!(room.pending(2).unwrap().is_empty());
@@ -399,9 +402,12 @@ mod tests {
             seat: 1,
             sequence: 3,
         };
-        let offered_drop = room.gift_sun(offered, 2).unwrap();
+        let now = std::time::Instant::now();
+        let offered_drop = room.gift_sun_at(offered, 2, now).unwrap();
         assert_eq!(room.pending_sun(2), Ok(vec![offered_drop]));
-        let held_drop = room.gift_sun(held, 2).unwrap();
+        let held_drop = room
+            .gift_sun_at(held, 2, now + std::time::Duration::from_secs(3))
+            .unwrap();
         room.set_pause(1, Pause::Manual, true).unwrap();
         assert!(room.pending_sun(2).unwrap().is_empty());
         assert_eq!(room.gift_sun(held, 2), Ok(held_drop));

@@ -30,7 +30,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
   "spectate_per_viewer_bytes_per_sec": 131072,
   "spectate_global_bytes_per_sec": 1048576,
   "spectate_publish_bytes_per_sec": 131072,
-  "spectate_publish_max_fps": 30
+  "spectate_publish_max_fps": 60
 }
 ```
 
@@ -41,7 +41,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
-| `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 30。 |
+| `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 60。现有配置显式设为 30 时，改成 60 并重启服务后生效。 |
 
 字节率必须为正整数。出站限额包含每个二进制快照的 18 字节应用头，按实发的每份副本计费，允许最多一个最大帧的突发额度。测量时扣除 WebSocket、TLS、TCP 开销和控制消息。每帧上传载荷上限为 32,956 字节，受发布与出站预算共同限制。出站预算必须容纳应用头和载荷，预算过小时装不下实际快照。
 
@@ -49,7 +49,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 .\pvz-relay-server.exe
 ```
 
-切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=2`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=4`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
 ## Caddy、HTTPS 与防火墙
 
@@ -79,7 +79,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 | `type` | 字段和响应 |
 | --- | --- |
-| `hello` | `protocol_version: 2`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
+| `hello` | `protocol_version: 4`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
 | `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
 | `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id` 和 `resume_token`。 |
 | `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id` 和 `resume_token`。 |
@@ -104,7 +104,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
 
 ```json
-{"type":"hello","protocol_version":2,"server_password":"replace-this-password"}
+{"type":"hello","protocol_version":4,"server_password":"replace-this-password"}
 {"type":"create","capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
 {"type":"join","room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
 {"type":"command","line":"SYNC"}
@@ -121,7 +121,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 **Rust 验证入口**为 `cargo test --manifest-path server/Cargo.toml --locked --target x86_64-pc-windows-msvc --all-features`。
 
 1. **构建端**按[中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)更新本地资源。Windows 从仓库根目录运行 `./scripts/Build-Windows.ps1 -Configuration Release`。
-2. **Android 构建端**配置 SDK、NDK、独立的 Android vcpkg 和项目签名，并执行 `rustup target add aarch64-linux-android`。从 `client/android/` 运行 `./gradlew.bat :app:assembleRelease --no-daemon --no-configuration-cache -PusePrebuiltLibs=false`。要在 APK 内置资源，再传 `-PpvzGameResources=<本地中文资源绝对路径>`。产物为 `app/build/outputs/apk/release/app-release.apk`。
+2. **Android 构建端**配置 SDK、NDK、独立的 Android vcpkg 和项目签名，并执行 `rustup target add aarch64-linux-android`。生成 `local/zh-CN/` 后，从仓库根目录双击 [Build-Android.bat](../Build-Android.bat)。产物为 `client/android/app/build/outputs/apk/release/app-release.apk`，已内置简体中文游戏资源，首次启动会自动解包。 [资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)
 3. **服务部署端**按前面的部署步骤启动测试实例。两端先在服务器列表选择测试实例，切换主服后再检查默认地址。
 
 Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次使用显示内置主服。通过大厅的服务器列表增删改条目，用户删除所有条目后可重新添加。示例供核对配置格式。

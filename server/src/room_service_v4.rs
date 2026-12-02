@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, time::Instant};
 
-use crate::{room::SeatId, room_wire::append_deliveries};
+use crate::{room::SeatId, room_wire::append_deliveries, stage::{Difficulty, MAX_DIFFICULTY}};
 
 use super::{
     AugmentDraft, MAX_NAME_BYTES, MAX_PASSWORD_BYTES, MemberProfile, Phase, RoomAdmission, RoomError,
@@ -10,6 +10,7 @@ use super::{
 pub(super) enum RoomCommand<'a> {
     Ping,
     Sync,
+    AckBurnCredit(&'a str, &'a str, &'a str),
     Close,
     Leave,
     Avatar(&'a str),
@@ -24,6 +25,7 @@ pub(super) enum RoomCommand<'a> {
     Load(&'a str),
     Pick(&'a str),
     Augment(&'a str, &'a [&'a str]),
+    Waves(&'a str),
     Cancel(&'a str),
     Match(&'a str, &'a [&'a str]),
     Unknown,
@@ -34,6 +36,7 @@ impl<'a> RoomCommand<'a> {
         match parts {
             ["PING"] => Self::Ping,
             ["SYNC"] => Self::Sync,
+            ["ACKBC", match_id, from, sequence] => Self::AckBurnCredit(match_id, from, sequence),
             ["CLOSE"] => Self::Close,
             ["LEAVE"] => Self::Leave,
             ["AVATAR", avatar] => Self::Avatar(avatar),
@@ -50,6 +53,7 @@ impl<'a> RoomCommand<'a> {
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
             ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
+            ["WAVES", id] => Self::Waves(id),
             ["CANCEL", id] => Self::Cancel(id),
             ["M", id, combat @ ..] => Self::Match(id, combat),
             _ => Self::Unknown,
@@ -85,7 +89,7 @@ impl RoomState {
         else {
             return Err("COMMAND");
         };
-        if *version != "5" {
+        if *version != super::ROOM_HANDSHAKE_VERSION {
             return Err("VERSION");
         }
         if *requested != self.id && (*mode != "JOIN" || *requested != "-") {
@@ -152,13 +156,20 @@ impl RoomState {
     }
 
     pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str]) -> Result<(), RoomError> {
-        let ["1", tier, revision, refreshes, status, selected, candidates @ ..] = fields else {
+        let [round, tier, revision, refreshes, status, selected, candidates @ ..] = fields else {
             return Err("INVALID");
         };
+        let round = round.parse::<usize>().map_err(|_| "INVALID")?;
         let revision = revision.parse::<u64>().map_err(|_| "INVALID")?;
         let refreshes = refreshes.parse::<u64>().map_err(|_| "INVALID")?;
         let status = status.parse::<u8>().map_err(|_| "INVALID")?;
-        if tier.parse::<u8>() != Ok(self.augment_tiers[0])
+        let Some(slot) = round
+            .checked_sub(1)
+            .and_then(|idx| self.member_mut(seat).augments.get_mut(idx))
+        else {
+            return Err("INVALID");
+        };
+        if tier.parse::<u8>() != Ok(slot.tier)
             || revision == 0
             || candidates.len() > 3
             || candidates.iter().enumerate().any(|(index, id)| {
@@ -179,7 +190,7 @@ impl RoomState {
             revision, refreshes, status, selected: (*selected).into(),
             candidates: candidates.iter().map(|id| (*id).to_owned()).collect(),
         };
-        let old = &mut self.member_mut(seat).augment;
+        let old = &mut slot.draft;
         if update.revision < old.revision || update == *old {
             return Ok(());
         }
@@ -198,8 +209,40 @@ impl RoomState {
         if !valid {
             return Err("INVALID");
         }
+        let tier = slot.tier;
         *old = update;
+        if status == 1 {
+            let member = self.member_mut(seat);
+            match (tier, *selected) {
+                (2, super::COLONY_RESONANCE_AUGMENT) => member.has_colony_resonance = true,
+                (2, super::ABSOLUTE_ZERO_AUGMENT) => member.has_absolute_zero = true,
+                (3, super::GLACIAL_EPOCH_AUGMENT) => member.has_glacial_epoch = true,
+                _ => {}
+            }
+        }
         Ok(())
+    }
+
+    pub(super) fn waves_reply(&self) -> String {
+        let mut reply = String::new();
+        if let Some(run) = &self.run {
+            for (index, wave) in run.waves.iter().enumerate() {
+                write!(reply, "WAVE {} ", index + 1).expect("string writer");
+                if wave.is_empty() {
+                    reply.push('-');
+                } else {
+                    for (j, zombie) in wave.iter().enumerate() {
+                        if j > 0 {
+                            reply.push(',');
+                        }
+                        write!(reply, "{zombie}").expect("string writer");
+                    }
+                }
+                reply.push('\n');
+            }
+        }
+        reply.push_str("OK\n");
+        reply
     }
 
     pub(super) fn sync(&mut self, seat: SeatId) -> String {
@@ -255,24 +298,82 @@ impl RoomState {
         )
         .expect("string writer");
         if let Some(progress) = &self.member(seat).progress {
-            let (level, experience) = progress.level_and_experience();
+            let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+            let (level, experience) = progress.level_and_experience(difficulty);
             write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
+            if self.phase == Phase::Playing && let Some(combat) = &self.combat {
+                write!(reply, " {}", combat.card_gift_seats()).expect("string writer");
+            }
         } else if self.used_mower_rows != 0 {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
         }
         reply.push('\n');
+        for (&(match_id, id), &source) in self.member(seat).burn_credits.iter().take(32) {
+            writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}", id.seat, id.sequence)
+                .expect("string writer");
+        }
+        if let Some(run) = &self.run {
+            let stage = run.current_stage();
+            let (yeti_wave, yeti_seat) = run
+                .yeti_event
+                .map_or((0, 0), |event| (event.wave_index, event.target_seat));
+            let plant_picks = self.member(seat).plant_picks;
+            let augment_rounds = self.member(seat).augments.len();
+            writeln!(
+                reply,
+                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                self.match_id,
+                run.stage_index + 1,
+                run.stages.len(),
+                stage.map as u8,
+                stage.map.rows(),
+                u8::from(stage.map.is_lightning()),
+                run.stage_participants,
+                run.waves.len(),
+                yeti_wave,
+                yeti_seat,
+                run.lightning_seq,
+                plant_picks,
+                augment_rounds,
+            )
+            .expect("string writer");
+            if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
+                for (index, wave) in run.waves.iter().enumerate() {
+                    write!(reply, "WAVE {} ", index + 1).expect("string writer");
+                    if wave.is_empty() {
+                        reply.push('-');
+                    } else {
+                        for (j, zombie) in wave.iter().enumerate() {
+                            if j > 0 {
+                                reply.push(',');
+                            }
+                            write!(reply, "{zombie}").expect("string writer");
+                        }
+                    }
+                    reply.push('\n');
+                }
+            }
+        }
         if self.phase == Phase::Choosing {
             let viewer = self.member(seat);
             for member in self.members.iter().flatten().filter(|member| viewer.picked || member.id == viewer.id) {
-                let draft = &member.augment;
-                write!(reply, "AUGMENT {} {} 1 {} {} {} {} {} {}", self.match_id, member.id,
-                    self.augment_tiers[0], u8::from(member.picked), draft.revision, draft.refreshes,
-                    draft.status, if draft.selected.is_empty() { "-" } else { &draft.selected })
-                    .expect("string writer");
-                for id in &draft.candidates {
-                    write!(reply, " {id}").expect("string writer");
+                for (idx, slot) in member.augments.iter().enumerate() {
+                    let draft = &slot.draft;
+                    write!(reply, "AUGMENT {} {} {} {} {} {} {} {} {}", self.match_id, member.id,
+                        idx + 1, slot.tier, u8::from(member.picked), draft.revision, draft.refreshes,
+                        draft.status, if draft.selected.is_empty() { "-" } else { &draft.selected })
+                        .expect("string writer");
+                    for id in &draft.candidates {
+                        write!(reply, " {id}").expect("string writer");
+                    }
+                    reply.push('\n');
                 }
-                reply.push('\n');
+            }
+        }
+        if self.phase == Phase::Playing {
+            for (id, cast) in self.member(seat).ice_casts.iter().take(32) {
+                writeln!(reply, "ICEFIELDS {} {} {} {} {} {}", id.seat, id.sequence, cast.damage_bonus,
+                    cast.flat_damage, u8::from(cast.aftershock), u8::from(cast.absolute_zero)).expect("string writer");
             }
         }
         if let Some(combat) = &mut self.combat {
@@ -319,7 +420,7 @@ impl RoomSettings {
         let difficulty = difficulty
             .parse::<u8>()
             .ok()
-            .filter(|difficulty| *difficulty <= 2)
+            .filter(|difficulty| *difficulty <= MAX_DIFFICULTY)
             .ok_or("INVALID")?;
         let port = port
             .parse::<u16>()

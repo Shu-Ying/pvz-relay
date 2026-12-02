@@ -1,9 +1,32 @@
-use crate::room::{BreachId, GiftId, MatchStatus, Pause, Room, SUN_GIFT_COST, SeatId, Zombie};
+use std::{fmt::Write as _, time::Instant};
+
+use crate::room::{BreachId, BurnState, GiftId, MatchStatus, Pause, Room, SeatId, Zombie};
 
 pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut String) {
     if let Ok(deliveries) = room.pending(seat) {
         for (id, zombie) in deliveries.into_iter().take(32) {
-            if zombie.freeze_meter_bp == 0 && zombie.freeze_immune_ticks == 0 {
+            if zombie.shield_hp != 0 || zombie.flags != 0 || zombie.burn.is_some() {
+                reply.push_str(&format!(
+                    "ZOMBIE {} {} {} {} {} {} {} {} {} {} {}",
+                    id.seat,
+                    id.sequence,
+                    zombie.kind,
+                    zombie.row,
+                    zombie.body_hp,
+                    zombie.helmet_hp,
+                    zombie.chilled_ticks,
+                    zombie.freeze_meter_bp,
+                    zombie.freeze_immune_ticks,
+                    zombie.shield_hp,
+                    zombie.flags
+                ));
+                if let Some(burn) = zombie.burn {
+                    write!(reply, " BURN {} {} {} {} {} {} {} {}", burn.meter_bp, burn.decay_delay,
+                        burn.ticks_left, burn.damage_left, burn.damage_total, burn.immune_ticks,
+                        burn.source, burn.owner).expect("string writer");
+                }
+                reply.push('\n');
+            } else if zombie.freeze_meter_bp == 0 && zombie.freeze_immune_ticks == 0 {
                 reply.push_str(&format!(
                     "ZOMBIE {} {} {} {} {} {} {}\n",
                     id.seat,
@@ -32,15 +55,36 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
     }
     if let Ok(deliveries) = room.pending_sun(seat) {
         for drop in deliveries {
-            reply.push_str(&format!(
-                "SUN {} {} {}\n",
-                drop.id.seat, drop.id.sequence, drop.amount
-            ));
+            if let Some(card) = drop.card {
+                match (card.stars, card.imitater_stars) {
+                    (Some(stars), Some(imitater_stars)) => reply.push_str(&format!(
+                        "CARD {} {} {} {} {} {}\n",
+                        drop.id.seat, drop.id.sequence, card.seed, card.imitater, stars, imitater_stars
+                    )),
+                    (Some(stars), None) => reply.push_str(&format!(
+                        "CARD {} {} {} {} {}\n",
+                        drop.id.seat, drop.id.sequence, card.seed, card.imitater, stars
+                    )),
+                    (None, _) => reply.push_str(&format!(
+                        "CARD {} {} {} {}\n",
+                        drop.id.seat, drop.id.sequence, card.seed, card.imitater
+                    )),
+                }
+            } else {
+                reply.push_str(&format!(
+                    "SUN {} {} {}\n",
+                    drop.id.seat, drop.id.sequence, drop.amount
+                ));
+            }
         }
     }
     if let Ok(refunds) = room.pending_sun_refunds(seat) {
         for id in refunds.iter().take(32) {
-            reply.push_str(&format!("REFUND {} {SUN_GIFT_COST}\n", id.sequence));
+            reply.push_str(&format!(
+                "REFUND {} {}\n",
+                id.sequence,
+                room.gift_refund_amount(*id)
+            ));
         }
     }
 }
@@ -50,6 +94,7 @@ pub(crate) fn combat_command(
     seat: SeatId,
     parts: &[&str],
     reconnect_hold: bool,
+    now: Instant,
     log: impl Fn(String),
 ) -> Option<String> {
     let reply = match *parts {
@@ -62,12 +107,33 @@ pub(crate) fn combat_command(
             "OK\n"
         }
         ["BREACH", id, kind, row, body, helmet, chill]
-        | ["BREACH", id, kind, row, body, helmet, chill, _, _] => {
+        | ["BREACH", id, kind, row, body, helmet, chill, _, _]
+        | ["BREACH", id, kind, row, body, helmet, chill, _, _, _, _]
+        | ["BREACH", id, kind, row, body, helmet, chill, _, _, _, _, "BURN", _, _, _, _, _, _, _, _] => {
             let sequence = id.parse().ok()?;
-            let (freeze_meter_bp, freeze_immune_ticks) = if parts.len() == 9 {
+            let (freeze_meter_bp, freeze_immune_ticks) = if parts.len() >= 9 {
                 (parts[7].parse().ok()?, parts[8].parse().ok()?)
             } else {
                 (0, 0)
+            };
+            let (shield_hp, flags) = if parts.len() >= 11 {
+                (parts[9].parse().ok()?, parts[10].parse().ok()?)
+            } else {
+                (0, 0)
+            };
+            let burn = if parts.len() == 20 {
+                Some(BurnState {
+                    meter_bp: parts[12].parse().ok()?,
+                    decay_delay: parts[13].parse().ok()?,
+                    ticks_left: parts[14].parse().ok()?,
+                    damage_left: parts[15].parse().ok()?,
+                    damage_total: parts[16].parse().ok()?,
+                    immune_ticks: parts[17].parse().ok()?,
+                    source: parts[18].parse().ok()?,
+                    owner: parts[19].parse().ok()?,
+                })
+            } else {
+                None
             };
             let zombie = Zombie {
                 kind: kind.parse().ok()?,
@@ -77,6 +143,9 @@ pub(crate) fn combat_command(
                 chilled_ticks: chill.parse().ok()?,
                 freeze_meter_bp,
                 freeze_immune_ticks,
+                shield_hp,
+                flags,
+                burn,
             };
             let id = BreachId { seat, sequence };
             if reconnect_hold && !room.has_breach_receipt(id) {
@@ -93,7 +162,7 @@ pub(crate) fn combat_command(
         ["GIFT", id, to] => {
             let sequence = id.parse().ok()?;
             return Some(
-                match room.gift_sun(GiftId { seat, sequence }, to.parse().ok()?) {
+                match room.gift_sun_at(GiftId { seat, sequence }, to.parse().ok()?, now) {
                     Ok(drop) => {
                         log(format!(
                             "Seat {seat} sent {} sun to seat {}",

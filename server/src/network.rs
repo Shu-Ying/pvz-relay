@@ -175,7 +175,7 @@ impl Lobby {
                 ));
                 reply
             }
-            _ => return combat_command(room, seat, parts, false, |line| println!("{line}")),
+            _ => return combat_command(room, seat, parts, false, std::time::Instant::now(), |line| println!("{line}")),
         };
         Some(reply)
     }

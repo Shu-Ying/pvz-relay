@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 pub type SeatId = usize;
 
-// These IDs match ZombieType in the current C++ client.
-pub(crate) const NORMAL_ZOMBIE: u32 = 0;
-pub(crate) const CONEHEAD_ZOMBIE: u32 = 2;
+// Matches ZombieType::ZOMBIE_PAIL in the C++ client.
 pub const BUCKETHEAD_ZOMBIE: u32 = 4;
 pub const MAX_SUN: u32 = 9990;
 const SUN_GIFT_AMOUNT: u32 = 80;
+const COLONY_SUN_AMOUNT: u32 = 15;
 pub const SUN_GIFT_COST: u32 = 100;
+const SUN_GIFT_COOLDOWN: Duration = Duration::from_secs(3);
 const SUN_DELIVERY_BATCH: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,6 +29,16 @@ pub struct SunDrop {
     pub id: GiftId,
     pub to: SeatId,
     pub amount: u32,
+    pub card: Option<GiftCard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GiftCard {
+    pub seed: u8,
+    pub imitater: i8,
+    pub cost: u32,
+    pub stars: Option<u8>,
+    pub imitater_stars: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +50,44 @@ pub struct Zombie {
     pub chilled_ticks: u32,
     pub freeze_meter_bp: u16,
     pub freeze_immune_ticks: u32,
+    pub shield_hp: u32,
+    pub flags: u32,
+    pub burn: Option<BurnState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BurnState {
+    pub meter_bp: u16,
+    pub decay_delay: u16,
+    pub ticks_left: u16,
+    pub damage_left: u32,
+    pub damage_total: u32,
+    pub immune_ticks: u16,
+    pub source: i8,
+    pub owner: i8,
+}
+
+impl BurnState {
+    fn is_valid(self) -> bool {
+        self.meter_bp < 10_000
+            && self.decay_delay <= 200
+            && self.ticks_left <= 300
+            && self.immune_ticks <= 500
+            && self.damage_total <= i32::MAX as u32
+            && self.damage_left <= self.damage_total
+            && (-1..49).contains(&self.source)
+            && (self.owner == -1 || (1..=4).contains(&self.owner))
+            && if self.ticks_left == 0 {
+                self.damage_left == 0 && self.damage_total == 0 && self.source == -1 && self.owner == -1
+                    && (self.meter_bp != 0 || self.decay_delay == 0)
+                    && (self.meter_bp == 0 || self.immune_ticks == 0)
+            } else {
+                let elapsed = 300 - u64::from(self.ticks_left);
+                let dealt = (u64::from(self.damage_total) * elapsed / 300) as u32;
+                self.meter_bp == 0 && self.decay_delay == 0 && self.immune_ticks == 0
+                    && self.damage_left == self.damage_total - dealt
+            }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +124,7 @@ pub enum Error {
     InvalidGift,
     GiftIdReused,
     GiftPaused,
+    GiftCoolingDown,
 }
 
 struct Seat {
@@ -85,6 +135,8 @@ struct Seat {
     pending: Vec<BreachId>,
     board_revision: u64,
     cleared: bool,
+    accepts_cards: bool,
+    next_sun_gift_at: Option<Instant>,
     pending_sun: Vec<GiftId>,
     pending_refunds: Vec<GiftId>,
 }
@@ -92,6 +144,8 @@ struct Seat {
 struct Receipt {
     zombie: Zombie,
     outcome: Outcome,
+    burn_experience_awarded: bool,
+    burn_star_awarded: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +157,7 @@ enum GiftState {
     Refunded,
     Closed,
     RejectedWhilePaused,
+    RejectedDuringCooldown,
 }
 
 struct GiftReceipt {
@@ -114,6 +169,7 @@ pub struct Room {
     seats: Vec<Seat>,
     receipts: BTreeMap<BreachId, Receipt>,
     gifts: BTreeMap<GiftId, GiftReceipt>,
+    colony_sun_requests: BTreeSet<GiftId>,
     status: MatchStatus,
 }
 
@@ -132,6 +188,8 @@ impl Room {
                 pending: Vec::new(),
                 board_revision: 0,
                 cleared: false,
+                accepts_cards: false,
+                next_sun_gift_at: None,
                 pending_sun: Vec::new(),
                 pending_refunds: Vec::new(),
             })
@@ -140,6 +198,7 @@ impl Room {
             seats,
             receipts: BTreeMap::new(),
             gifts: BTreeMap::new(),
+            colony_sun_requests: BTreeSet::new(),
             status: MatchStatus::Running,
         })
     }
@@ -158,10 +217,8 @@ impl Room {
         if zombie.row >= self.seats[from].rows
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000
-            || !matches!(
-                zombie.kind,
-                NORMAL_ZOMBIE | CONEHEAD_ZOMBIE | BUCKETHEAD_ZOMBIE
-            )
+            || zombie.burn.is_some_and(|burn| !burn.is_valid() || (burn.owner > 0 && burn.owner as SeatId > id.seat))
+            || !crate::stage::is_breachable_zombie(zombie.kind)
         {
             return Err(Error::InvalidZombie);
         }
@@ -192,8 +249,37 @@ impl Room {
         };
         self.seats[from].board_revision += 1;
         self.seats[from].cleared = false;
-        self.receipts.insert(id, Receipt { zombie, outcome });
+        self.receipts.insert(id, Receipt {
+            zombie,
+            outcome,
+            burn_experience_awarded: false,
+            burn_star_awarded: false,
+        });
         Ok(outcome)
+    }
+
+    pub(crate) fn record_remote_burn_kill(
+        &mut self,
+        seat: SeatId,
+        id: BreachId,
+        source: i8,
+        owner: SeatId,
+        award_experience: bool,
+        award_star: bool,
+    ) -> Result<(u32, bool, bool), Error> {
+        let receipt = self.receipts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
+        let burn = receipt.zombie.burn.ok_or(Error::UnknownDelivery)?;
+        if receipt.outcome != (Outcome::Relayed { to: seat })
+            || burn.ticks_left == 0 || burn.damage_left == 0 || source < 0 || burn.source != source
+            || burn.owner <= 0 || burn.owner as SeatId != owner || owner == seat
+        {
+            return Err(Error::UnknownDelivery);
+        }
+        let experience = award_experience && !receipt.burn_experience_awarded;
+        let star = award_star && !receipt.burn_star_awarded;
+        receipt.burn_experience_awarded |= experience;
+        receipt.burn_star_awarded |= star;
+        Ok((receipt.zombie.kind, experience, star))
     }
 
     pub fn has_breach_receipt(&self, id: BreachId) -> bool {
@@ -248,18 +334,99 @@ impl Room {
     }
 
     pub fn gift_sun(&mut self, id: GiftId, to: SeatId) -> Result<SunDrop, Error> {
+        self.gift_sun_at(id, to, Instant::now())
+    }
+
+    pub fn gift_sun_at(&mut self, id: GiftId, to: SeatId, now: Instant) -> Result<SunDrop, Error> {
+        self.gift(
+            SunDrop { id, to, amount: SUN_GIFT_AMOUNT, card: None },
+            Some(now),
+        )
+    }
+
+    pub fn gift_card(&mut self, id: GiftId, to: SeatId, card: GiftCard) -> Result<SunDrop, Error> {
+        // Relay seed chooser offers the 48 plants and Imitater.
+        if !(50..=MAX_SUN).contains(&card.cost)
+            || !matches!((card.seed, card.imitater), (0..=47, -1) | (48, 0..=47))
+            || card.stars.is_some_and(|stars| stars > 3)
+            || card
+                .imitater_stars
+                .is_some_and(|stars| stars > 3 || card.seed != 48 || card.stars.is_none())
+        {
+            return Err(Error::InvalidGift);
+        }
+        let sender = Self::seat_index(id.seat, self.seats.len())?;
+        let recipient = Self::seat_index(to, self.seats.len())?;
+        if !self.seats[sender].accepts_cards || !self.seats[recipient].accepts_cards {
+            return Err(Error::InvalidGift);
+        }
+        self.gift(
+            SunDrop { id, to, amount: 0, card: Some(card) },
+            None,
+        )
+    }
+
+    pub(crate) fn share_colony_sun(&mut self, request: GiftId) -> Result<(), Error> {
+        let sender = Self::seat_index(request.seat, self.seats.len())?;
+        self.require_online(sender)?;
+        if self.colony_sun_requests.contains(&request) {
+            return Ok(());
+        }
+        self.require_active()?;
+        if self.all_lawns_cleared() {
+            return Err(Error::MatchEnded);
+        }
+        let mut recipients: Vec<_> = self.seats.iter().enumerate()
+            .filter_map(|(index, seat)| (seat.active && index != sender).then_some(index))
+            .collect();
+        if recipients.is_empty() {
+            recipients.push(sender);
+        }
+        let mut drops = Vec::with_capacity(recipients.len());
+        for recipient in recipients {
+            let sequence = request.sequence.checked_add(recipient as u64).ok_or(Error::InvalidGift)?;
+            let id = GiftId { seat: request.seat, sequence };
+            if self.gifts.contains_key(&id) {
+                return Err(Error::GiftIdReused);
+            }
+            drops.push(SunDrop { id, to: recipient + 1, amount: COLONY_SUN_AMOUNT, card: None });
+        }
+        for drop in drops {
+            self.gifts.insert(drop.id, GiftReceipt { drop, state: GiftState::Held });
+            self.seats[drop.to - 1].pending_sun.push(drop.id);
+        }
+        self.colony_sun_requests.insert(request);
+        Ok(())
+    }
+
+    pub fn allow_card_gifts(&mut self, seat: SeatId) -> Result<(), Error> {
+        let index = Self::seat_index(seat, self.seats.len())?;
+        self.require_online(index)?;
+        self.seats[index].accepts_cards = true;
+        Ok(())
+    }
+
+    pub fn card_gift_seats(&self) -> usize {
+        self.seats
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, seat)| {
+                mask | (usize::from(seat.active && seat.accepts_cards) << index)
+            })
+    }
+
+    fn gift(&mut self, drop: SunDrop, sun_gift_at: Option<Instant>) -> Result<SunDrop, Error> {
+        let id = drop.id;
         let sender = Self::seat_index(id.seat, self.seats.len())?;
         self.require_online(sender)?;
-        let drop = SunDrop {
-            id,
-            to,
-            amount: SUN_GIFT_AMOUNT,
-        };
         if let Some(previous) = self.gifts.get(&id) {
             return match previous {
                 receipt if receipt.drop != drop => Err(Error::GiftIdReused),
                 receipt if receipt.state == GiftState::RejectedWhilePaused => {
                     Err(Error::GiftPaused)
+                }
+                receipt if receipt.state == GiftState::RejectedDuringCooldown => {
+                    Err(Error::GiftCoolingDown)
                 }
                 _ => Ok(drop),
             };
@@ -278,11 +445,22 @@ impl Room {
         if self.all_lawns_cleared() {
             return Err(Error::MatchEnded);
         }
-        let recipient = Self::seat_index(to, self.seats.len())?;
+        let recipient = Self::seat_index(drop.to, self.seats.len())?;
         if sender == recipient {
             return Err(Error::InvalidGift);
         }
         self.require_online(recipient)?;
+        if let Some(now) = sun_gift_at {
+            let sender = &mut self.seats[sender];
+            if sender.next_sun_gift_at.is_some_and(|deadline| now < deadline) {
+                self.gifts.insert(
+                    id,
+                    GiftReceipt { drop, state: GiftState::RejectedDuringCooldown },
+                );
+                return Err(Error::GiftCoolingDown);
+            }
+            sender.next_sun_gift_at = Some(now + SUN_GIFT_COOLDOWN);
+        }
         self.gifts.insert(
             id,
             GiftReceipt {
@@ -337,6 +515,14 @@ impl Room {
         Ok(&self.seats[index].pending_refunds)
     }
 
+    pub fn gift_refund_amount(&self, id: GiftId) -> u32 {
+        let drop = self.gifts[&id].drop;
+        if drop.amount == COLONY_SUN_AMOUNT {
+            return 0;
+        }
+        drop.card.map_or(SUN_GIFT_COST, |card| card.cost)
+    }
+
     pub fn acknowledge_sun_refund(&mut self, id: GiftId) -> Result<(), Error> {
         let index = Self::seat_index(id.seat, self.seats.len())?;
         self.require_online(index)?;
@@ -386,7 +572,7 @@ impl Room {
         for id in incoming {
             let receipt = self.gifts.get_mut(&id).expect("pending sun receipt");
             let sender = &mut self.seats[id.seat - 1];
-            if receipt.state == GiftState::Held && sender.active {
+            if receipt.state == GiftState::Held && sender.active && receipt.drop.amount != COLONY_SUN_AMOUNT {
                 receipt.state = GiftState::RefundPending;
                 sender.pending_refunds.push(id);
             } else {
