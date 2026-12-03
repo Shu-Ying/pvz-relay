@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import re
 import runpy
@@ -9,15 +10,11 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
-from PIL import Image, ImageFont
-
-
 ROOT = Path(__file__).resolve().parents[2]
 COMPAT = runpy.run_path(str(ROOT / "client/scripts/make-compat-overrides.py"))
 
 
-def write_strings(source, properties):
-    text = source.read_text(encoding="gbk")
+def write_strings(text, properties):
     # The patch has a stray B immediately before this key.
     text = text.replace("\nB[CLICK_TO_START]", "\n[CLICK_TO_START]")
     strings = COMPAT["parse_strings"](text)
@@ -43,6 +40,8 @@ def write_strings(source, properties):
 
 
 def write_atlas(font, characters, stroke, color, output):
+    from PIL import Image
+
     glyphs = []
     missing_mask, _ = font.getmask2("\U0010ffff", mode="L", anchor="ls", stroke_width=stroke)
     missing = (missing_mask.size, bytes(missing_mask))
@@ -76,6 +75,8 @@ def write_atlas(font, characters, stroke, color, output):
 
 
 def write_font(path, original, ttf, characters):
+    from PIL import ImageFont
+
     characters = [char for char in characters if char not in original]
     if not characters:
         return
@@ -112,18 +113,19 @@ def write_font(path, original, ttf, characters):
     path.with_suffix(".txt.local").write_text("\n".join(commands) + "\n", encoding="utf-8")
 
 
-def prepare(source, ttf, output):
-    output.mkdir(parents=True, exist_ok=True)
+def prepare(source, ttf, output, refresh=False):
     data = output / "data"
     properties = output / "properties"
     data.mkdir()
     properties.mkdir()
-    shutil.copyfile(source / "main.pak", output / "main.pak")
-    for name in ("default.xml", "partner_logo.jpg"):
-        shutil.copyfile(source / "properties" / name, properties / name)
-    characters = write_strings(source / "properties/LawnStrings.txt", properties)
+    if not refresh:
+        shutil.copyfile(source / "main.pak", output / "main.pak")
+        for name in ("default.xml", "partner_logo.jpg"):
+            shutil.copyfile(source / "properties" / name, properties / name)
+    strings = (source / "properties/LawnStrings.txt").read_text(encoding="utf-8" if refresh else "gbk")
+    characters = write_strings(strings, properties)
 
-    with (output / "main.pak").open("rb") as pak:
+    with (source / "main.pak").open("rb") as pak:
         records = COMPAT["read_pak_index"](pak)
         data_start = pak.tell()
         if "properties/lawnstrings.txt" in records:
@@ -144,26 +146,51 @@ def prepare(source, ttf, output):
     return len(font_names), len(characters)
 
 
+def refresh_signature():
+    digest = hashlib.sha256()
+    for path in (__file__, ROOT / "config/relay-zh-CN.json", ROOT / "client/scripts/make-compat-overrides.py"):
+        digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Prepare Steam 1096 Simplified Chinese assets for the PVZ client.")
-    parser.add_argument("patch", type=Path, help="extracted v1.2.0.1096_Steam_CN_V2_Offline directory")
-    parser.add_argument("font", type=Path, help="path to the local 方正少儿_GBK.ttf file")
+    parser.add_argument("patch", type=Path, nargs="?", help="extracted v1.2.0.1096_Steam_CN_V2_Offline directory")
+    parser.add_argument("font", type=Path, nargs="?", help="path to the local 方正少儿_GBK.ttf file")
+    parser.add_argument("--refresh", action="store_true", help="refresh translations and fonts in prepared assets")
     parser.add_argument("--output", type=Path, default=ROOT / "local/zh-CN")
     parser.add_argument("--zip", type=Path, help="optional path for an Android resource-import ZIP")
     args = parser.parse_args()
-    source = args.patch.resolve()
     output = args.output.resolve()
-    if output == source or source in output.parents:
+    if args.refresh and (args.patch or args.font or args.zip):
+        parser.error("--refresh uses the prepared resource directory and cached local font")
+    if not args.refresh and (args.patch is None or args.font is None):
+        parser.error("the extracted patch directory and font are required for initial preparation")
+    source = output if args.refresh else args.patch.resolve()
+    if not args.refresh and (output == source or source in output.parents):
         parser.error("the output directory must be outside the source patch")
     zip_path = args.zip.resolve() if args.zip else None
     if zip_path and (source in zip_path.parents or zip_path.suffix.lower() != ".zip"):
         parser.error("--zip must point to a ZIP file outside the source patch")
 
     try:
+        signature = refresh_signature()
+        stamp = output / ".translation-inputs.sha256"
+        cached_font = ROOT / "local/zh-CN-font.ttf"
+        if args.refresh and stamp.is_file() and stamp.read_text(encoding="ascii").strip() == signature:
+            if (output / "properties/pvz-portable.xml").is_file() and any((output / "data").glob("*.txt.local")):
+                return
+        font = cached_font if args.refresh else args.font.resolve()
+        if args.refresh and not font.is_file():
+            migrated_font = ROOT / "local/migration-sources/方正少儿_GBK.ttf"
+            if migrated_font.is_file():
+                font = migrated_font
+        if not font.is_file():
+            raise ValueError(f"missing font: {font}. Copy your Chinese TTF there once or run initial preparation. See docs/i18n_plan.md.")
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".zh-cn-") as temp:
             staging = Path(temp)
-            fonts, characters = prepare(source, args.font, staging)
+            fonts, characters = prepare(source, font, staging, args.refresh)
             files = sorted(path for path in staging.rglob("*") if path.is_file())
             if zip_path:
                 zip_path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +204,13 @@ def main():
                 target = output / path.relative_to(staging)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 path.replace(target)
+            if not args.refresh and output == (ROOT / "local/zh-CN").resolve() and font != cached_font.resolve():
+                shutil.copyfile(font, cached_font)
+            stamp.write_text(signature + "\n", encoding="ascii")
+    except ModuleNotFoundError as error:
+        if error.name != "PIL":
+            raise
+        parser.exit(1, "error: install Pillow in the Python environment used for Chinese assets. See docs/i18n_plan.md.\n")
     except (OSError, ValueError, KeyError, ElementTree.ParseError) as error:
         parser.exit(1, f"error: {error}\n")
     print(f"Prepared {fonts} font descriptors and {characters} glyphs in {output}")

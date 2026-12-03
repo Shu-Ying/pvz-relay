@@ -32,12 +32,15 @@ if not exist "%resources%\properties\." (
     goto failure
 )
 
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Scripts\Update-ChineseAssets.ps1" -ResourceDir "%resources%"
+if errorlevel 1 goto failure
+
 call :launch 1 A
 if errorlevel 1 goto failure
 call :launch 2 B
 if errorlevel 1 goto failure
 if defined testArg (
-    echo Press Ctrl+Shift+F12 in both clients, then open Augment Test and choose Set up LAN test. Create a LAN room named Hex Test.
+    echo Create a LAN room named Hex Test. Both seats use test mode. Use Ctrl+Shift+F12 to edit presets before joining, or Test during battle.
 ) else (
     echo Open Adventure in both clients. In the host's Create Room dialog, choose LAN Room.
 )

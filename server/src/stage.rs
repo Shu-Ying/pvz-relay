@@ -521,6 +521,44 @@ pub fn generate_stage_waves(
     waves
 }
 
+pub(crate) fn reinforce_stage_waves(waves: &mut [Vec<ZombieSpawn>], rng: &mut impl Rng) {
+    for (index, wave) in waves.iter_mut().enumerate() {
+        let number = index + 1;
+        if number % 10 != 0 && number % 3 != 0 {
+            continue;
+        }
+        for spawn in wave {
+            let mut armor = match spawn.kind {
+                ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE => spawn.armor,
+                ZOMBIE_TRAFFIC_CONE => SpawnArmor { helm_type: Some(CONE), ..NO_SPAWN_ARMOR },
+                ZOMBIE_PAIL => SpawnArmor { helm_type: Some(BUCKET), ..NO_SPAWN_ARMOR },
+                ZOMBIE_NEWSPAPER => SpawnArmor { shield_type: Some(NEWSPAPER), ..NO_SPAWN_ARMOR },
+                ZOMBIE_DOOR => SpawnArmor { shield_type: Some(DOOR), ..NO_SPAWN_ARMOR },
+                _ => continue,
+            };
+            let add_helm = armor.extra_helm_type.is_none();
+            let add_shield = spawn.kind != ZOMBIE_DUCKY_TUBE && armor.shield_type.is_none();
+            if !(add_helm || add_shield) || !rng.random_bool(0.35) {
+                continue;
+            }
+            if add_helm && (!add_shield || rng.random_bool(0.5)) {
+                let helm = [CONE, BUCKET, FOOTBALL][rng.random_range(0..3)];
+                if armor.helm_type.is_none() {
+                    armor.helm_type = Some(helm);
+                } else {
+                    armor.extra_helm_type = Some(helm);
+                }
+            } else {
+                armor.shield_type = Some(if rng.random_bool(0.5) { DOOR } else { NEWSPAPER });
+            }
+            if spawn.kind != ZOMBIE_DUCKY_TUBE {
+                spawn.kind = ZOMBIE_NORMAL;
+            }
+            spawn.armor = armor;
+        }
+    }
+}
+
 pub fn roll_yeti_event(
     stage_cfg: &StageConfig,
     stage_index: usize,

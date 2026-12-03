@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use rand::Rng;
 use rand::distr::{Distribution, weighted::WeightedIndex};
 
+use crate::stage::Difficulty;
+
 #[derive(Clone, Debug)]
 pub struct StageMutatorEntry {
     /// Unique protocol token using ASCII letters, digits, underscores or hyphens (except "-").
@@ -25,11 +27,19 @@ pub(crate) struct StageMutators {
     pub(crate) mutator_miss_streak: u32,
     pub(crate) last_stage_had_mutator: bool,
     pub(crate) mutator_weights: HashMap<String, f32>,
+    base_probability: f32,
+    guarantees_first_mutator: bool,
+    has_triggered: bool,
     active_mutator_id: Option<String>,
 }
 
 impl StageMutators {
-    pub(crate) fn new(registry: &[StageMutatorEntry]) -> Self {
+    pub(crate) fn new(registry: &[StageMutatorEntry], difficulty: Difficulty) -> Self {
+        let base_probability = match difficulty {
+            Difficulty::Fast => 0.30,
+            Difficulty::Normal => 0.25,
+            Difficulty::Hard | Difficulty::Extreme => 0.15,
+        };
         Self {
             mutator_miss_streak: 0,
             last_stage_had_mutator: false,
@@ -37,6 +47,9 @@ impl StageMutators {
                 .iter()
                 .map(|entry| (entry.id.clone(), entry.base_weight))
                 .collect(),
+            base_probability,
+            guarantees_first_mutator: matches!(difficulty, Difficulty::Fast | Difficulty::Normal),
+            has_triggered: false,
             active_mutator_id: None,
         }
     }
@@ -45,11 +58,16 @@ impl StageMutators {
         self.active_mutator_id.as_deref()
     }
 
-    fn trigger_probability(&self) -> f32 {
-        if self.last_stage_had_mutator {
+    fn trigger_probability(&self, stage: u32, max_stages: u32) -> f32 {
+        if self.guarantees_first_mutator
+            && !self.has_triggered
+            && stage == max_stages.saturating_sub(1)
+        {
+            1.0
+        } else if self.last_stage_had_mutator {
             0.05
         } else {
-            (0.15 + 0.10 * self.mutator_miss_streak as f32).min(1.0)
+            (self.base_probability + 0.10 * self.mutator_miss_streak as f32).min(1.0)
         }
     }
 
@@ -60,7 +78,7 @@ impl StageMutators {
         max_stages: u32,
         rng: &mut impl Rng,
     ) {
-        let probability = self.trigger_probability();
+        let probability = self.trigger_probability(stage, max_stages);
         self.active_mutator_id = None;
         self.last_stage_had_mutator = false;
         if stage == 1 {
@@ -94,6 +112,7 @@ impl StageMutators {
         self.active_mutator_id = Some(id.clone());
         self.mutator_miss_streak = 0;
         self.last_stage_had_mutator = true;
+        self.has_triggered = true;
     }
 }
 
@@ -119,9 +138,9 @@ mod tests {
             },
         ];
         let mut rng = StdRng::seed_from_u64(1);
-        let mut mutators = StageMutators::new(&registry);
+        let mut mutators = StageMutators::new(&registry, Difficulty::Hard);
         mutators.prepare_stage(&registry, 1, 5, &mut rng);
-        assert_eq!(mutators.trigger_probability(), 0.25);
+        assert_eq!(mutators.trigger_probability(2, 5), 0.25);
 
         mutators.mutator_miss_streak = 9;
         mutators.prepare_stage(&registry, 2, 5, &mut rng);
@@ -131,7 +150,7 @@ mod tests {
 
         mutators.prepare_stage(&registry, 3, 5, &mut rng);
         assert_eq!(mutators.active_mutator_id(), Some("late"));
-        assert_eq!(mutators.trigger_probability(), 0.05);
+        assert_eq!(mutators.trigger_probability(4, 5), 0.05);
         assert_eq!(mutators.mutator_weights["late"], 25.0);
 
         mutators.last_stage_had_mutator = false;
@@ -139,5 +158,31 @@ mod tests {
         mutators.prepare_stage(&registry, 4, 5, &mut rng);
         assert_eq!(mutators.active_mutator_id(), Some("late"));
         assert_eq!(mutators.mutator_weights["late"], 10.0);
+    }
+
+    #[test]
+    fn fast_and_normal_guarantee_a_first_mutator_before_the_final_stage() {
+        let registry = [StageMutatorEntry {
+            id: "portal".into(),
+            base_weight: 100.0,
+            min_stage: 2,
+            enabled: true,
+        }];
+        let mut rng = StdRng::seed_from_u64(1);
+        for (difficulty, total) in [
+            (Difficulty::Fast, 5),
+            (Difficulty::Fast, 6),
+            (Difficulty::Normal, 7),
+        ] {
+            let mut mutators = StageMutators::new(&registry, difficulty);
+            mutators.prepare_stage(&registry, 1, total, &mut rng);
+            assert_eq!(mutators.active_mutator_id(), None);
+            assert!(mutators.trigger_probability(total - 2, total) < 1.0);
+            mutators.prepare_stage(&registry, total - 1, total, &mut rng);
+            assert_eq!(mutators.active_mutator_id(), Some("portal"));
+            assert_eq!(mutators.trigger_probability(total - 1, total), 0.05);
+            mutators.prepare_stage(&registry, total, total, &mut rng);
+            assert_eq!(mutators.active_mutator_id(), None);
+        }
     }
 }

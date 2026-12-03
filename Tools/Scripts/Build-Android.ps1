@@ -4,6 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $resourceDir = Join-Path $root 'local\zh-CN'
+& (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir
 $requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
 foreach ($relativePath in $requiredResources) {
     $resource = Join-Path $resourceDir $relativePath

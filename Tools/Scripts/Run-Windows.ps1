@@ -64,6 +64,10 @@ if (Test-Path -LiteralPath $strings -PathType Leaf) {
     }
 }
 
+if ($useResourceDir -and -not $Upstream) {
+    & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resources
+}
+
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
 if (-not $useResourceDir) {
     Copy-Item -LiteralPath $pak -Destination (Join-Path $runtime 'main.pak') -Force

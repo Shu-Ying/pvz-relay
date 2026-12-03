@@ -7,6 +7,9 @@ use crate::stage::{
     Difficulty, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
     build_run_stages, generate_stage_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
+#[path = "room_service_enemy_hex.rs"]
+mod enemy_hex;
+
 use crate::stage_mutator::{StageMutatorEntry, StageMutators, valid_id};
 
 use results::{
@@ -33,7 +36,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "13";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "14";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -178,7 +181,9 @@ struct Member {
     ready: bool,
     loaded: bool,
     picked: bool,
+    loadout_preview: Option<String>,
     augments: Vec<AugmentSlot>,
+    enemy_hex_ready: bool,
     has_colony_resonance: bool,
     has_absolute_zero: bool,
     has_glacial_epoch: bool,
@@ -217,6 +222,10 @@ struct IceCast {
 
 struct RunState {
     stages: Vec<StageConfig>,
+    active_enemy_hexes: Vec<&'static str>,
+    enemy_hex_vote: Option<enemy_hex::EnemyHexVote>,
+    enemy_hex_tier: Option<usize>,
+    initial_multiplayer: bool,
     mutators: StageMutators,
     results: RunResults,
     stage_index: usize,
@@ -652,15 +661,23 @@ impl RoomState {
                 if self.phase != Phase::Choosing && !self.member(seat).picked {
                     return Err("STARTED");
                 }
-                if self.member(seat).augments.iter().any(|slot| slot.draft.status == 0) {
+                if self.enemy_hex_blocks_pick() || self.member(seat).augments.iter().any(|slot| slot.draft.status == 0) {
                     return Err("READY");
                 }
                 self.member_mut(seat).picked = true;
                 self.begin_pending_battle(now);
             }
+            RoomCommand::LoadoutPreview(id, slots, pool, picked) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                let preview = v4::validate_loadout_preview(slots, pool, picked).ok_or("INVALID")?;
+                self.member_mut(seat).loadout_preview = Some(preview);
+            }
             RoomCommand::TestHex(id, flags) => {
                 self.require_match(id)?;
-                if self.phase != Phase::Choosing
+                if !matches!(self.phase, Phase::Choosing | Phase::Playing)
                     || self.settings.port.is_none()
                     || self.settings.name != "4865782054657374" // Wire encoding of "Hex Test".
                 {
@@ -671,8 +688,9 @@ impl RoomState {
                     .ok()
                     .filter(|flags| *flags <= 7)
                     .ok_or("INVALID")?;
+                let choosing = self.phase == Phase::Choosing;
                 let member = self.member_mut(seat);
-                if member.picked
+                if choosing && member.picked
                     && (member.has_colony_resonance != (flags & 1 != 0)
                         || member.has_absolute_zero != (flags & 2 != 0)
                         || member.has_glacial_epoch != (flags & 4 != 0))
@@ -689,6 +707,17 @@ impl RoomState {
                     return Err("STARTED");
                 }
                 self.update_augment(seat, fields)?;
+            }
+            RoomCommand::EnemyHexReady(id) => {
+                self.require_match(id)?;
+                self.enemy_hex_ready(seat, now)?;
+            }
+            RoomCommand::EnemyHexVoteCast(id, hex) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                self.cast_enemy_hex(seat, hex, now)?;
             }
             RoomCommand::Waves(id) => {
                 self.require_match(id)?;
@@ -971,7 +1000,11 @@ impl RoomState {
         }
         self.run = Some(RunState {
             stages,
-            mutators: StageMutators::new(&self.stage_mutator_registry),
+            active_enemy_hexes: Vec::new(),
+            enemy_hex_vote: None,
+            enemy_hex_tier: None,
+            initial_multiplayer: self.members.iter().flatten().count() > 1,
+            mutators: StageMutators::new(&self.stage_mutator_registry, difficulty),
             results: RunResults::new(self.members.iter().enumerate().filter_map(|(index, member)| {
                 member.as_ref().map(|member| (index + 1, member.name.clone(), member.results_capable))
             })),
@@ -1009,6 +1042,11 @@ impl RoomState {
             let stage_cfg = run.current_stage();
             let progress = stage_progress(&run.stages, run.stage_index);
             run.waves = generate_stage_waves(&stage_cfg, difficulty.config(), progress, &mut rng);
+            run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
+            run.enemy_hex_vote = None;
+            if run.active_enemy_hexes.contains(&"steel_reinforcement") {
+                crate::stage::reinforce_stage_waves(&mut run.waves, &mut rng);
+            }
             let yeti_event = roll_yeti_event(
                 &stage_cfg,
                 run.stage_index,
@@ -1056,11 +1094,13 @@ impl RoomState {
             if let Some(member) = slot {
                 member.loaded = false;
                 member.picked = false;
+                member.loadout_preview = None;
                 member.notice = None;
                 let progress = member.progress.as_mut().expect("active progress");
                 progress.last_kill_sequence = 0;
                 let (level, _) = progress.level_and_experience(difficulty);
                 member.augments.clear();
+                member.enemy_hex_ready = false;
                 member.ice_casts.clear();
                 if is_first_stage {
                     member.has_colony_resonance = false;
@@ -1344,6 +1384,7 @@ impl RoomState {
                 }
             }
         }
+        self.tick_enemy_hex(now);
         self.tick_lightning(now);
         self.update_defeat_report(now);
         if self.settings.port.is_none() {
@@ -1647,7 +1688,9 @@ fn prepare_member(
         ready: false,
         loaded: false,
         picked: false,
+        loadout_preview: None,
         augments: Vec::new(),
+        enemy_hex_ready: false,
         has_colony_resonance: false,
         has_absolute_zero: false,
         has_glacial_epoch: false,

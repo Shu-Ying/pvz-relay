@@ -24,7 +24,7 @@
 
 在客户端用 `LawnApp::GetString` 传入稳定的字符串键和英文默认值，在 [relay-zh-CN.json](../config/relay-zh-CN.json) 维护同键的简体中文。改动覆盖标题、按钮、状态、说明、悬停提示和错误提示，翻译需保留代码使用的格式占位符。
 
-资源脚本把 JSON 合入生成目录的 `properties/pvz-portable.xml`，并将中文文案纳入 `data/*.txt.local` 补充字形。客户端先加载 `LawnStrings.txt`，再应用本地化属性覆盖，其中包含生成的 XML。使用新文案验证前，按下一节重新生成资源，并核对 XML 字符串键、占位符和中文字符的字形覆盖。
+资源脚本把 JSON 合入生成目录的 `properties/pvz-portable.xml`，并将中文文案纳入 `data/*.txt.local` 补充字形。客户端先加载 `LawnStrings.txt`，再应用本地化属性覆盖。拉取更新后，项目的 Windows 构建、中文启动、联机双开及 Android 打包入口会检查已准备好的中文资源，并在文案或生成脚本变更时重新生成字符串和补充字形。用 Visual Studio 直接编译时，使用中文启动入口也会刷新资源。
 
 ## 4. Steam 年度版中文资源生成
 
@@ -37,6 +37,6 @@ python .\Tools\Scripts\Prepare-Steam-Chinese.py `
     --zip '.\local\android\steam-zh-CN-assets.zip'
 ```
 
-脚本默认将资源写入 `local/zh-CN/`。一键发布使用其中的 `main.pak`、`properties/` 和 `data/`。示例中的 `--zip` 另生成一份供未内置资源的 APK 导入的 ZIP。字体文件只在转换时使用，运行时读取生成的位图字形。 [游玩与客户端配置](playing.md)
+脚本默认将资源写入 `local/zh-CN/`，并把生成用的字体存到 Git 忽略的 `local/zh-CN-font.ttf`，供后续刷新使用。已有中文版资源的机器也可以把自己的字体复制到这个位置一次。迁移包带来的 `local/migration-sources/方正少儿_GBK.ttf` 也可供刷新使用。一键发布使用 `local/zh-CN/` 中的 `main.pak`、`properties/` 和 `data/`。示例中的 `--zip` 另生成一份供未内置资源的 APK 导入的 ZIP。 [游玩与客户端配置](playing.md)
 
-联机界面的简体中文文案维护在 [relay-zh-CN.json](../config/relay-zh-CN.json)。更改文案后重新运行资源生成脚本，脚本会同时更新 `pvz-portable.xml` 和对应的中文字形。
+只更新已准备好的本地资源时，可在仓库根目录运行 `python .\Tools\Scripts\Prepare-Steam-Chinese.py --refresh`。需要重新生成独立 Android 导入 ZIP 时，运行上面的带 `--zip` 命令。

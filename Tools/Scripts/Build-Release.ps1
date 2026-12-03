@@ -9,6 +9,7 @@ if ($version -cnotmatch '\A[0-9][0-9A-Za-z.+-]*\z') {
 }
 
 $resourceDir = Join-Path $root 'local\zh-CN'
+& (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir
 $requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
 foreach ($relativePath in $requiredResources) {
     $resource = Join-Path $resourceDir $relativePath

@@ -16,9 +16,9 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 13 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 13 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 13 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 14 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 14 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 14 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功返回 `JOINED room_id`，失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -33,6 +33,7 @@
 | `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
 | `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后先选植物再选海克斯。`PICK` 要求当关海克斯轮次已结束。全员在线并完成战前准备后开始战斗。 |
 | `AUGMENT match_id round quality revision refreshes status selected [candidate_ids...] [quality:reward_id...]` | 上报当前成员第 `round` 轮（`round >= 1`）的海克斯状态。每轮上报从 `revision=1` 递增。同一上报可安全补送。 |
+| `LOADOUT_PREVIEW match_id slots pool picked` | 在选卡阶段上报发送者的植物配卡预览。`slots` 是卡槽数，`pool` 是逗号分隔的可选植物 ID，`picked` 依卡槽顺序记录逗号分隔的植物 ID 和模仿者目标 ID，每张卡两个值。无模仿者目标用 `49`，空列表用 `-`。 |
 | `WAVES match_id` | 按需拉取当前关卡的波次表，返回多行 `WAVE wave_index z1,z2,...`（空波为 `-`）并以 `OK` 结尾。 |
 | `CANCEL match_id` | 房主在加载或选卡时取消本局并返回等待室。 |
 | `LEAVE`、`CLOSE` | 成员退出收到 `LEFT`，房主解散收到 `CLOSED`。其他成员下次发命令收到 `ERR CLOSED`。 |
@@ -48,11 +49,35 @@
 
 控制命令成功通常返回 `OK`。其他错误包括 `FULL`、`STARTED`、`PASSWORD`、`VERSION`、`PORT`、`HOST_BUSY`、`READY`、`SEAT`、`CAPACITY`、`NOT_HOST`、`SWAP`、`SESSION`、`NOT_FOUND`、`INVALID` 和 `COMMAND`。
 
+### 敌方全局词条
+
+下表以常规关序计数。隐藏闪电关沿用已生效词条并跳过新投票。雪人、保卫向日葵和闪电关提供的玩家侧奖励仍走原流程。
+
+| 难度 | 白银 | 黄金 | 彩色 |
+| --- | --- | --- | --- |
+| 快速 | 3 | 5 | |
+| 普通 | 3 | 5 | 7 |
+| 困难 | 4 | 7、10 | 12 |
+| 极难 | 3 | 5、8 | 10、12 |
+
+节点关仍处于房间阶段 `C`。客户端完成植物和玩家海克斯奖励后发送 `ENEMY_HEX_READY match_id`。所有当前在线在战座位就绪后开票，每个节点从目标品质抽取两项。已生效项从候选池剔除，`heavy_tenacity` 与 `unyielding_march` 互斥。初始为单人或开票时仅一名在战玩家在线时，候选池剔除 `relay_momentum` 与 `lethal_relay`。
+
+| 消息 | 线格式 |
+| --- | --- |
+| 节点 | `ENEMY_HEX_NODE match_id tier self_ready` |
+| EnemyHexVoteStart | `ENEMY_HEX_VOTE_START match_id stage_index tier candidate_a candidate_b duration_ms remaining_ms` |
+| EnemyHexVoteCast | `ENEMY_HEX_VOTE_CAST match_id hex_id` |
+| EnemyHexVoteUpdate | `ENEMY_HEX_VOTE_UPDATE match_id [seat:hex_id ...]` |
+| EnemyHexVoteResult | `ENEMY_HEX_VOTE_RESULT match_id selected_hex_id active_enemy_hexes...` |
+| 常驻快照 | `ACTIVE_ENEMY_HEXES match_id [hex_id ...]` |
+
+公网和局域网都以 `SYNC` 下发房间内所有座位可见的投票快照。快照适用于重连和同房观战。`stage_index` 与 `STAGE` 一致，包含插入关。品质 `tier` 为 1、2、3，对应白银、黄金、彩色。服务器使用单调时钟计时，`duration_ms` 固定为 15000，快照携带 `remaining_ms` 供客户端恢复进度。结算前可改票，当前在线在战座位均已投票时提前锁定。到期或提前锁定时按票数选出一项，平票和零票随机选一项。锁定前返回 `ERR READY` 拒绝 `PICK`。锁定后客户端高亮约 1 秒再显示出战选卡。钢铁增援命中时，服务器先更新本关 `WAVE`，再随同快照下发锁定结果。
+
 每次 `SYNC` 返回已占座位的 `MEMBER seat member_id online ready avatar name_hex`，随后返回 `ROOM phase match_id capacity difficulty port locked self_seat host_seat swap_from swap_to name_hex room_id password_hex result [used_mower_rows [level xp]]`。`member_id` 是房间内的公开整数标识，换位和重连时保持不变。`SWAP` 与 `KICK` 要求目标座位仍由同一成员占据。没有当前对局时 `match_id` 为 `0`。`swap_from` 和 `swap_to` 仅反映当前客户端参与的换位请求，否则均为 `0`。密码仅房主可见。阶段 `W`、`L`、`C`、`P`、`F` 依次表示等待、加载、选卡、战斗、结果。`used_mower_rows` 为本局累计使用的小车行位掩码。当前有对局时，掩码为 `0` 也会返回，其后是查询者个人的等级与当前等级内的经验，满级时 `xp` 为 `0`。等待室省略这三个字段。战斗阶段接着返回待确认的 `ZOMBIE` 与 `SUN`，最后一行始终是 `STATE ready paused result board_revision roster`。`roster` 按房间座位编排，`1` 在线、`0` 离线、`-` 未参战，等待室只返回一个 `-`。结果 `R`、`V`、`D`、`A` 表示进行中、胜利、失败、中止。
 
 战斗阶段的 `ROOM` 行在能力标记 `RESULTS ANIM` 后追加可选的 `MOWER rows`，其中 `rows` 为查询者当前应运行的小车槽位。客户端对同一关、同一槽位只启动一次，接入的小车从左侧驶入。主动离场时，服务端把该座位尚在运行的小车推进到前一参战座位。换关会清空运行中的小车，累计使用记录继续保留。
 
-选卡阶段在 `ROOM` 和 `STATE` 之间返回 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...] [quality:reward_id...]`。自己的状态始终返回，服务端确认自己的战前 `PICK` 后也返回队友状态。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项。选中质变时，在候选之后附上实际获得的品质和词条 ID。白银附一个金色结果，金色附一个彩色结果，彩色附两个不同词条的结果。局域网和托管房间使用相同格式。
+选卡阶段在 `ROOM` 和 `STATE` 之间向当前对局成员返回所有参战座位的 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...] [quality:reward_id...]`。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项。选中质变时，在候选之后附上实际获得的品质和词条 ID。白银附一个金色结果，金色附一个彩色结果，彩色附两个不同词条的结果。已上报植物配卡的成员在 `MEMBER` 行末附带 `LOADOUT slots pool picked ready`，其中 `ready` 为服务端是否已确认该成员的 `PICK`（`0` 或 `1`）。配卡预览每关重新上报，与局域网和托管房间共用同一格式。
 
 `KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部 `KILLED` 后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算；跳号、序号为 `0` 或僵尸编号无效时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
@@ -66,7 +91,7 @@
 
 `acid_rain` 表示酸雨。服务端下发变体 ID 后，每块草坪按各自的战斗计时进行预警及降雨。僵尸的中毒槽和中毒状态随既有 `ELEMENT` 字段接力，酸蚀的本地计时由所在草坪维护。
 
-房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 13，公网协议版本为 9。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加相同的可选 `ARMOR` 段。
+房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 14，公网协议版本为 10。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
 
 - `type` 的 0、1、2、3 分别代表无、冰、火、毒。`state` 的 0、1、2 分别代表空闲、活动、疲劳。槽值 `gauge_bp` 每 100 单位表示一个百分点。时间字段每 100 刻表示一秒。
 - `dot_remaining_scaled`、`dot_rate_scaled` 和 `dot_carry_scaled` 分别记录剩余伤害、每刻伤害与尚未结算的伤害余数，每 10000 单位代表一点生命。`trigger_plant` 为触发植物的 `SeedType` 编号，`owner` 为归属座位。无来源或无归属时相应字段为 `-1`。

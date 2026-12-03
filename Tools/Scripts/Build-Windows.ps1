@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+& (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1')
 $source = Join-Path $root 'client'
 $build = Join-Path $root 'build\windows'
 $outputDir = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $build $Configuration }

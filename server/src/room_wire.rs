@@ -38,8 +38,15 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                 write!(reply, " ARMOR {} {} {} {} {}", armor.helm_type, armor.extra_helm_type,
                     armor.extra_helm_hp, armor.shield_type, u8::from(armor.is_enraged))
                     .expect("string writer");
-                if armor.initial_armor_experience > 0 {
+                if armor.initial_armor_experience > 0 || armor.enemy_hex.is_some() {
                     write!(reply, " {}", armor.initial_armor_experience).expect("string writer");
+                }
+                if let Some(hex) = armor.enemy_hex.filter(|_| matches!(wire, CombatWire::Room)) {
+                    write!(reply, " HEX {} {} {} {} {} {} {} {} {} {} {} {}",
+                        hex.body_max, hex.helm_max, hex.extra_max, hex.shield_max,
+                        hex.initial_points, hex.initial_max, hex.age, u8::from(hex.barrier_triggered),
+                        hex.barrier_hp, hex.barrier_ticks, u8::from(hex.lethal_buffed), hex.repair_ticks)
+                        .expect("string writer");
                 }
             }
             reply.push('\n');
@@ -89,9 +96,31 @@ fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<Arm
     let ["ARMOR", helm, extra, extra_hp, shield, enraged, bonus @ ..] = armor else {
         return None;
     };
-    let initial_armor_experience = match bonus {
-        [] => 0,
-        [xp] => xp.parse().ok()?,
+    let flag = |value: &str| match value {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    };
+    let (initial_armor_experience, enemy_hex) = match bonus {
+        [] => (0, None),
+        [xp] => (xp.parse().ok()?, None),
+        [xp, "HEX", body_max, helm_max, extra_max, shield_max, initial_points, initial_max, age,
+            barrier_triggered, barrier_hp, barrier_ticks, lethal_buffed, repair_ticks] => (
+            xp.parse().ok()?, Some(crate::room::EnemyHexCarry {
+                body_max: body_max.parse().ok()?,
+                helm_max: helm_max.parse().ok()?,
+                extra_max: extra_max.parse().ok()?,
+                shield_max: shield_max.parse().ok()?,
+                initial_points: initial_points.parse().ok()?,
+                initial_max: initial_max.parse().ok()?,
+                age: age.parse().ok()?,
+                barrier_triggered: flag(barrier_triggered)?,
+                barrier_hp: barrier_hp.parse().ok()?,
+                barrier_ticks: barrier_ticks.parse().ok()?,
+                lethal_buffed: flag(lethal_buffed)?,
+                repair_ticks: repair_ticks.parse().ok()?,
+            }),
+        ),
         _ => return None,
     };
     Some((prefix, Some(ArmorState {
@@ -105,6 +134,7 @@ fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<Arm
             _ => return None,
         },
         initial_armor_experience,
+        enemy_hex,
     })))
 }
 

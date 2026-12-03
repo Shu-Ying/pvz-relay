@@ -58,6 +58,22 @@ pub struct Zombie {
 
 // Values match HelmType and ShieldType in client/src/ConstEnums.h.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnemyHexCarry {
+    pub body_max: u32,
+    pub helm_max: u32,
+    pub extra_max: u32,
+    pub shield_max: u32,
+    pub initial_points: u8,
+    pub initial_max: u32,
+    pub age: u16,
+    pub barrier_triggered: bool,
+    pub barrier_hp: u16,
+    pub barrier_ticks: u16,
+    pub lethal_buffed: bool,
+    pub repair_ticks: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArmorState {
     pub helm_type: u8,
     pub extra_helm_type: u8,
@@ -65,10 +81,11 @@ pub struct ArmorState {
     pub shield_type: u8,
     pub is_enraged: bool,
     pub initial_armor_experience: u32,
+    pub enemy_hex: Option<EnemyHexCarry>,
 }
 
 impl ArmorState {
-    fn is_valid(self, kind: u32, helm_hp: u32, shield_hp: u32) -> bool {
+    fn is_valid(self, kind: u32, body_hp: u32, helm_hp: u32, shield_hp: u32) -> bool {
         use crate::stage::{
             ZOMBIE_BOBSLED, ZOMBIE_DIGGER, ZOMBIE_DOOR, ZOMBIE_DUCKY_TUBE, ZOMBIE_FOOTBALL,
             ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL, ZOMBIE_PAIL, ZOMBIE_TRAFFIC_CONE,
@@ -82,12 +99,26 @@ impl ArmorState {
             return false;
         }
 
+        if let Some(hex) = self.enemy_hex {
+            if !(body_hp..=100_000).contains(&hex.body_max)
+                || !(helm_hp..=10_000).contains(&hex.helm_max)
+                || !(self.extra_helm_hp..=1_750).contains(&hex.extra_max)
+                || !(shield_hp..=10_000).contains(&hex.shield_max)
+                || hex.initial_points > 32 || !(hex.body_max..=120_000).contains(&hex.initial_max)
+                || hex.age > 4_800 || hex.barrier_hp > 500 || hex.barrier_ticks > 400 || hex.repair_ticks >= 300
+                || (hex.barrier_hp > 0 && (!hex.barrier_triggered || hex.barrier_ticks == 0))
+            {
+                return false;
+            }
+        }
+
         let helms = [0, 370, 1100, 1400];
         let shields = [0, 1100, 150];
         if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
-            return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max)
-                && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max)
-                && shields.get(usize::from(self.shield_type)).is_some_and(|&max| shield_hp <= max)
+            let max_armor = |max| if self.enemy_hex.is_some() { (max * 5 + 2) / 4 } else { max };
+            return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_armor(max))
+                && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max_armor(max))
+                && shields.get(usize::from(self.shield_type)).is_some_and(|&max| shield_hp <= max_armor(max))
                 && (kind != ZOMBIE_DUCKY_TUBE || (shield_hp == 0 && !self.is_enraged))
                 && (self.shield_type != 2 || !self.is_enraged);
         }
@@ -106,8 +137,10 @@ impl ArmorState {
             ZOMBIE_LADDER => 3,
             _ => 0,
         };
-        (self.helm_type == 0 || self.helm_type == native_helm)
-            && self.extra_helm_hp == 0
+        (self.helm_type == 0 || self.helm_type == native_helm ||
+            (self.helm_type == 2 && self.enemy_hex.is_some_and(|hex| hex.lethal_buffed || kind == crate::stage::ZOMBIE_IMP)))
+            && (self.extra_helm_hp == 0 ||
+                (self.extra_helm_type == 2 && self.enemy_hex.is_some_and(|hex| hex.lethal_buffed)))
             && (self.shield_type == 0 || self.shield_type == native_shield)
             && (!self.is_enraged || (kind == ZOMBIE_NEWSPAPER && shield_hp == 0))
     }
@@ -208,7 +241,7 @@ impl ElementState {
                 self.kind == 0 && self.decay_ticks == 0
             },
             2 => self.kind == 0 && self.gauge_bp == 0 && self.decay_ticks == 0
-                && (1..=500).contains(&self.ticks),
+                && (1..=800).contains(&self.ticks),
             _ => false,
         }
     }
@@ -402,7 +435,7 @@ impl Room {
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000
             || !zombie.element.is_valid(id.seat)
-            || zombie.armor.is_some_and(|armor| !armor.is_valid(zombie.kind, zombie.helmet_hp, zombie.shield_hp))
+            || zombie.armor.is_some_and(|armor| !armor.is_valid(zombie.kind, zombie.body_hp, zombie.helmet_hp, zombie.shield_hp))
             || !crate::stage::is_breachable_zombie(zombie.kind)
         {
             return Err(Error::InvalidZombie);

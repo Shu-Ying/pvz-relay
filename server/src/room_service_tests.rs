@@ -3,6 +3,106 @@ use std::time::{Duration, Instant};
 use super::{ROOM_HANDSHAKE_VERSION, RoomSettings, RoomState};
 
 #[test]
+fn enemy_hex_nodes_follow_regular_stage_order() {
+    use crate::stage::{Difficulty, StageMap, stages_for_difficulty};
+    use super::enemy_hex::tier_at;
+    let schedules: &[(Difficulty, &[(usize, usize)])] = &[
+        (Difficulty::Fast, &[(3, 1), (5, 2)]),
+        (Difficulty::Normal, &[(3, 1), (5, 2), (7, 3)]),
+        (Difficulty::Hard, &[(4, 1), (7, 2), (10, 2), (12, 3)]),
+        (Difficulty::Extreme, &[(3, 1), (5, 2), (8, 2), (10, 3), (12, 3)]),
+    ];
+    for &(difficulty, expected) in schedules {
+        let mut stages = stages_for_difficulty(difficulty).to_vec();
+        let mut lightning = stages[0];
+        lightning.map = StageMap::Lightning;
+        stages.insert(1, lightning);
+        let nodes = (0..stages.len()).filter_map(|index| {
+            let regular = index + 1 - usize::from(index >= 1);
+            tier_at(difficulty, &stages, index).map(|tier| (regular, tier))
+        }).collect::<Vec<_>>();
+        assert_eq!(nodes, expected);
+        assert_eq!(tier_at(difficulty, &stages, 1), None);
+    }
+}
+
+#[test]
+fn enemy_hex_vote_waits_for_rewards_allows_changes_and_persists() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    for (token, key) in [(2, "guest-two"), (3, "guest-three")] {
+        join(&mut room, token, key, key, "-", now).unwrap();
+    }
+    start(&mut room, now, &[2, 3]);
+    room.run.as_mut().unwrap().stages = crate::stage::stages_for_difficulty(crate::stage::Difficulty::Fast).to_vec();
+    room.advance_to_next_stage(now);
+    room.advance_to_next_stage(now);
+    for seat in 1..=3 {
+        assert_eq!(command(&mut room, seat as u64, "LOAD 3", now), "OK\n");
+        for slot in &mut room.member_mut(seat).augments {
+            slot.draft.status = 3;
+        }
+    }
+    assert_eq!(command(&mut room, 1, "PICK 3", now), "ERR READY\n");
+    for token in 1..=2 {
+        assert_eq!(command(&mut room, token, "ENEMY_HEX_READY 3", now), "OK\n");
+    }
+    assert!(!command(&mut room, 1, "SYNC", now).contains("ENEMY_HEX_VOTE_START"));
+    assert_eq!(command(&mut room, 3, "ENEMY_HEX_READY 3", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    let start = snapshot.lines().find(|line| line.starts_with("ENEMY_HEX_VOTE_START ")).unwrap();
+    let fields = start.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(&fields[1..4], &["3", "3", "1"]);
+    assert_eq!(&fields[6..], &["15000", "15000"]);
+    let [first, second] = [fields[4], fields[5]];
+    assert_ne!(first, second);
+    for (seat, hex) in [(1, first), (2, first), (1, second)] {
+        assert_eq!(command(&mut room, seat, &format!("ENEMY_HEX_VOTE_CAST 3 {hex}"), now), "OK\n");
+    }
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.contains(&format!("ENEMY_HEX_VOTE_UPDATE 3 1:{second} 2:{first}\n")));
+    assert!(!snapshot.contains("ENEMY_HEX_VOTE_RESULT"));
+    assert_eq!(command(&mut room, 3, &format!("ENEMY_HEX_VOTE_CAST 3 {second}"), now), "OK\n");
+    for seat in 1..=3 {
+        let snapshot = command(&mut room, seat, "SYNC", now);
+        assert!(snapshot.contains(&format!("ENEMY_HEX_VOTE_RESULT 3 {second} {second}\n")));
+        assert_eq!(command(&mut room, seat, "PICK 3", now), "OK\n");
+    }
+    room.advance_to_next_stage(now);
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    assert!(snapshot.contains(&format!("ACTIVE_ENEMY_HEXES 4 {second}\n")));
+    assert!(!snapshot.contains("ENEMY_HEX_VOTE_START"));
+}
+
+#[test]
+fn enemy_hex_vote_excludes_multiplayer_hexes_and_times_out_without_votes() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    start(&mut room, now, &[]);
+    room.run.as_mut().unwrap().stages = crate::stage::stages_for_difficulty(crate::stage::Difficulty::Fast).to_vec();
+    room.advance_to_next_stage(now);
+    room.advance_to_next_stage(now);
+    assert_eq!(command(&mut room, 1, "LOAD 3", now), "OK\n");
+    for slot in &mut room.member_mut(1).augments {
+        slot.draft.status = 3;
+    }
+    assert_eq!(command(&mut room, 1, "ENEMY_HEX_READY 3", now), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    let fields = snapshot.lines().find(|line| line.starts_with("ENEMY_HEX_VOTE_START ")).unwrap()
+        .split_whitespace().collect::<Vec<_>>();
+    assert!(!fields[4..6].contains(&"relay_momentum"));
+    let deadline = now + Duration::from_secs(15);
+    for seconds in [5, 10] {
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(seconds));
+    }
+    let before = command(&mut room, 1, "SYNC", deadline - Duration::from_secs(1));
+    assert!(!before.contains("ENEMY_HEX_VOTE_RESULT"));
+    let snapshot = command(&mut room, 1, "SYNC", deadline);
+    let run = room.run.as_ref().unwrap();
+    assert_eq!(run.active_enemy_hexes.len(), 1);
+    assert!(fields[4..6].contains(&run.active_enemy_hexes[0]));
+    assert!(snapshot.contains("ENEMY_HEX_VOTE_RESULT"));
+}
+
+#[test]
 fn stage_mutator_is_selected_once_and_reused_by_sync() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
@@ -545,7 +645,7 @@ fn poison_credit_survives_two_hops_and_replay() {
 }
 
 #[test]
-fn augment_draft_is_visible_after_picking_and_survives_reconnect() {
+fn teammate_setup_is_visible_before_picking_and_survives_reconnect() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
@@ -560,7 +660,7 @@ fn augment_draft_is_visible_after_picking_and_survives_reconnect() {
     assert_eq!(command(&mut room, 2, "PICK 1", now), "ERR READY\n");
     assert_eq!(command(&mut room, 2, &initial, now), "OK\n");
     assert_eq!(command(&mut room, 2, &refreshed, now), "OK\n");
-    assert!(!command(&mut room, 1, "SYNC", now).contains("seed-cooldown"));
+    assert!(command(&mut room, 1, "SYNC", now).contains("seed-cooldown"));
     skip_empty_augment(&mut room, 1, now);
     assert_eq!(command(&mut room, 1, "PICK 1", now), "OK\n");
     assert!(command(&mut room, 1, "SYNC", now).contains("damage seed-cooldown"));
@@ -570,6 +670,8 @@ fn augment_draft_is_visible_after_picking_and_survives_reconnect() {
         assert_eq!(command(&mut room, 3, update, now), "OK\n");
     }
     assert!(command(&mut room, 1, "SYNC", now).contains(" 3 1 1 seed-cooldown damage seed-cooldown"));
+    assert_eq!(command(&mut room, 3, "LOADOUT_PREVIEW 1 6 0,1 1,49", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains(" LOADOUT 6 0,1 1,49 0\n"));
     assert_eq!(command(&mut room, 3, "PICK 1", now), "OK\n");
     assert!(command(&mut room, 1, "SYNC", now).contains("ROOM P 1 "));
 }

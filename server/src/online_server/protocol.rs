@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::room_service::{HostedListing, RoomError};
 
-pub(super) const VERSION: u32 = 9;
+pub(super) const VERSION: u32 = 10;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

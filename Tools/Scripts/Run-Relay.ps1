@@ -46,6 +46,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $resources 'main.pak') -PathType Lea
     -not (Test-Path -LiteralPath (Join-Path $resources 'properties') -PathType Container)) {
     throw "Expected main.pak and properties in $resources."
 }
+& (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resources
 
 $localMatch = $PSCmdlet.ParameterSetName -eq 'Local'
 $processes = @()

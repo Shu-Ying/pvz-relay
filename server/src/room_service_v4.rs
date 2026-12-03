@@ -7,6 +7,42 @@ use super::{
     RoomSettings, RoomState, validate_hex,
 };
 
+pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) -> Option<String> {
+    fn seed_list(text: &str, limit: usize) -> Option<Vec<u8>> {
+        if text == "-" {
+            return Some(Vec::new());
+        }
+        let seeds: Vec<u8> = text.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+        (seeds.len() <= limit && seeds.iter().all(|seed| *seed <= 49)).then_some(seeds)
+    }
+    let capacity: usize = slots.parse().ok()?;
+    if !(1..=10).contains(&capacity) || pool.len() > 147 || picked.len() > 60 {
+        return None;
+    }
+    let plants = seed_list(pool, 49)?;
+    let cards = seed_list(picked, capacity * 2)?;
+    let mut owned = [false; 49];
+    for plant in plants {
+        let flag = owned.get_mut(plant as usize)?;
+        if std::mem::replace(flag, true) {
+            return None;
+        }
+    }
+    let mut selected = [false; 49];
+    if cards.len() % 2 != 0 {
+        return None;
+    }
+    for pair in cards.chunks_exact(2) {
+        let (seed, imitater) = (pair[0] as usize, pair[1]);
+        if !*owned.get(seed)? || std::mem::replace(&mut selected[seed], true)
+            || (seed == 48 && imitater >= 48) || (seed != 48 && imitater != 49)
+        {
+            return None;
+        }
+    }
+    Some(format!("{capacity} {pool} {picked}"))
+}
+
 fn append_waves(reply: &mut String, waves: &[Vec<crate::stage::ZombieSpawn>]) {
     for (index, wave) in waves.iter().enumerate() {
         write!(reply, "WAVE {} ", index + 1).expect("string writer");
@@ -46,8 +82,11 @@ pub(super) enum RoomCommand<'a> {
     Start,
     Load(&'a str),
     Pick(&'a str),
+    LoadoutPreview(&'a str, &'a str, &'a str, &'a str),
     TestHex(&'a str, &'a str),
     Augment(&'a str, &'a [&'a str]),
+    EnemyHexReady(&'a str),
+    EnemyHexVoteCast(&'a str, &'a str),
     Waves(&'a str),
     Cancel(&'a str),
     Match(&'a str, &'a [&'a str]),
@@ -78,8 +117,11 @@ impl<'a> RoomCommand<'a> {
             ["START"] => Self::Start,
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
+            ["LOADOUT_PREVIEW", id, slots, pool, picked] => Self::LoadoutPreview(id, slots, pool, picked),
             ["TESTHEX", id, flags] => Self::TestHex(id, flags),
             ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
+            ["ENEMY_HEX_READY", id] => Self::EnemyHexReady(id),
+            ["ENEMY_HEX_VOTE_CAST", id, hex] => Self::EnemyHexVoteCast(id, hex),
             ["WAVES", id] => Self::Waves(id),
             ["CANCEL", id] => Self::Cancel(id),
             ["M", id, combat @ ..] => Self::Match(id, combat),
@@ -308,7 +350,7 @@ impl RoomState {
             .enumerate()
             .filter_map(|(index, slot)| slot.as_ref().map(|member| (index, member)))
         {
-            writeln!(
+            write!(
                 reply,
                 "MEMBER {} {} {} {} {} {}",
                 index + 1,
@@ -319,6 +361,10 @@ impl RoomState {
                 member.name
             )
             .expect("string writer");
+            if self.phase == Phase::Choosing && let Some(preview) = &member.loadout_preview {
+                write!(reply, " LOADOUT {preview} {}", u8::from(member.picked)).expect("string writer");
+            }
+            reply.push('\n');
         }
         let (swap_from, swap_to) = self.swap_for(seat).unwrap_or((0, 0));
         let result = self.phase.result();
@@ -410,9 +456,9 @@ impl RoomState {
                 append_waves(&mut reply, &run.waves);
             }
         }
+        self.append_enemy_hexes(seat, now, &mut reply);
         if self.phase == Phase::Choosing {
-            let viewer = self.member(seat);
-            for member in self.members.iter().flatten().filter(|member| viewer.picked || member.id == viewer.id) {
+            for member in self.members.iter().flatten() {
                 for (idx, slot) in member.augments.iter().enumerate() {
                     let draft = &slot.draft;
                     write!(reply, "AUGMENT {} {} {} {} {} {} {} {} {}", self.match_id, member.id,
