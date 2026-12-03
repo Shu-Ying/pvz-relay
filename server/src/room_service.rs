@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crate::room::{BreachId, GiftCard, GiftId, MatchStatus, Room, SeatId};
-use crate::room_wire::combat_command;
+use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
+use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
-    Difficulty, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI,
-    build_run_stages, generate_stage_waves, kill_experience, roll_yeti_event,
+    Difficulty, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
+    build_run_stages, generate_stage_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
+use crate::stage_mutator::{StageMutatorEntry, StageMutators, valid_id};
 
 use results::{
-    DEFEAT_REPORT_WINDOW, DEFEAT_SCENE_DISPLAY, FinishReport, RUN_RESULTS_DISPLAY, RunResults, STAGE_CLEAR_DISPLAY,
+    DEFEAT_REPORT_WINDOW, DEFEAT_SCENE_DISPLAY, DefeatScene, FinishReport, RUN_RESULTS_DISPLAY,
+    RunResults, STAGE_CLEAR_DISPLAY,
 };
 use v4::RoomCommand;
 
@@ -31,10 +33,11 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "8";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "13";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
+const PROTECT_SUNFLOWER: &str = "protect-sunflower";
 
 pub type RoomError = &'static str;
 
@@ -103,15 +106,24 @@ struct PlayerProgress {
     last_kill_sequence: u64,
 }
 
+fn parse_armor_experience(fields: &[&str]) -> Result<u32, RoomError> {
+    match fields {
+        [] => Ok(0),
+        [value] => value.parse().map_err(|_| "INVALID"),
+        _ => Err("INVALID"),
+    }
+}
+
 impl PlayerProgress {
     fn record_kill(
         &mut self,
         sequence: u64,
         kind: u32,
+        armor_experience: u32,
         playing: bool,
         difficulty: Difficulty,
     ) -> Result<bool, RoomError> {
-        let experience = kill_experience(kind).ok_or("INVALID")?;
+        let experience = kill_experience_with_armor(kind, armor_experience).ok_or("INVALID")?;
         if sequence == 0 {
             return Err("INVALID");
         }
@@ -175,9 +187,8 @@ struct Member {
     plant_picks: u8,
     notice: Option<RoomError>,
     progress: Option<PlayerProgress>,
-    burn_credits: BTreeMap<(u64, BreachId), i8>,
+    element_credits: BTreeMap<(u64, BreachId, Option<u64>), i8>,
     results_capable: bool,
-    defeat_scene_capable: bool,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -206,9 +217,10 @@ struct IceCast {
 
 struct RunState {
     stages: Vec<StageConfig>,
+    mutators: StageMutators,
     results: RunResults,
     stage_index: usize,
-    waves: Vec<Vec<u32>>,
+    waves: Vec<Vec<ZombieSpawn>>,
     yeti_spawned: u8,
     yeti_event: Option<YetiEvent>,
     yeti_killed_this_stage: bool,
@@ -218,6 +230,8 @@ struct RunState {
     last_lightning_tick: Option<Instant>,
     pending_yeti_hexes: u8,
     pending_lightning_hex: bool,
+    sunflower_survivors: u8,
+    pending_sunflower_tier: Option<u8>,
 }
 
 impl RunState {
@@ -276,6 +290,7 @@ pub struct RoomState {
     phase: Phase,
     combat: Option<Room>,
     run: Option<RunState>,
+    stage_mutator_registry: Vec<StageMutatorEntry>,
     match_id: u64,
     ice_cast_receipts: BTreeMap<BreachId, IceCast>,
     augment_tiers: [u8; 6],
@@ -301,6 +316,32 @@ impl RoomState {
             phase: Phase::Waiting,
             combat: None,
             run: None,
+            stage_mutator_registry: vec![StageMutatorEntry {
+                id: "portal".into(),
+                base_weight: 100.0,
+                min_stage: 2,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: PROTECT_SUNFLOWER.into(),
+                base_weight: 100.0,
+                min_stage: 2,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: "acid_rain".into(),
+                base_weight: 100.0,
+                min_stage: 2,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: "random_projectiles".into(),
+                base_weight: 100.0,
+                min_stage: 2,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: "vase_drop".into(),
+                base_weight: 100.0,
+                min_stage: 2,
+                enabled: true,
+            }],
             match_id: 0,
             ice_cast_receipts: BTreeMap::new(),
             augment_tiers: [0; 6],
@@ -312,6 +353,27 @@ impl RoomState {
             kicked_keys: BTreeMap::new(),
             kicked_connections: BTreeSet::new(),
         }
+    }
+
+    /// Configures the registry for future runs while the room is waiting.
+    pub fn set_stage_mutator_registry(
+        &mut self,
+        entries: Vec<StageMutatorEntry>,
+    ) -> Result<(), RoomError> {
+        if self.phase != Phase::Waiting {
+            return Err("STATE");
+        }
+        let mut ids = BTreeSet::new();
+        if entries.iter().any(|entry| {
+            !valid_id(&entry.id)
+                || !entry.base_weight.is_finite()
+                || entry.base_weight <= 0.0
+                || !ids.insert(&entry.id)
+        }) {
+            return Err("MUTATOR");
+        }
+        self.stage_mutator_registry = entries;
+        Ok(())
     }
 
     /// Attach a participant after the transport has authorized the requested operation.
@@ -409,8 +471,6 @@ impl RoomState {
         member.last_traffic = now;
         member.disconnected_at = None;
         member.hosted_resume_until = None;
-        member.results_capable = false;
-        member.defeat_scene_capable = false;
         if let Some(combat) = &mut self.combat {
             combat
                 .set_match_online(seat, true)
@@ -452,18 +512,16 @@ impl RoomState {
                 if results {
                     self.enable_results_for(seat);
                 }
-                if defeat_scene {
-                    self.member_mut(seat).defeat_scene_capable = true;
-                }
                 return Ok(self.sync(seat, results, defeat_scene, now));
             }
-            RoomCommand::AckBurnCredit(match_id, from, sequence) => {
+            RoomCommand::AckElementCredit(match_id, from, sequence, child) => {
                 let match_id = match_id.parse().map_err(|_| "INVALID")?;
                 let id = BreachId {
                     seat: from.parse().map_err(|_| "INVALID")?,
                     sequence: sequence.parse().map_err(|_| "INVALID")?,
                 };
-                self.member_mut(seat).burn_credits.remove(&(match_id, id));
+                let child = child.map(str::parse).transpose().map_err(|_| "INVALID")?;
+                self.member_mut(seat).element_credits.remove(&(match_id, id, child));
             }
             RoomCommand::Close => {
                 if self.settings.port.is_none() {
@@ -690,7 +748,8 @@ impl RoomState {
                     }
                     return Ok("OK\n".into());
                 }
-                if let ["KILL", sequence, kind] = combat {
+                if let ["KILL", sequence, kind, bonus @ ..] = combat {
+                    let bonus = parse_armor_experience(bonus)?;
                     let sequence = sequence.parse().map_err(|_| "INVALID")?;
                     let kind = kind.parse().map_err(|_| "INVALID")?;
                     let playing = self.phase == Phase::Playing;
@@ -700,7 +759,7 @@ impl RoomState {
                         .progress
                         .as_mut()
                         .expect("active match");
-                    let killed_yeti = progress.record_kill(sequence, kind, playing, difficulty)?;
+                    let killed_yeti = progress.record_kill(sequence, kind, bonus, playing, difficulty)?;
                     if killed_yeti
                         && let Some(run) = &mut self.run
                         && run.yeti_event.is_some()
@@ -709,41 +768,49 @@ impl RoomState {
                     }
                     return Ok(format!("KILLED {sequence}\n"));
                 }
-                if let ["BURNKILL", request, from, sequence, source, owner, experience @ ("0" | "1"), star @ ("0" | "1")] = combat {
+                if let [action @ ("BURNKILL" | "POISONKILL"), request, from, sequence, tail @ ..] = combat {
                     let request: u64 = request.parse().map_err(|_| "INVALID")?;
-                    let id = BreachId {
+                    let parent = BreachId {
                         seat: from.parse().map_err(|_| "INVALID")?,
                         sequence: sequence.parse().map_err(|_| "INVALID")?,
                     };
+                    let (child, source, owner, experience, star, response) = match (*action, tail) {
+                        ("BURNKILL", [source, owner, experience @ ("0" | "1"), star @ ("0" | "1")]) => {
+                            (None, source, owner, experience, star, "BURNKILLED")
+                        }
+                        ("POISONKILL", [child, kind, source, owner, experience @ ("0" | "1"), star @ ("0" | "1"), bonus @ ..]) => {
+                            let child = child.parse().map_err(|_| "INVALID")?;
+                            let kind = kind.parse().map_err(|_| "INVALID")?;
+                            (Some((child, kind, parse_armor_experience(bonus)?)), source, owner, experience, star, "POISONKILLED")
+                        }
+                        _ => return Err("COMMAND"),
+                    };
                     let source = source.parse().map_err(|_| "INVALID")?;
                     let owner = owner.parse().map_err(|_| "INVALID")?;
-                    match self.combat.as_mut().expect("active match").record_remote_burn_kill(
-                        seat, id, source, owner, *experience == "1", *star == "1",
-                    ) {
-                        Ok((kind, experience, star)) => {
-                            let playing = self.phase == Phase::Playing;
-                            let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-                            let credit = (self.match_id, id);
-                            let mut killed_yeti = false;
-                            if let Some(member) = self.members.get_mut(owner - 1).and_then(Option::as_mut) {
-                                if star {
-                                    member.burn_credits.insert(credit, source);
-                                }
-                                if playing && experience
-                                    && let Some(progress) = &mut member.progress
-                                    && let Some(amount) = kill_experience(kind)
-                                {
-                                    progress.add_kill_experience(amount, difficulty);
-                                    killed_yeti = kind == ZOMBIE_YETI;
-                                }
-                            }
-                            if killed_yeti && let Some(run) = &mut self.run && run.yeti_event.is_some() {
-                                run.yeti_killed_this_stage = true;
-                            }
+                    let report = ElementKill { parent, child, source, owner, experience: *experience == "1", star: *star == "1" };
+                    let Ok((kind, amount, experience, star)) = self.combat.as_mut().expect("active match")
+                        .record_remote_element_kill(seat, report) else {
+                            return Ok(format!("REJECT {request}\n"));
+                        };
+                    let playing = self.phase == Phase::Playing;
+                    let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+                    let credit = (self.match_id, parent, child.map(|(child, _, _)| child));
+                    let mut killed_yeti = false;
+                    if let Some(member) = self.members.get_mut(owner - 1).and_then(Option::as_mut) {
+                        if star {
+                            member.element_credits.insert(credit, source);
                         }
-                        Err(_) => return Ok(format!("REJECT {request}\n")),
+                        if playing && experience
+                            && let Some(progress) = &mut member.progress
+                        {
+                            progress.add_kill_experience(amount, difficulty);
+                            killed_yeti = kind == ZOMBIE_YETI;
+                        }
                     }
-                    return Ok(format!("BURNKILLED {request}\n"));
+                    if killed_yeti && let Some(run) = &mut self.run && run.yeti_event.is_some() {
+                        run.yeti_killed_this_stage = true;
+                    }
+                    return Ok(format!("{response} {request}\n"));
                 }
                 if let ["ICECAST", sequence, bonus, flat, aftershock @ ("0" | "1")] = combat {
                     let sequence = sequence.parse().map_err(|_| "INVALID")?;
@@ -834,7 +901,7 @@ impl RoomState {
                             format!("REJECT {sequence}\n")
                         }
                     }
-                    _ => combat_command(combat_room, seat, combat, reconnect_hold, now, |_| {})
+                    _ => combat_command(combat_room, seat, combat, reconnect_hold, now, CombatWire::Room, |_| {})
                         .ok_or("COMMAND")?,
                 };
                 self.update_result(now);
@@ -904,6 +971,7 @@ impl RoomState {
         }
         self.run = Some(RunState {
             stages,
+            mutators: StageMutators::new(&self.stage_mutator_registry),
             results: RunResults::new(self.members.iter().enumerate().filter_map(|(index, member)| {
                 member.as_ref().map(|member| (index + 1, member.name.clone(), member.results_capable))
             })),
@@ -918,6 +986,8 @@ impl RoomState {
             last_lightning_tick: None,
             pending_yeti_hexes: 0,
             pending_lightning_hex: false,
+            sunflower_survivors: 0,
+            pending_sunflower_tier: None,
         });
         self.prepare_stage(now, true);
         Ok(())
@@ -933,11 +1003,12 @@ impl RoomState {
             .filter_map(|(idx, slot)| slot.as_ref().map(|_| idx + 1))
             .collect();
         let stage_participants = active_seats.len().max(1);
-        let (stage_cfg, yeti_event, pending_yeti, pending_lightning) = {
+        let (stage_cfg, yeti_event, pending_yeti, pending_lightning, pending_sunflower) = {
             let run = self.run.as_mut().expect("active run");
             run.results.prepare_stage();
             let stage_cfg = run.current_stage();
-            run.waves = generate_stage_waves(&stage_cfg, difficulty.config(), &mut rng);
+            let progress = stage_progress(&run.stages, run.stage_index);
+            run.waves = generate_stage_waves(&stage_cfg, difficulty.config(), progress, &mut rng);
             let yeti_event = roll_yeti_event(
                 &stage_cfg,
                 run.stage_index,
@@ -950,14 +1021,22 @@ impl RoomState {
                 run.yeti_spawned += 1;
             }
             run.yeti_event = yeti_event;
+            run.mutators.prepare_stage(
+                &self.stage_mutator_registry,
+                (run.stage_index + 1) as u32,
+                run.stages.len() as u32,
+                &mut rng,
+            );
             run.yeti_killed_this_stage = false;
             run.stage_participants = stage_participants;
+            run.sunflower_survivors = 0;
             run.lightning_seq = 0;
             run.lightning_remaining = Duration::from_millis(rand::random_range(8_000..=12_000));
             run.last_lightning_tick = None;
             let pending_yeti = std::mem::take(&mut run.pending_yeti_hexes);
             let pending_lightning = std::mem::take(&mut run.pending_lightning_hex);
-            (stage_cfg, yeti_event, pending_yeti, pending_lightning)
+            let pending_sunflower = run.pending_sunflower_tier.take();
+            (stage_cfg, yeti_event, pending_yeti, pending_lightning, pending_sunflower)
         };
         let _ = yeti_event;
         let rows = stage_cfg.map.rows();
@@ -1023,6 +1102,12 @@ impl RoomState {
                     if pending_lightning {
                         member.augments.push(AugmentSlot {
                             tier: 3, // Prismatic
+                            draft: AugmentDraft::default(),
+                        });
+                    }
+                    if let Some(tier) = pending_sunflower {
+                        member.augments.push(AugmentSlot {
+                            tier,
                             draft: AugmentDraft::default(),
                         });
                     }
@@ -1154,6 +1239,9 @@ impl RoomState {
         combat.close_pending_gifts();
         self.run.as_mut().expect("active run").results.count_confirmed_support(combat);
         if result == 'V' {
+            let active_mask = self.members.iter().enumerate().fold(0u8, |mask, (index, member)| {
+                mask | if member.is_some() { 1 << index } else { 0 }
+            });
             for member in self.members.iter_mut().flatten() {
                 member
                     .progress
@@ -1168,27 +1256,39 @@ impl RoomState {
                 if run.current_stage().map.is_lightning() {
                     run.pending_lightning_hex = true;
                 }
+                if run.mutators.active_mutator_id() == Some(PROTECT_SUNFLOWER) {
+                    let survivors = (run.sunflower_survivors & active_mask).count_ones() as usize;
+                    let losses = run.stage_participants.saturating_sub(survivors);
+                    let tier = 3usize.saturating_sub(losses) as u8;
+                    run.pending_sunflower_tier = (tier > 0).then_some(tier);
+                }
             }
         }
+        let scene = if result == 'D' {
+            self.combat.as_ref().and_then(Room::defeat_zombie).map(|(seat, kind, row)| DefeatScene {
+                seat, kind, row, until: now + DEFEAT_SCENE_DISPLAY,
+            })
+        } else {
+            None
+        };
+        let has_scene = scene.is_some();
         let results = &mut self.run.as_mut().expect("active run").results;
         let negotiated = results.use_enhanced_finish();
-        let (display, report) = match (negotiated, result) {
+        results.defeat_scene = scene;
+        let (display, report) = match (negotiated || has_scene, result) {
             (true, 'V') if self.has_next_stage() => (STAGE_CLEAR_DISPLAY, Some(FinishReport::StageClear)),
             (true, 'V') => (RUN_RESULTS_DISPLAY, Some(FinishReport::Terminal)),
             (true, 'D') => {
                 let seats = self.result_capable_online_seats();
-                let scene = self.combat.as_ref().and_then(Room::defeat_zombie).is_some()
-                    && self.members.iter().flatten().all(|member| member.defeat_scene_capable);
-                if scene {
-                    self.run.as_mut().expect("active run").results.defeat_scene_until = Some(now + DEFEAT_SCENE_DISPLAY);
-                    (DEFEAT_SCENE_DISPLAY + RUN_RESULTS_DISPLAY, Some(FinishReport::AwaitingDamage {
-                        until: now + DEFEAT_REPORT_WINDOW, seats,
+                if has_scene {
+                    (DEFEAT_SCENE_DISPLAY + RUN_RESULTS_DISPLAY, Some(FinishReport::DefeatPending {
+                        damage_until: now + DEFEAT_REPORT_WINDOW, seats,
                     }))
                 } else if seats == 0 {
                     (RUN_RESULTS_DISPLAY, Some(FinishReport::Terminal))
                 } else {
                     let until = now + DEFEAT_REPORT_WINDOW;
-                    (DEFEAT_REPORT_WINDOW + RUN_RESULTS_DISPLAY, Some(FinishReport::AwaitingDamage { until, seats }))
+                    (DEFEAT_REPORT_WINDOW + RUN_RESULTS_DISPLAY, Some(FinishReport::DefeatPending { damage_until: until, seats }))
                 }
             }
             _ => (FINISH_DISPLAY, None),
@@ -1556,9 +1656,8 @@ fn prepare_member(
         plant_picks: 0,
         notice: None,
         progress: None,
-        burn_credits: BTreeMap::new(),
+        element_credits: BTreeMap::new(),
         results_capable: false,
-        defeat_scene_capable: false,
     })
 }
 

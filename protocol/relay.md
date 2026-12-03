@@ -1,6 +1,6 @@
 # Windows 局域网接力协议
 
-公网托管使用另一套协议。对局控制走 `/game`，草坪观战走 `/spectate`，使用与同一场对局绑定的短期票据。消息、观战帧和限速配置见[公网协议 v2](../docs/hosted-online-deployment.md#公网协议-v2)。
+公网托管使用另一套协议。对局控制走 `/game`，草坪观战走 `/spectate`，使用与同一场对局绑定的短期票据。消息、观战帧和限速配置见[公网协议 v5](../docs/hosted-online-deployment.md#公网协议-v5)。
 
 ## 游戏大厅与 V5 对局连接
 
@@ -16,9 +16,9 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 8 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 8 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 8 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 13 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 13 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 13 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功返回 `JOINED room_id`，失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -39,10 +39,12 @@
 | `M match_id command` | 发送下文 V3 的战斗命令。本局以外的请求收到 `ERR MATCH`。 |
 | `M match_id MOWERS rows` | 当前守底玩家累计上报本地已触发的小车槽位。`rows` 为 7-bit 十进制位掩码（有效范围 `0..=127`，`bit 7` 保留为 `0`），按陆/水分离映射：5 行图第 1 至 5 行对应 `bit 0..=4`（`1, 2, 4, 8, 16`）；6 行图第 1、2、5、6 行（陆路）对应 `bit 0, 1, 3, 4`，第 3、4 行（水路）对应 `bit 5, 6`（`32, 64`）。服务端合并本趟记录，重复上报可安全处理。 |
 | `M match_id MOWER_EXIT rows` | 玩家累计上报本关从右侧驶出的小车槽位，使用同一掩码。战斗中，服务端仅把当前由该座位持有的小车推进到前一参战座位，跳过空位。已到首位的小车结束接力。重复上报可安全处理。 |
-| `M match_id KILL sequence kind` | 上报本地植物或被迷惑僵尸的击杀。受理和重复确认均返回 `KILLED sequence`，经验只记入发送者的本趟进度。局域网和托管房间共用此命令。 |
+| `M match_id KILL sequence kind [armor_xp]` | 上报本地植物或被迷惑僵尸的击杀。受理和重复确认均返回 `KILLED sequence`，经验只记入发送者的本趟进度。局域网和托管房间共用此命令。 |
 | `TESTHEX match_id flags` | 仅在名为 `Hex Test` 的局域网房间配卡阶段登记测试端的跨草坪海克斯。位值 1、2、4 分别代表菌落共鸣、绝对零度、冰川纪原。确认配卡前可设置，确认后只接受相同值的重发。 |
-| `M match_id BURNKILL request from breach_id plant owner experience star` | 接收方用实际接力回执上报灼烧造成的经验或击杀。`plant` 和 `owner` 必须与该回执保存的点燃来源一致，经验和星级进度分别以 `0` 或 `1` 声明。受理和重放返回 `BURNKILLED request`，回执不匹配时返回 `REJECT request`。 |
+| `M match_id BURNKILL request from breach_id plant owner experience star` | 接收方用实际接力回执上报燃烧或中毒造成的击杀。`plant` 和 `owner` 必须与该回执中活动元素的触发来源一致，经验和星级进度分别以 `0` 或 `1` 声明。受理和重放返回 `BURNKILLED request`，回执不匹配时返回 `REJECT request`。 |
 | `ACKBC match_id from breach_id` | 确认已记录 `BURN_CREDIT`。只清除当前房间成员自己的待确认项，可重复确认。 |
+| `M match_id POISONKILL request parent_from parent_breach_id child_zombie_id child_kind plant owner experience star [armor_xp]` | 接收方上报由接力僵尸扩散的毒造成的击杀。父回执必须投递给该接收方，并记录同一植物和座位触发的活动毒。子目标 ID 为本关上报端的非零僵尸实例编号。经验按 `child_kind` 与子目标的初始防具加成结算。每个父回执最多记录 64 个子目标。经验和星级进度可分别上报，每个子目标各结算一次。受理和重放返回 `POISONKILLED request`，回执不匹配时返回 `REJECT request`。 |
+| `ACKPC match_id parent_from parent_breach_id child_zombie_id` | 确认已记录 `POISON_CREDIT`。只清除当前房间成员自己的待确认项，可重复确认。 |
 
 控制命令成功通常返回 `OK`。其他错误包括 `FULL`、`STARTED`、`PASSWORD`、`VERSION`、`PORT`、`HOST_BUSY`、`READY`、`SEAT`、`CAPACITY`、`NOT_HOST`、`SWAP`、`SESSION`、`NOT_FOUND`、`INVALID` 和 `COMMAND`。
 
@@ -54,11 +56,23 @@
 
 `KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部 `KILLED` 后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算；跳号、序号为 `0` 或僵尸编号无效时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
-对局进行中（加载/选卡/战斗/结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds`；在加载与选卡阶段同步附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–5 依次对应 Day、Night、Pool、Fog、Roof、Lightning。`BREACH` 与 `ZOMBIE` 末尾可选附带 `shield_hp flags`（`flags` bit 0=`mHasObject`、bit 1=撑杆已跳杆、bit 2=气球已落）。
+对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–5 依次对应 Day、Night、Pool、Fog、Roof、Lightning。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，常规关按去除闪电关后的关序归一化，闪电关固定为 0.85。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
 
-灼烧状态在 `shield_hp flags` 后附带 `BURN meter_bp decay_delay ticks_left damage_left damage_total immune_ticks plant owner`。槽值使用万分比，时间使用游戏刻，伤害为整数，`plant` 为 `SeedType` 编号，`owner` 为点燃者的参战座位。无来源或无归属时相应字段为 `-1`。未附带该段时按无灼烧状态处理。活动灼烧接力时保留整数扣血进度，未满槽接力保留衰减等待，免疫中的目标保留剩余免疫时间。
+波次里的每个僵尸可用 `kind:helm_type:extra_helm_type:shield_type` 指定防具。仅发送 `kind` 时沿用该种类的默认装配。头盔值 `0/1/2/3` 依次表示空槽、路障（370 HP）、铁桶（1100 HP）和橄榄球头盔（1400 HP）。两个槽可重复。护盾值 `0/1/2` 依次表示空槽、铁栅门（1100 HP）和报纸（150 HP）。普通僵尸装盾后从陆路刷出，鸭子救生圈僵尸只在水路刷出并仅允许配置两个头盔槽。服务端生成配置见 [stage.rs](../server/src/stage.rs)，所有防具配置默认为空。
 
-跨草坪的灼烧击杀向原点燃者发放星级进度和适用的本趟经验。服务按接力回执分别去重，每次 `SYNC` 向点燃者返回尚未确认的 `BURN_CREDIT match_id from breach_id plant`，最多 32 条。`from` 和 `breach_id` 来自致死草坪收到的接力事件。待确认记录随房间成员保留，可跨关及重连补发。
+`portal` 表示传送门。全员准备完毕后，客户端在草坪上播放变体揭晓，再开始「好、准备、开始」。快速和普通每块草坪有一对方门，困难和极难再增加一对圆门。每块草坪按自身旗帜波进度轮换门位。客户端复用已有传送门逻辑，僵尸、适用的直线弹道和已启动的小推车会即时通过同类门。
+
+`protect-sunflower` 表示保卫向日葵。客户端在各自草坪第 5 列放置黄金向日葵，并在结算时通过 `M match_id CLEAR board_revision epoch cumulative sunflower_alive` 上报存活状态（`0` 或 `1`）。服务端只记录通过现有清场检查的报告，并按本关开场人数计损失。损失 0、1、2 株时，下一关分别给每名参战玩家额外一次彩色、金色、白银海克斯三选一。损失达到 3 株时无额外奖励。
+
+`acid_rain` 表示酸雨。服务端下发变体 ID 后，每块草坪按各自的战斗计时进行预警及降雨。僵尸的中毒槽和中毒状态随既有 `ELEMENT` 字段接力，酸蚀的本地计时由所在草坪维护。
+
+房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 13，公网协议版本为 9。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加相同的可选 `ARMOR` 段。
+
+- `type` 的 0、1、2、3 分别代表无、冰、火、毒。`state` 的 0、1、2 分别代表空闲、活动、疲劳。槽值 `gauge_bp` 每 100 单位表示一个百分点。时间字段每 100 刻表示一秒。
+- `dot_remaining_scaled`、`dot_rate_scaled` 和 `dot_carry_scaled` 分别记录剩余伤害、每刻伤害与尚未结算的伤害余数，每 10000 单位代表一点生命。`trigger_plant` 为触发植物的 `SeedType` 编号，`owner` 为归属座位。无来源或无归属时相应字段为 `-1`。
+- `frostbite` 用 0 或 1 标记冻伤。`corrosion_ticks` 和 `mist_slow_ticks` 分别保留腐蚀与雾减速的剩余时间。接力保留槽值、活动或疲劳进度及独立的附加状态。
+
+服务端按接力回执为原触发者去重结算跨草坪的燃烧和中毒伤害及击杀。已有的 `BURNKILL`、`BURNDAMAGE`、`BURN_CREDIT` 和 `ACKBC` 名称兼用于这两种元素。每次 `SYNC` 向原触发者返回尚未确认的 `BURN_CREDIT match_id from breach_id plant`，`from` 和 `breach_id` 来自致死草坪收到的接力事件。扩散的毒使用 `POISON_CREDIT match_id parent_from parent_breach_id child_zombie_id plant`。两种进度记录合计每次最多发送 32 条。待确认记录随房间成员保留，可跨关及重连补发。
 
 每趟从 1 级、0 经验开始，最高 6 级（第 6 级固定发放彩色海克斯）。每档使用各自的[逐级经验门槛](../docs/rule.md#14-经验与等级体系-xp--leveling)，超出门槛的经验带入下一级。胜利时服务端将当前进度结转为下一关的初始进度。整趟结束回到等待室后，再次开始即从 1 级、0 经验开启新一趟。
 
@@ -66,7 +80,7 @@
 
 当活动对局的 `ROOM` 在小车、等级、经验和支援可达座位字段后附带 `RESULTS` 时，客户端可用 `SYNC RESULTS` 取得结算扩展。它在 `STATE` 前返回 `RESULTCAP epoch accepted_local_damage`。结束阶段额外返回 `RESULTS kind remaining_ms`，其中 `S` 表示普通关通过，`P` 表示失败且等待伤害收尾，`V` 与 `D` 分别表示整趟胜利与失败。`V` 和 `D` 同时下发冻结的 `RESULTROW seat name_hex damage sun cards`。普通关演出 2.5 秒，整趟战报由房间服务统一计时，自动展示 10 秒。
 
-当 `ROOM` 的 `RESULTS` 后附带 `ANIM` 时，客户端可使用 `SYNC RESULTS ANIM`。若所有仍参战的成员均启用该扩展，服务端在失败后保留约 11 秒的吃脑过场。该时段的 `RESULTS P` 携带动画剩余毫秒，并随快照下发 `DEFEATSCENE seat zombie_kind row`，表示闯入者所在座位、种类和从 0 开始的行号。随后发送 `RESULTS D` 和逐人数据，仍附带闯入者信息。
+当 `ROOM` 的 `RESULTS` 后附带 `ANIM` 时，客户端可使用 `SYNC RESULTS ANIM`。守底被僵尸破防时，服务端记录闯入者并保留 11 秒吃脑过场。使用 `SYNC RESULTS ANIM` 的每条快照在此期间返回 `RESULTS P` 和动画剩余毫秒，以及 `DEFEATSCENE seat zombie_kind row`，表示闯入者所在座位、种类和从 0 开始的行号。重连沿用原截止时间，旧客户端继续显示普通失败提示。伤害汇报窗口仍为 1.5 秒。演出结束后发送 `RESULTS D` 和逐人数据，对支持动画的客户端仍附带闯入者信息。
 
 本趟原参战者均启用结算扩展时才会下发新过场和战报。混用旧客户端或连接旧房间服务时，继续使用原有结束展示。
 
@@ -75,7 +89,7 @@
 | `M match_id DAMAGE epoch cumulative` | 上报当前草坪本关实际伤害的累计计数。同一世代的重复值只记一次。 |
 | `M match_id DMGREBUILD expected_epoch` | 重建草坪时切换计数世代，返回 `DMGBASE epoch accepted_local_damage`。保留原草坪的重连继续使用原计数。 |
 | `M match_id CLEAR board_revision epoch cumulative` | 在清场请求中同时提交本地最终伤害。 |
-| `M match_id BURNDAMAGE epoch from_seat breach_seq seed owner_seat cumulative` | 以接力回执标识上报原点燃玩家在本草坪造成的持续灼烧伤害。 |
+| `M match_id BURNDAMAGE epoch from_seat breach_seq seed owner_seat cumulative` | 以接力回执标识上报原触发玩家在本草坪造成的持续燃烧或中毒伤害。 |
 | `M match_id ICEDAMAGE epoch owner_seat cast_seq cumulative` | 以上游施放标识上报原施放者在本草坪造成的远程寒冰菇伤害。 |
 | `M match_id DAMAGEDONE epoch cumulative` | 失败后提交本地最终伤害并确认统计收尾。 |
 

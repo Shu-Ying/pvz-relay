@@ -1,56 +1,48 @@
 use std::{fmt::Write as _, time::Instant};
 
-use crate::room::{BreachId, BurnState, GiftId, MatchStatus, Pause, Room, SeatId, Zombie};
+use crate::room::{ArmorState, BreachId, ElementState, GiftId, MatchStatus, Pause, Room, SeatId, Zombie};
 
-pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut String) {
+#[derive(Clone, Copy)]
+pub(crate) enum CombatWire {
+    Room,
+    Prototype,
+}
+
+pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut String, wire: CombatWire) {
     if let Ok(deliveries) = room.pending(seat) {
         for (id, zombie) in deliveries.into_iter().take(32) {
-            if zombie.shield_hp != 0 || zombie.flags != 0 || zombie.burn.is_some() {
-                reply.push_str(&format!(
-                    "ZOMBIE {} {} {} {} {} {} {} {} {} {} {}",
-                    id.seat,
-                    id.sequence,
-                    zombie.kind,
-                    zombie.row,
-                    zombie.body_hp,
-                    zombie.helmet_hp,
-                    zombie.chilled_ticks,
-                    zombie.freeze_meter_bp,
-                    zombie.freeze_immune_ticks,
-                    zombie.shield_hp,
-                    zombie.flags
-                ));
-                if let Some(burn) = zombie.burn {
-                    write!(reply, " BURN {} {} {} {} {} {} {} {}", burn.meter_bp, burn.decay_delay,
-                        burn.ticks_left, burn.damage_left, burn.damage_total, burn.immune_ticks,
-                        burn.source, burn.owner).expect("string writer");
+            write!(reply, "ZOMBIE {} {} {} {} {} {} {}", id.seat, id.sequence, zombie.kind,
+                zombie.row, zombie.body_hp, zombie.helmet_hp, zombie.chilled_ticks)
+                .expect("string writer");
+            match wire {
+                CombatWire::Room => {
+                    let element = zombie.element;
+                    write!(reply, " 0 0 {} {} ELEMENT {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                        zombie.shield_hp, zombie.flags, element.kind, element.state,
+                        element.gauge_bp, element.ticks, element.decay_ticks, element.poison_extended_ticks,
+                        element.dot_remaining_scaled, element.trigger_plant, element.owner, element.dot_rate_scaled,
+                        element.dot_carry_scaled, element.frostbite, element.corrosion_ticks, element.mist_slow_ticks)
+                        .expect("string writer");
                 }
-                reply.push('\n');
-            } else if zombie.freeze_meter_bp == 0 && zombie.freeze_immune_ticks == 0 {
-                reply.push_str(&format!(
-                    "ZOMBIE {} {} {} {} {} {} {}\n",
-                    id.seat,
-                    id.sequence,
-                    zombie.kind,
-                    zombie.row,
-                    zombie.body_hp,
-                    zombie.helmet_hp,
-                    zombie.chilled_ticks
-                ));
-            } else {
-                reply.push_str(&format!(
-                    "ZOMBIE {} {} {} {} {} {} {} {} {}\n",
-                    id.seat,
-                    id.sequence,
-                    zombie.kind,
-                    zombie.row,
-                    zombie.body_hp,
-                    zombie.helmet_hp,
-                    zombie.chilled_ticks,
-                    zombie.freeze_meter_bp,
-                    zombie.freeze_immune_ticks
-                ));
+                CombatWire::Prototype if zombie.shield_hp != 0 || zombie.flags != 0 || zombie.armor.is_some() => {
+                    write!(reply, " {} {} {} {}", zombie.freeze_meter_bp, zombie.freeze_immune_ticks,
+                        zombie.shield_hp, zombie.flags).expect("string writer");
+                }
+                CombatWire::Prototype if zombie.freeze_meter_bp != 0 || zombie.freeze_immune_ticks != 0 => {
+                    write!(reply, " {} {}", zombie.freeze_meter_bp, zombie.freeze_immune_ticks)
+                        .expect("string writer");
+                }
+                CombatWire::Prototype => {}
             }
+            if let Some(armor) = zombie.armor {
+                write!(reply, " ARMOR {} {} {} {} {}", armor.helm_type, armor.extra_helm_type,
+                    armor.extra_helm_hp, armor.shield_type, u8::from(armor.is_enraged))
+                    .expect("string writer");
+                if armor.initial_armor_experience > 0 {
+                    write!(reply, " {}", armor.initial_armor_experience).expect("string writer");
+                }
+            }
+            reply.push('\n');
         }
     }
     if let Ok(deliveries) = room.pending_sun(seat) {
@@ -89,12 +81,74 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
     }
 }
 
+fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<ArmorState>)> {
+    let Some(index) = tail.iter().position(|&field| field == "ARMOR") else {
+        return Some((tail, None));
+    };
+    let (prefix, armor) = tail.split_at(index);
+    let ["ARMOR", helm, extra, extra_hp, shield, enraged, bonus @ ..] = armor else {
+        return None;
+    };
+    let initial_armor_experience = match bonus {
+        [] => 0,
+        [xp] => xp.parse().ok()?,
+        _ => return None,
+    };
+    Some((prefix, Some(ArmorState {
+        helm_type: helm.parse().ok()?,
+        extra_helm_type: extra.parse().ok()?,
+        extra_helm_hp: extra_hp.parse().ok()?,
+        shield_type: shield.parse().ok()?,
+        is_enraged: match *enraged {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        },
+        initial_armor_experience,
+    })))
+}
+
+fn parse_breach_tail(tail: &[&str], wire: CombatWire) -> Option<(u16, u32, u32, u32, ElementState)> {
+    match (wire, tail) {
+        (CombatWire::Room, ["0", "0", shield_hp, flags, "ELEMENT", kind, state, gauge_bp,
+            ticks, decay_ticks, poison_extended_ticks, dot_remaining_scaled, trigger_plant,
+            owner, dot_rate_scaled, dot_carry_scaled, frostbite, corrosion_ticks, mist_slow_ticks]) => {
+            Some((0, 0, shield_hp.parse().ok()?, flags.parse().ok()?, ElementState {
+                kind: kind.parse().ok()?,
+                state: state.parse().ok()?,
+                gauge_bp: gauge_bp.parse().ok()?,
+                ticks: ticks.parse().ok()?,
+                decay_ticks: decay_ticks.parse().ok()?,
+                poison_extended_ticks: poison_extended_ticks.parse().ok()?,
+                dot_remaining_scaled: dot_remaining_scaled.parse().ok()?,
+                trigger_plant: trigger_plant.parse().ok()?,
+                owner: owner.parse().ok()?,
+                dot_rate_scaled: dot_rate_scaled.parse().ok()?,
+                dot_carry_scaled: dot_carry_scaled.parse().ok()?,
+                frostbite: frostbite.parse().ok()?,
+                corrosion_ticks: corrosion_ticks.parse().ok()?,
+                mist_slow_ticks: mist_slow_ticks.parse().ok()?,
+            }))
+        }
+        (CombatWire::Prototype, []) => Some((0, 0, 0, 0, ElementState::default())),
+        (CombatWire::Prototype, [meter, immune]) => {
+            Some((meter.parse().ok()?, immune.parse().ok()?, 0, 0, ElementState::default()))
+        }
+        (CombatWire::Prototype, [meter, immune, shield, flags]) => Some((
+            meter.parse().ok()?, immune.parse().ok()?, shield.parse().ok()?, flags.parse().ok()?,
+            ElementState::default(),
+        )),
+        _ => None,
+    }
+}
+
 pub(crate) fn combat_command(
     room: &mut Room,
     seat: SeatId,
     parts: &[&str],
     reconnect_hold: bool,
     now: Instant,
+    wire: CombatWire,
     log: impl Fn(String),
 ) -> Option<String> {
     let reply = match *parts {
@@ -106,46 +160,26 @@ pub(crate) fn combat_command(
             log(format!("Seat {seat}: global pause {}", room.is_paused()));
             "OK\n"
         }
-        ["BREACH", id, kind, row, body, helmet, chill]
-        | ["BREACH", id, kind, row, body, helmet, chill, _, _]
-        | ["BREACH", id, kind, row, body, helmet, chill, _, _, _, _]
-        | ["BREACH", id, kind, row, body, helmet, chill, _, _, _, _, "BURN", _, _, _, _, _, _, _, _] => {
+        ["BREACH", id, kind, row, body, helmet, chill, ref tail @ ..] => {
             let sequence = id.parse().ok()?;
-            let (freeze_meter_bp, freeze_immune_ticks) = if parts.len() >= 9 {
-                (parts[7].parse().ok()?, parts[8].parse().ok()?)
-            } else {
-                (0, 0)
+            let Some((tail, armor)) = split_armor(tail) else {
+                return Some(format!("REJECT {sequence}\n"));
             };
-            let (shield_hp, flags) = if parts.len() >= 11 {
-                (parts[9].parse().ok()?, parts[10].parse().ok()?)
-            } else {
-                (0, 0)
-            };
-            let burn = if parts.len() == 20 {
-                Some(BurnState {
-                    meter_bp: parts[12].parse().ok()?,
-                    decay_delay: parts[13].parse().ok()?,
-                    ticks_left: parts[14].parse().ok()?,
-                    damage_left: parts[15].parse().ok()?,
-                    damage_total: parts[16].parse().ok()?,
-                    immune_ticks: parts[17].parse().ok()?,
-                    source: parts[18].parse().ok()?,
-                    owner: parts[19].parse().ok()?,
-                })
-            } else {
-                None
+            let Some((freeze_meter_bp, freeze_immune_ticks, shield_hp, flags, element)) = parse_breach_tail(tail, wire) else {
+                return Some(format!("REJECT {sequence}\n"));
             };
             let zombie = Zombie {
                 kind: kind.parse().ok()?,
                 row: row.parse().ok()?,
                 body_hp: body.parse().ok()?,
                 helmet_hp: helmet.parse().ok()?,
+                armor,
                 chilled_ticks: chill.parse().ok()?,
                 freeze_meter_bp,
                 freeze_immune_ticks,
                 shield_hp,
                 flags,
-                burn,
+                element,
             };
             let id = BreachId { seat, sequence };
             if reconnect_hold && !room.has_breach_receipt(id) {

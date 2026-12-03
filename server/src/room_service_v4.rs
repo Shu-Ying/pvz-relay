@@ -1,16 +1,38 @@
 use std::{fmt::Write as _, time::Instant};
 
-use crate::{room::SeatId, room_wire::append_deliveries, stage::{Difficulty, MAX_DIFFICULTY}};
+use crate::{room::SeatId, room_wire::{CombatWire, append_deliveries}, stage::{Difficulty, MAX_DIFFICULTY}};
 
 use super::{
     AugmentDraft, MAX_NAME_BYTES, MAX_PASSWORD_BYTES, MemberProfile, Phase, RoomAdmission, RoomError,
     RoomSettings, RoomState, validate_hex,
 };
 
+fn append_waves(reply: &mut String, waves: &[Vec<crate::stage::ZombieSpawn>]) {
+    for (index, wave) in waves.iter().enumerate() {
+        write!(reply, "WAVE {} ", index + 1).expect("string writer");
+        if wave.is_empty() {
+            reply.push('-');
+        }
+        for (index, zombie) in wave.iter().enumerate() {
+            if index > 0 {
+                reply.push(',');
+            }
+            write!(reply, "{}", zombie.kind).expect("string writer");
+            let armor = zombie.armor;
+            if armor != crate::stage::SpawnArmor::default() {
+                write!(reply, ":{}:{}:{}", armor.helm_type.unwrap_or(0),
+                    armor.extra_helm_type.unwrap_or(0), armor.shield_type.unwrap_or(0))
+                    .expect("string writer");
+            }
+        }
+        reply.push('\n');
+    }
+}
+
 pub(super) enum RoomCommand<'a> {
     Ping,
     Sync(bool, bool),
-    AckBurnCredit(&'a str, &'a str, &'a str),
+    AckElementCredit(&'a str, &'a str, &'a str, Option<&'a str>),
     Close,
     Leave,
     Avatar(&'a str),
@@ -39,7 +61,8 @@ impl<'a> RoomCommand<'a> {
             ["SYNC"] => Self::Sync(false, false),
             ["SYNC", "RESULTS"] => Self::Sync(true, false),
             ["SYNC", "RESULTS", "ANIM"] => Self::Sync(true, true),
-            ["ACKBC", match_id, from, sequence] => Self::AckBurnCredit(match_id, from, sequence),
+            ["ACKBC", match_id, from, sequence] => Self::AckElementCredit(match_id, from, sequence, None),
+            ["ACKPC", match_id, from, sequence, child] => Self::AckElementCredit(match_id, from, sequence, Some(child)),
             ["CLOSE"] => Self::Close,
             ["LEAVE"] => Self::Leave,
             ["AVATAR", avatar] => Self::Avatar(avatar),
@@ -271,20 +294,7 @@ impl RoomState {
     pub(super) fn waves_reply(&self) -> String {
         let mut reply = String::new();
         if let Some(run) = &self.run {
-            for (index, wave) in run.waves.iter().enumerate() {
-                write!(reply, "WAVE {} ", index + 1).expect("string writer");
-                if wave.is_empty() {
-                    reply.push('-');
-                } else {
-                    for (j, zombie) in wave.iter().enumerate() {
-                        if j > 0 {
-                            reply.push(',');
-                        }
-                        write!(reply, "{zombie}").expect("string writer");
-                    }
-                }
-                reply.push('\n');
-            }
+            append_waves(&mut reply, &run.waves);
         }
         reply.push_str("OK\n");
         reply
@@ -360,9 +370,14 @@ impl RoomState {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
         }
         reply.push('\n');
-        for (&(match_id, id), &source) in self.member(seat).burn_credits.iter().take(32) {
-            writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}", id.seat, id.sequence)
-                .expect("string writer");
+        for (&(match_id, id, child), &source) in self.member(seat).element_credits.iter().take(32) {
+            if let Some(child) = child {
+                writeln!(reply, "POISON_CREDIT {match_id} {} {} {child} {source}", id.seat, id.sequence)
+                    .expect("string writer");
+            } else {
+                writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}", id.seat, id.sequence)
+                    .expect("string writer");
+            }
         }
         if let Some(run) = &self.run {
             let stage = run.current_stage();
@@ -373,7 +388,7 @@ impl RoomState {
             let augment_rounds = self.member(seat).augments.len();
             writeln!(
                 reply,
-                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 self.match_id,
                 run.stage_index + 1,
                 run.stages.len(),
@@ -387,23 +402,12 @@ impl RoomState {
                 run.lightning_seq,
                 plant_picks,
                 augment_rounds,
+                run.mutators.active_mutator_id().unwrap_or("-"),
+                crate::stage::stage_progress(&run.stages, run.stage_index),
             )
             .expect("string writer");
             if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
-                for (index, wave) in run.waves.iter().enumerate() {
-                    write!(reply, "WAVE {} ", index + 1).expect("string writer");
-                    if wave.is_empty() {
-                        reply.push('-');
-                    } else {
-                        for (j, zombie) in wave.iter().enumerate() {
-                            if j > 0 {
-                                reply.push(',');
-                            }
-                            write!(reply, "{zombie}").expect("string writer");
-                        }
-                    }
-                    reply.push('\n');
-                }
+                append_waves(&mut reply, &run.waves);
             }
         }
         if self.phase == Phase::Choosing {
@@ -436,7 +440,7 @@ impl RoomState {
         }
         if let Some(combat) = &mut self.combat {
             if self.phase == Phase::Playing {
-                append_deliveries(combat, seat, &mut reply);
+                append_deliveries(combat, seat, &mut reply, CombatWire::Room);
             }
             let roster: String = self
                 .members

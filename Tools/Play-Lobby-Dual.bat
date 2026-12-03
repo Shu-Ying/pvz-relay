@@ -7,7 +7,7 @@ set "client=%buildDir%\pvz-portable.exe"
 set "testArg="
 set "profiles=%root%local\relay-test"
 if /I "%~1"=="test" (
-    set "testArg=-augment-test"
+    set "testArg=1"
     set "profiles=%root%local\augment-test\lan"
 ) else if not "%~1"=="" (
     set "client=%~f1"
@@ -37,7 +37,7 @@ if errorlevel 1 goto failure
 call :launch 2 B
 if errorlevel 1 goto failure
 if defined testArg (
-    echo Open Augment Test in both clients and choose Set up LAN test. Create a LAN room named Hex Test.
+    echo Press Ctrl+Shift+F12 in both clients, then open Augment Test and choose Set up LAN test. Create a LAN room named Hex Test.
 ) else (
     echo Open Adventure in both clients. In the host's Create Room dialog, choose LAN Room.
 )
@@ -57,7 +57,7 @@ if defined testArg if not exist "%profile%\userdata\users.dat" (
     copy "%~dp0Scripts\profiles\pvz-full-unlock\users.dat" "%profile%\userdata\users.dat" >nul
     if errorlevel 1 exit /b 1
 )
-start "PVZ %~2" /D "%buildDir%" "%client%" -windowed "-resdir=%resources%" "-savedir=%profile%" %testArg%
+start "PVZ %~2" /D "%buildDir%" "%client%" -windowed "-resdir=%resources%" "-savedir=%profile%"
 if errorlevel 1 (
     echo Could not launch client %~2.
     exit /b 1

@@ -47,46 +47,182 @@ pub struct Zombie {
     pub row: u8,
     pub body_hp: u32,
     pub helmet_hp: u32,
+    pub armor: Option<ArmorState>,
     pub chilled_ticks: u32,
     pub freeze_meter_bp: u16,
     pub freeze_immune_ticks: u32,
     pub shield_hp: u32,
     pub flags: u32,
-    pub burn: Option<BurnState>,
+    pub element: ElementState,
 }
+
+// Values match HelmType and ShieldType in client/src/ConstEnums.h.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmorState {
+    pub helm_type: u8,
+    pub extra_helm_type: u8,
+    pub extra_helm_hp: u32,
+    pub shield_type: u8,
+    pub is_enraged: bool,
+    pub initial_armor_experience: u32,
+}
+
+impl ArmorState {
+    fn is_valid(self, kind: u32, helm_hp: u32, shield_hp: u32) -> bool {
+        use crate::stage::{
+            ZOMBIE_BOBSLED, ZOMBIE_DIGGER, ZOMBIE_DOOR, ZOMBIE_DUCKY_TUBE, ZOMBIE_FOOTBALL,
+            ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL, ZOMBIE_PAIL, ZOMBIE_TRAFFIC_CONE,
+        };
+
+        if crate::stage::kill_experience_with_armor(kind, self.initial_armor_experience).is_none()
+            || (self.helm_type == 0) != (helm_hp == 0)
+            || (self.extra_helm_type == 0) != (self.extra_helm_hp == 0)
+            || (self.shield_type == 0) != (shield_hp == 0)
+        {
+            return false;
+        }
+
+        let helms = [0, 370, 1100, 1400];
+        let shields = [0, 1100, 150];
+        if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
+            return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max)
+                && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max)
+                && shields.get(usize::from(self.shield_type)).is_some_and(|&max| shield_hp <= max)
+                && (kind != ZOMBIE_DUCKY_TUBE || (shield_hp == 0 && !self.is_enraged))
+                && (self.shield_type != 2 || !self.is_enraged);
+        }
+
+        let native_helm = match kind {
+            ZOMBIE_TRAFFIC_CONE => 1,
+            ZOMBIE_PAIL => 2,
+            ZOMBIE_FOOTBALL => 3,
+            ZOMBIE_DIGGER => 4,
+            ZOMBIE_BOBSLED => 7,
+            _ => 0,
+        };
+        let native_shield = match kind {
+            ZOMBIE_DOOR => 1,
+            ZOMBIE_NEWSPAPER => 2,
+            ZOMBIE_LADDER => 3,
+            _ => 0,
+        };
+        (self.helm_type == 0 || self.helm_type == native_helm)
+            && self.extra_helm_hp == 0
+            && (self.shield_type == 0 || self.shield_type == native_shield)
+            && (!self.is_enraged || (kind == ZOMBIE_NEWSPAPER && shield_hp == 0))
+    }
+}
+
+const ELEMENT_ICE: u8 = 1;
+const ELEMENT_FIRE: u8 = 2;
+const ELEMENT_POISON: u8 = 3;
+const ELEMENT_ACTIVE: u8 = 1;
+const MAX_POISON_EXTENSION: u16 = 300;
+const MAX_POISON_CHILDREN: usize = 64;
+const DAMAGE_SCALE: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BurnState {
-    pub meter_bp: u16,
-    pub decay_delay: u16,
-    pub ticks_left: u16,
-    pub damage_left: u32,
-    pub damage_total: u32,
-    pub immune_ticks: u16,
-    pub source: i8,
+pub struct ElementState {
+    pub kind: u8,
+    pub state: u8,
+    pub gauge_bp: u16,
+    pub ticks: u16,
+    pub decay_ticks: u16,
+    pub poison_extended_ticks: u16,
+    pub dot_remaining_scaled: u64,
+    pub trigger_plant: i8,
     pub owner: i8,
+    pub dot_rate_scaled: u64,
+    pub dot_carry_scaled: u16,
+    pub frostbite: u8,
+    pub corrosion_ticks: u16,
+    pub mist_slow_ticks: u16,
 }
 
-impl BurnState {
-    fn is_valid(self) -> bool {
-        self.meter_bp < 10_000
-            && self.decay_delay <= 200
-            && self.ticks_left <= 300
-            && self.immune_ticks <= 500
-            && self.damage_total <= i32::MAX as u32
-            && self.damage_left <= self.damage_total
-            && (-1..49).contains(&self.source)
-            && (self.owner == -1 || (1..=4).contains(&self.owner))
-            && if self.ticks_left == 0 {
-                self.damage_left == 0 && self.damage_total == 0 && self.source == -1 && self.owner == -1
-                    && (self.meter_bp != 0 || self.decay_delay == 0)
-                    && (self.meter_bp == 0 || self.immune_ticks == 0)
-            } else {
-                let elapsed = 300 - u64::from(self.ticks_left);
-                let dealt = (u64::from(self.damage_total) * elapsed / 300) as u32;
-                self.meter_bp == 0 && self.decay_delay == 0 && self.immune_ticks == 0
-                    && self.damage_left == self.damage_total - dealt
+impl Default for ElementState {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            state: 0,
+            gauge_bp: 0,
+            ticks: 0,
+            decay_ticks: 0,
+            poison_extended_ticks: 0,
+            dot_remaining_scaled: 0,
+            trigger_plant: -1,
+            owner: -1,
+            dot_rate_scaled: 0,
+            dot_carry_scaled: 0,
+            frostbite: 0,
+            corrosion_ticks: 0,
+            mist_slow_ticks: 0,
+        }
+    }
+}
+
+impl ElementState {
+    fn is_valid(self, source_seat: SeatId) -> bool {
+        const MAX_SCALED_DAMAGE: u64 = i32::MAX as u64 * DAMAGE_SCALE;
+        if self.kind > ELEMENT_POISON
+            || self.gauge_bp > 10_000
+            || self.decay_ticks > 200
+            || self.poison_extended_ticks > MAX_POISON_EXTENSION
+            || !(-1..49).contains(&self.trigger_plant)
+            || self.owner != -1
+                && (self.owner < 1
+                    || self.owner > 4
+                    || self.kind != ELEMENT_ICE && self.owner as SeatId > source_seat)
+            || self.dot_remaining_scaled > MAX_SCALED_DAMAGE
+            || self.dot_rate_scaled > MAX_SCALED_DAMAGE
+            || u64::from(self.dot_carry_scaled) >= DAMAGE_SCALE
+            || self.frostbite > 1
+            || self.corrosion_ticks > 400
+            || self.mist_slow_ticks > 300
+        {
+            return false;
+        }
+
+        let has_dot = self.dot_remaining_scaled != 0 || self.dot_rate_scaled != 0 || self.dot_carry_scaled != 0;
+        if self.state == ELEMENT_ACTIVE {
+            if self.gauge_bp != 10_000 || self.ticks == 0 || self.decay_ticks != 0 {
+                return false;
             }
+            return match self.kind {
+                ELEMENT_ICE => self.ticks <= if self.frostbite == 1 { 150 } else { 200 }
+                    && self.poison_extended_ticks == 0 && !has_dot,
+                ELEMENT_FIRE => self.ticks <= 300 && self.frostbite == 0 && self.poison_extended_ticks == 0,
+                ELEMENT_POISON => self.ticks <= 600 + self.poison_extended_ticks && self.frostbite == 0,
+                _ => false,
+            };
+        }
+
+        if has_dot || self.poison_extended_ticks != 0 || self.frostbite != 0
+            || self.trigger_plant != -1 || self.owner != -1
+        {
+            return false;
+        }
+        match self.state {
+            0 => self.ticks == 0 && self.gauge_bp < 10_000 && if self.gauge_bp > 0 {
+                self.kind != 0
+            } else {
+                self.kind == 0 && self.decay_ticks == 0
+            },
+            2 => self.kind == 0 && self.gauge_bp == 0 && self.decay_ticks == 0
+                && (1..=500).contains(&self.ticks),
+            _ => false,
+        }
+    }
+
+    fn remote_dot_budget(self) -> u64 {
+        let extension = if self.kind == ELEMENT_POISON {
+            u64::from(MAX_POISON_EXTENSION - self.poison_extended_ticks)
+        } else {
+            0
+        };
+        self.dot_remaining_scaled
+            .saturating_add(u64::from(self.dot_carry_scaled))
+            .saturating_add(self.dot_rate_scaled.saturating_mul(extension))
+            / DAMAGE_SCALE
     }
 }
 
@@ -141,26 +277,56 @@ struct Seat {
     pending_refunds: Vec<GiftId>,
 }
 
+pub(crate) struct ElementKill {
+    pub parent: BreachId,
+    pub child: Option<(u64, u32, u32)>,
+    pub source: i8,
+    pub owner: SeatId,
+    pub experience: bool,
+    pub star: bool,
+}
+
+#[derive(Default)]
+struct KillCredit {
+    experience: bool,
+    star: bool,
+}
+
+impl KillCredit {
+    fn award(&mut self, report: ElementKill) -> (bool, bool) {
+        let experience = report.experience && !self.experience;
+        let star = report.star && !self.star;
+        self.experience |= experience;
+        self.star |= star;
+        (experience, star)
+    }
+}
+
 struct Receipt {
     zombie: Zombie,
     outcome: Outcome,
-    burn_experience_awarded: bool,
-    burn_star_awarded: bool,
+    element_kill: KillCredit,
+    poison_children: BTreeMap<u64, (u32, u32, KillCredit)>,
     burn_damage_reported: u64,
 }
 
 impl Receipt {
-    fn remote_burn(&self, seat: SeatId, source: i8, owner: SeatId) -> Result<BurnState, Error> {
-        self.zombie.burn.filter(|burn| {
-            self.outcome == (Outcome::Relayed { to: seat })
-                && burn.ticks_left != 0
-                && burn.damage_left != 0
-                && source >= 0
-                && burn.source == source
-                && burn.owner > 0
-                && burn.owner as SeatId == owner
-                && owner != seat
-        }).ok_or(Error::UnknownDelivery)
+    fn remote_element_dot(&self, seat: SeatId, source: i8, owner: SeatId) -> Result<ElementState, Error> {
+        let element = self.zombie.element;
+        if self.outcome == (Outcome::Relayed { to: seat })
+            && element.state == ELEMENT_ACTIVE
+            && matches!(element.kind, ELEMENT_FIRE | ELEMENT_POISON)
+            && element.remote_dot_budget() != 0
+            && source >= 0
+            && element.trigger_plant == source
+            && element.owner > 0
+            && element.owner as SeatId == owner
+            && owner != seat
+        {
+            Ok(element)
+        } else {
+            Err(Error::UnknownDelivery)
+        }
     }
 }
 
@@ -235,7 +401,8 @@ impl Room {
         if zombie.row >= self.seats[from].rows
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000
-            || zombie.burn.is_some_and(|burn| !burn.is_valid() || (burn.owner > 0 && burn.owner as SeatId > id.seat))
+            || !zombie.element.is_valid(id.seat)
+            || zombie.armor.is_some_and(|armor| !armor.is_valid(zombie.kind, zombie.helmet_hp, zombie.shield_hp))
             || !crate::stage::is_breachable_zombie(zombie.kind)
         {
             return Err(Error::InvalidZombie);
@@ -271,29 +438,45 @@ impl Room {
         self.receipts.insert(id, Receipt {
             zombie,
             outcome,
-            burn_experience_awarded: false,
-            burn_star_awarded: false,
+            element_kill: KillCredit::default(),
+            poison_children: BTreeMap::new(),
             burn_damage_reported: 0,
         });
         Ok(outcome)
     }
 
-    pub(crate) fn record_remote_burn_kill(
+    pub(crate) fn record_remote_element_kill(
         &mut self,
         seat: SeatId,
-        id: BreachId,
-        source: i8,
-        owner: SeatId,
-        award_experience: bool,
-        award_star: bool,
-    ) -> Result<(u32, bool, bool), Error> {
-        let receipt = self.receipts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
-        receipt.remote_burn(seat, source, owner)?;
-        let experience = award_experience && !receipt.burn_experience_awarded;
-        let star = award_star && !receipt.burn_star_awarded;
-        receipt.burn_experience_awarded |= experience;
-        receipt.burn_star_awarded |= star;
-        Ok((receipt.zombie.kind, experience, star))
+        report: ElementKill,
+    ) -> Result<(u32, u32, bool, bool), Error> {
+        let receipt = self.receipts.get_mut(&report.parent).ok_or(Error::UnknownDelivery)?;
+        let element = receipt.remote_element_dot(seat, report.source, report.owner)?;
+        let (kind, amount, credit) = if let Some((child, kind, bonus)) = report.child {
+            if element.kind != ELEMENT_POISON || child == 0 {
+                return Err(Error::UnknownDelivery);
+            }
+            let amount = crate::stage::kill_experience_with_armor(kind, bonus).ok_or(Error::InvalidZombie)?;
+            let has_capacity = receipt.poison_children.len() < MAX_POISON_CHILDREN;
+            let (original_kind, original_bonus, credit) = match receipt.poison_children.entry(child) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) if has_capacity => {
+                    entry.insert((kind, bonus, KillCredit::default()))
+                }
+                std::collections::btree_map::Entry::Vacant(_) => return Err(Error::UnknownDelivery),
+            };
+            if *original_kind != kind || *original_bonus != bonus {
+                return Err(Error::UnknownDelivery);
+            }
+            (kind, amount, credit)
+        } else {
+            let kind = receipt.zombie.kind;
+            let bonus = receipt.zombie.armor.map_or(0, |armor| armor.initial_armor_experience);
+            let amount = crate::stage::kill_experience_with_armor(kind, bonus).ok_or(Error::InvalidZombie)?;
+            (kind, amount, &mut receipt.element_kill)
+        };
+        let (experience, star) = credit.award(report);
+        Ok((kind, amount, experience, star))
     }
 
     pub(crate) fn record_remote_burn_damage(
@@ -305,11 +488,12 @@ impl Room {
         cumulative: u64,
     ) -> Result<u64, Error> {
         let receipt = self.receipts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
-        let burn = receipt.remote_burn(seat, source, owner)?;
+        let element = receipt.remote_element_dot(seat, source, owner)?;
         let health = u64::from(receipt.zombie.body_hp)
             + u64::from(receipt.zombie.helmet_hp)
+            + u64::from(receipt.zombie.armor.map_or(0, |armor| armor.extra_helm_hp))
             + u64::from(receipt.zombie.shield_hp);
-        if cumulative > u64::from(burn.damage_left).min(health) {
+        if cumulative > element.remote_dot_budget().min(health) {
             return Err(Error::InvalidZombie);
         }
         let delta = cumulative.saturating_sub(receipt.burn_damage_reported);

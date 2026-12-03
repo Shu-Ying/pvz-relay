@@ -152,6 +152,7 @@ pub enum RowConstraint {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ZombieConfig {
+    pub armor: SpawnArmor,
     pub id: u32,
     pub cost: u32,
     pub weight: u32,
@@ -161,29 +162,50 @@ pub struct ZombieConfig {
     pub requires_ice_trail: bool,
 }
 
+// Optional enum values from HelmType and ShieldType in client/src/ConstEnums.h.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpawnArmor {
+    pub helm_type: Option<u8>,
+    pub extra_helm_type: Option<u8>,
+    pub shield_type: Option<u8>,
+}
+
+const NO_SPAWN_ARMOR: SpawnArmor = SpawnArmor {
+    helm_type: None,
+    extra_helm_type: None,
+    shield_type: None,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZombieSpawn {
+    pub kind: u32,
+    pub armor: SpawnArmor,
+}
+
 pub const ZOMBIE_REGISTRY: &[ZombieConfig] = &[
-    ZombieConfig { id: ZOMBIE_FLAG, cost: 1, weight: 0, min_wave: 10, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_NORMAL, cost: 1, weight: 4000, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_TRAFFIC_CONE, cost: 2, weight: 3500, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_NEWSPAPER, cost: 2, weight: 3500, min_wave: 1, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_PAIL, cost: 4, weight: 2800, min_wave: 3, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_DOOR, cost: 4, weight: 2800, min_wave: 3, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_SNORKEL, cost: 4, weight: 2800, min_wave: 3, row_type: RowConstraint::WaterOnly, is_elite: false, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_POLEVAULTER, cost: 4, weight: 2200, min_wave: 3, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_DOLPHIN_RIDER, cost: 4, weight: 2200, min_wave: 3, row_type: RowConstraint::WaterOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_DANCER, cost: 5, weight: 2000, min_wave: 4, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_BALLOON, cost: 5, weight: 2000, min_wave: 4, row_type: RowConstraint::Any, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_FOOTBALL, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_JACK_IN_THE_BOX, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_POGO, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_DIGGER, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_LADDER, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_CATAPULT, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_BUNGEE, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::Any, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_ZAMBONI, cost: 7, weight: 1500, min_wave: 6, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_BOBSLED, cost: 6, weight: 1800, min_wave: 6, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: true },
-    ZombieConfig { id: ZOMBIE_GARGANTUAR, cost: 10, weight: 1200, min_wave: 10, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { id: ZOMBIE_REDEYE_GARGANTUAR, cost: 15, weight: 1000, min_wave: 15, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_FLAG, cost: 1, weight: 0, min_wave: 10, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_NORMAL, cost: 1, weight: 4000, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_TRAFFIC_CONE, cost: 2, weight: 3500, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_NEWSPAPER, cost: 2, weight: 3500, min_wave: 1, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_PAIL, cost: 4, weight: 2800, min_wave: 3, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DOOR, cost: 4, weight: 2800, min_wave: 3, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DUCKY_TUBE, cost: 1, weight: 0, min_wave: 1, row_type: RowConstraint::WaterOnly, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_SNORKEL, cost: 4, weight: 2800, min_wave: 3, row_type: RowConstraint::WaterOnly, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_POLEVAULTER, cost: 4, weight: 2200, min_wave: 3, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DOLPHIN_RIDER, cost: 4, weight: 2200, min_wave: 3, row_type: RowConstraint::WaterOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DANCER, cost: 5, weight: 2000, min_wave: 4, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_BALLOON, cost: 5, weight: 2000, min_wave: 4, row_type: RowConstraint::Any, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_FOOTBALL, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_JACK_IN_THE_BOX, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_POGO, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DIGGER, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_LADDER, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_CATAPULT, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_BUNGEE, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::Any, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_ZAMBONI, cost: 7, weight: 1500, min_wave: 6, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_BOBSLED, cost: 6, weight: 1150, min_wave: 6, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: true },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_GARGANTUAR, cost: 10, weight: 1200, min_wave: 10, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_REDEYE_GARGANTUAR, cost: 15, weight: 1000, min_wave: 15, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
 ];
 
 pub fn zombie_config(id: u32) -> Option<&'static ZombieConfig> {
@@ -212,6 +234,18 @@ pub fn kill_experience(kind: u32) -> Option<u32> {
         }
         _ => None,
     }
+}
+
+pub fn kill_experience_with_armor(kind: u32, armor_experience: u32) -> Option<u32> {
+    let maximum = match kind {
+        ZOMBIE_NORMAL => 110,
+        ZOMBIE_DUCKY_TUBE => 80,
+        _ => 0,
+    };
+    if armor_experience > maximum || armor_experience % 10 != 0 {
+        return None;
+    }
+    Some(kill_experience(kind)? + armor_experience)
 }
 
 pub fn row_to_mower_slot(row: u8, is_six_row: bool) -> Option<u8> {
@@ -258,20 +292,20 @@ pub fn base_wave_budget(stage: &StageConfig, wave_index: u32) -> f32 {
 
 const FAST_DAY_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_POLEVAULTER];
 const FAST_NIGHT_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_NEWSPAPER, ZOMBIE_DOOR, ZOMBIE_DANCER, ZOMBIE_FOOTBALL];
-const FAST_POOL_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED];
-const FAST_FOG_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_POGO, ZOMBIE_DIGGER];
+const FAST_POOL_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED];
+const FAST_FOG_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_POGO, ZOMBIE_DIGGER];
 const FAST_ROOF_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_GARGANTUAR, ZOMBIE_REDEYE_GARGANTUAR];
 const LIGHTNING_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_PAIL, ZOMBIE_POLEVAULTER, ZOMBIE_DANCER, ZOMBIE_FOOTBALL, ZOMBIE_BALLOON, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_GARGANTUAR, ZOMBIE_REDEYE_GARGANTUAR];
 
-const NORMAL_POOL_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER];
+const NORMAL_POOL_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER];
 const NORMAL_ROOF_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON];
 
 const HARD_DAY_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_POLEVAULTER, ZOMBIE_FOOTBALL];
 const HARD_NIGHT_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_NEWSPAPER, ZOMBIE_DOOR, ZOMBIE_DANCER];
 const HARD_NIGHT_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_NEWSPAPER, ZOMBIE_DOOR, ZOMBIE_DANCER, ZOMBIE_FOOTBALL, ZOMBIE_JACK_IN_THE_BOX];
-const HARD_POOL_3: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED, ZOMBIE_POLEVAULTER, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR];
-const HARD_FOG_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_POGO, ZOMBIE_DIGGER];
-const HARD_FOG_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_POGO, ZOMBIE_DIGGER, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_DANCER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED];
+const HARD_POOL_3: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED, ZOMBIE_POLEVAULTER, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR];
+const HARD_FOG_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_POGO, ZOMBIE_DIGGER];
+const HARD_FOG_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_POGO, ZOMBIE_DIGGER, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_DANCER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED];
 const HARD_ROOF_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER];
 const HARD_ROOF_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR];
 const HARD_ROOF_3: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_REDEYE_GARGANTUAR];
@@ -345,14 +379,93 @@ pub struct YetiEvent {
     pub target_seat: usize,
 }
 
+pub fn stage_progress(stages: &[StageConfig], index: usize) -> f32 {
+    if stages[index].map.is_lightning() {
+        return 0.85;
+    }
+    let regular = |stage: &&StageConfig| !stage.map.is_lightning();
+    let elapsed = stages[..index].iter().filter(regular).count();
+    let total = stages.iter().filter(regular).count();
+    elapsed as f32 / total.saturating_sub(1).max(1) as f32
+}
+
+// Armor values match the client HelmType and ShieldType enums.
+const CONE: u8 = 1;
+const BUCKET: u8 = 2;
+const FOOTBALL: u8 = 3;
+const DOOR: u8 = 1;
+const NEWSPAPER: u8 = 2;
+
+const fn armored(
+    kind: u32, helm: u8, extra: Option<u8>, shield: Option<u8>,
+    cost: u32, min_wave: u32, weight: u32, is_elite: bool,
+) -> ZombieConfig {
+    ZombieConfig {
+        armor: SpawnArmor { helm_type: Some(helm), extra_helm_type: extra, shield_type: shield },
+        id: kind, cost, weight, min_wave, is_elite, requires_ice_trail: false,
+        row_type: if kind == ZOMBIE_DUCKY_TUBE { RowConstraint::WaterOnly } else { RowConstraint::LandOnly },
+    }
+}
+
+const ARMORED_SPAWNS: &[(f32, ZombieConfig)] = &[
+    (0.15, armored(ZOMBIE_NORMAL, CONE, None, Some(NEWSPAPER), 3, 2, 2200, false)),
+    (0.25, armored(ZOMBIE_NORMAL, CONE, Some(CONE), None, 4, 4, 1800, true)),
+    (0.25, armored(ZOMBIE_NORMAL, CONE, None, Some(DOOR), 5, 4, 1800, true)),
+    (0.25, armored(ZOMBIE_NORMAL, BUCKET, Some(CONE), None, 5, 4, 1600, true)),
+    (0.33, armored(ZOMBIE_DUCKY_TUBE, BUCKET, Some(CONE), None, 5, 4, 1800, true)),
+    (0.45, armored(ZOMBIE_NORMAL, BUCKET, None, Some(NEWSPAPER), 6, 5, 1700, true)),
+    (0.45, armored(ZOMBIE_NORMAL, BUCKET, None, Some(DOOR), 6, 5, 1500, true)),
+    (0.45, armored(ZOMBIE_NORMAL, BUCKET, Some(BUCKET), None, 6, 5, 1500, true)),
+    (0.45, armored(ZOMBIE_DUCKY_TUBE, BUCKET, Some(BUCKET), None, 6, 5, 1500, true)),
+    (0.60, armored(ZOMBIE_NORMAL, FOOTBALL, None, Some(DOOR), 7, 6, 1200, true)),
+    (0.60, armored(ZOMBIE_DUCKY_TUBE, FOOTBALL, Some(FOOTBALL), None, 8, 7, 1000, true)),
+    (0.70, armored(ZOMBIE_NORMAL, BUCKET, Some(BUCKET), Some(NEWSPAPER), 8, 7, 1100, true)),
+    (0.70, armored(ZOMBIE_NORMAL, BUCKET, Some(BUCKET), Some(DOOR), 8, 8, 1000, true)),
+    (0.82, armored(ZOMBIE_NORMAL, FOOTBALL, Some(FOOTBALL), Some(NEWSPAPER), 9, 9, 800, true)),
+    (0.82, armored(ZOMBIE_NORMAL, FOOTBALL, Some(FOOTBALL), Some(DOOR), 9, 10, 700, true)),
+];
+
+fn stage_candidates(stage: &StageConfig, difficulty: DifficultyConfig, progress: f32) -> Vec<(&'static ZombieConfig, u64)> {
+    let base = stage.zombie_pool.iter().filter_map(|&id| zombie_config(id)).filter(|z| z.weight > 0);
+    let armored = ARMORED_SPAWNS.iter().filter_map(|(min_progress, z)| {
+        (progress >= *min_progress && (z.row_type != RowConstraint::WaterOnly || stage.map.is_six_row()))
+            .then_some(z)
+    });
+    base.chain(armored).map(|z| {
+        let decay = if z.armor == NO_SPAWN_ARMOR {
+            match z.id {
+                ZOMBIE_NORMAL => 0.80,
+                ZOMBIE_TRAFFIC_CONE => 0.70,
+                ZOMBIE_NEWSPAPER => 0.65,
+                ZOMBIE_PAIL | ZOMBIE_DOOR => 0.40,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        let weight = (z.weight as f32 * (1.0 - decay * progress)).round().max(1.0);
+        let multiplier = if z.id == ZOMBIE_REDEYE_GARGANTUAR {
+            difficulty.giga_weight_multiplier
+        } else if z.is_elite {
+            difficulty.elite_weight_multiplier
+        } else {
+            1.0
+        };
+        (z, (weight * multiplier).floor().max(1.0) as u64)
+    }).collect()
+}
+
 pub fn generate_stage_waves(
     stage_cfg: &StageConfig,
     diff_cfg: DifficultyConfig,
+    progress: f32,
     rng: &mut impl Rng,
-) -> Vec<Vec<u32>> {
+) -> Vec<Vec<ZombieSpawn>> {
     let total_waves = stage_cfg.total_waves();
     let mut waves = Vec::with_capacity(total_waves as usize);
     let mut bobsled_unlock_wave: Option<u32> = None;
+    let stage_pool = stage_candidates(stage_cfg, diff_cfg, progress);
+    const MAX_WAVE_ENTRIES: usize = 159;
 
     for wave_index in 1..=total_waves {
         let is_flag_wave = wave_index % 10 == 0;
@@ -364,37 +477,18 @@ pub fn generate_stage_waves(
 
         let mut result = Vec::new();
         if is_flag_wave {
-            result.push(ZOMBIE_FLAG);
+            result.push(ZombieSpawn { kind: ZOMBIE_FLAG, armor: NO_SPAWN_ARMOR });
             budget = budget.saturating_sub(1);
         }
 
         let mut spawned_zomboni_this_wave = false;
 
-        while budget > 0 {
-            let mut total_weight: u64 = 0;
-            let mut candidates: Vec<(&'static ZombieConfig, u64)> = Vec::new();
-            for &id in stage_cfg.zombie_pool {
-                let Some(z) = zombie_config(id) else {
-                    continue;
-                };
-                if z.weight == 0 || z.cost > budget || wave_index < z.min_wave {
-                    continue;
-                }
-                if z.requires_ice_trail
-                    && !bobsled_unlock_wave.is_some_and(|unlock_w| wave_index >= unlock_w)
-                {
-                    continue;
-                }
-                let eff_weight = if z.id == ZOMBIE_REDEYE_GARGANTUAR {
-                    ((z.weight as f32 * diff_cfg.giga_weight_multiplier).floor() as u64).max(1)
-                } else if z.is_elite {
-                    ((z.weight as f32 * diff_cfg.elite_weight_multiplier).floor() as u64).max(1)
-                } else {
-                    z.weight as u64
-                };
-                total_weight += eff_weight;
-                candidates.push((z, eff_weight));
-            }
+        while budget > 0 && result.len() < MAX_WAVE_ENTRIES {
+            let candidates: Vec<_> = stage_pool.iter().copied().filter(|(z, _)| {
+                z.cost <= budget && wave_index >= z.min_wave &&
+                    (!z.requires_ice_trail || bobsled_unlock_wave.is_some_and(|unlock| wave_index >= unlock))
+            }).collect();
+            let total_weight = candidates.iter().map(|(_, weight)| weight).sum::<u64>();
 
             if candidates.is_empty() || total_weight == 0 {
                 break;
@@ -410,7 +504,7 @@ pub fn generate_stage_waves(
                 roll -= weight;
             }
 
-            result.push(picked.id);
+            result.push(ZombieSpawn { kind: picked.id, armor: picked.armor });
             budget -= picked.cost;
             if picked.id == ZOMBIE_ZAMBONI {
                 spawned_zomboni_this_wave = true;
@@ -495,5 +589,48 @@ mod tests {
         assert_eq!(kill_experience(ZOMBIE_YETI), Some(100));
         assert_eq!(kill_experience(ZOMBIE_BACKUP_DANCER), Some(0));
         assert_eq!(kill_experience(ZOMBIE_IMP), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod progression_tests {
+    use super::*;
+    use rand::{SeedableRng, rngs::StdRng};
+
+    #[test]
+    fn candidate_weights_follow_regular_progress_and_water_gates() {
+        for (difficulty, index) in [(Difficulty::Fast, 0), (Difficulty::Normal, 3), (Difficulty::Hard, 11)] {
+            let stages = stages_for_difficulty(difficulty);
+            let stage = &stages[index];
+            let progress = stage_progress(stages, index);
+            let candidates = stage_candidates(stage, difficulty.config(), progress);
+            let basic = candidates.iter().find(|(z, _)| z.id == ZOMBIE_NORMAL && z.armor == NO_SPAWN_ARMOR).unwrap();
+            assert_eq!(basic.1, [4000, 2400, 800][match difficulty { Difficulty::Fast => 0, Difficulty::Normal => 1, _ => 2 }]);
+            assert_eq!(candidates.iter().filter(|(z, _)| z.armor != NO_SPAWN_ARMOR).count(),
+                match difficulty { Difficulty::Fast => 0, Difficulty::Normal => 7, _ => 10 });
+            println!("{difficulty:?} stage {} p={progress:.2}: {:?}", index + 1, candidates.iter()
+                .map(|(z, w)| (z.id, z.armor.helm_type, z.armor.extra_helm_type, z.armor.shield_type, w))
+                .collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn inserted_lightning_keeps_regular_progress_and_waves_fit() {
+        let mut rng = StdRng::seed_from_u64(17);
+        for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
+            let mut stages = stages_for_difficulty(difficulty).to_vec();
+            stages.insert(2, LIGHTNING_STAGE);
+            assert_eq!(stage_progress(&stages, 2), 0.85);
+            assert_eq!(stage_progress(&stages, 3), 2.0 / (stages.len() - 2) as f32);
+            assert_eq!(stage_progress(&stages, stages.len() - 1), 1.0);
+            for (index, stage) in stages.iter().enumerate() {
+                for _ in 0..16 {
+                    let waves = generate_stage_waves(stage, difficulty.config(), stage_progress(&stages, index), &mut rng);
+                    assert_eq!(waves.len(), stage.total_waves() as usize);
+                    assert!(waves.iter().all(|wave| !wave.is_empty() && wave.len() <= 159));
+                    assert!(stage.map.is_six_row() || waves.iter().flatten().all(|z| z.kind != ZOMBIE_DUCKY_TUBE));
+                }
+            }
+        }
     }
 }

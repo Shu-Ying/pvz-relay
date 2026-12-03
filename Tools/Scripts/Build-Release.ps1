@@ -108,7 +108,9 @@ $windowsFiles += @(
 )
 $release = Join-Path $root 'release'
 $windowsName = "pvz-windows-$version.zip"
-$androidName = "pvz-android-$version.apk"
+[xml]$appStrings = Get-Content -LiteralPath (Join-Path $android 'app\src\main\res\values\strings.xml') -Raw -Encoding UTF8
+$appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
+$androidName = "$appName.apk"
 $serverName = "pvz-relay-server-windows-x64-$version.exe"
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

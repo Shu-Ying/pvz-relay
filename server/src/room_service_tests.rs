@@ -2,6 +2,75 @@ use std::time::{Duration, Instant};
 
 use super::{ROOM_HANDSHAKE_VERSION, RoomSettings, RoomState};
 
+#[test]
+fn stage_mutator_is_selected_once_and_reused_by_sync() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
+        id: "portal".into(), base_weight: 100.0, min_stage: 2, enabled: true,
+    }]).unwrap();
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let mutators = &mut room.run.as_mut().unwrap().mutators;
+    assert_eq!(mutators.active_mutator_id(), None);
+    assert_eq!(mutators.mutator_miss_streak, 1);
+    mutators.mutator_miss_streak = 9;
+    room.advance_to_next_stage(now);
+
+    for token in [1, 2, 1] {
+        let reply = command(&mut room, token, "SYNC", now);
+        assert!(
+            reply.lines().any(|line| line.starts_with("STAGE ") && line.split_whitespace().nth(14) == Some("portal"))
+        );
+    }
+    let run = room.run.as_ref().unwrap();
+    assert_eq!(run.mutators.mutator_miss_streak, 0);
+    assert!(run.mutators.last_stage_had_mutator);
+    assert_eq!(run.mutators.mutator_weights["portal"], 25.0);
+    while room.has_next_stage() {
+        room.advance_to_next_stage(now);
+    }
+    let run = room.run.as_ref().unwrap();
+    assert_eq!(run.mutators.active_mutator_id(), None);
+    assert!(!run.mutators.last_stage_had_mutator);
+}
+
+#[test]
+fn golden_sunflower_losses_downgrade_the_next_stage_reward() {
+    for (losses, expected) in [(0, Some(3)), (1, Some(2)), (2, Some(1)), (3, None)] {
+        let (mut room, now) = room(&["4", "1", "27015", "-", "-"]);
+        for (token, key) in [(2, "guest-two"), (3, "guest-three"), (4, "guest-four")] {
+            join(&mut room, token, key, key, "-", now).unwrap();
+        }
+        room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
+            id: super::PROTECT_SUNFLOWER.into(),
+            base_weight: 100.0,
+            min_stage: 2,
+            enabled: true,
+        }]).unwrap();
+        for token in 1..=4 {
+            command(&mut room, token, "SYNC RESULTS", now);
+        }
+        start(&mut room, now, &[2, 3, 4]);
+        room.run.as_mut().unwrap().mutators.mutator_miss_streak = 9;
+        room.advance_to_next_stage(now);
+        room.phase = super::Phase::Playing;
+        assert_eq!(command(&mut room, 1, "M 2 CLEAR 1 1 0 1", now), "RETRY\n");
+        for token in 1..=4 {
+            let alive = u8::from(token > losses);
+            assert_eq!(command(&mut room, token, &format!("M 2 CLEAR 0 1 0 {alive}"), now), "OK\n");
+        }
+        assert_eq!(room.run.as_ref().unwrap().pending_sunflower_tier, expected);
+        if let Some(tier) = expected {
+            room.advance_to_next_stage(now);
+            for seat in 1..=4 {
+                assert_eq!(room.member(seat).augments.last().unwrap().tier, tier);
+            }
+            assert_eq!(room.run.as_ref().unwrap().pending_sunflower_tier, None);
+        }
+    }
+}
+
 fn room(settings: &[&str]) -> (RoomState, Instant) {
     let now = Instant::now();
     let mut room = RoomState::new(
@@ -157,15 +226,16 @@ fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
         command(&mut room, seat, "SYNC RESULTS", now);
     }
     assert_eq!(
-        command(&mut room, 2, "M 1 BREACH 1 4 0 38 12 0", now),
+        command(&mut room, 2, "M 1 BREACH 1 4 0 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
         "BREACHED 1\n"
     );
     assert!(command(&mut room, 1, "SYNC RESULTS", now).contains("RESULTS P 1500\n"));
     assert_eq!(command(&mut room, 1, "M 1 DAMAGEDONE 1 23", now), "OK\n");
     let freeze = now + Duration::from_millis(1500);
     let snapshot = command(&mut room, 1, "SYNC RESULTS", freeze);
-    assert!(snapshot.contains("RESULTS D 10000\n"));
-    assert!(snapshot.contains("RESULTROW 1 486f7374 23 0 0\n"));
+    assert!(snapshot.contains("RESULTS P 0\n"));
+    assert!(!snapshot.contains("DEFEATSCENE "));
+    assert!(!snapshot.contains("RESULTROW "));
     assert_eq!(
         command(&mut room, 2, "M 1 DAMAGEDONE 1 42", freeze),
         "RETRY\n"
@@ -181,10 +251,20 @@ fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
         Ok(())
     );
     let snapshot = command(&mut room, 3, "SYNC RESULTS", reconnect);
-    assert!(snapshot.contains("RESULTS D 8000\n"));
+    assert!(snapshot.contains("RESULTS P 0\n"));
+    for connection in [1, 3] {
+        assert_eq!(
+            command(&mut room, connection, "PING", now + Duration::from_secs(7)),
+            "PONG\n"
+        );
+    }
+    let scene_end = now + Duration::from_secs(11);
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", scene_end);
+    assert!(snapshot.contains("RESULTS D 10000\n"));
+    assert!(snapshot.contains("RESULTROW 1 486f7374 23 0 0\n"));
     assert!(snapshot.contains("RESULTROW 2 4775657374 0 0 0\n"));
     assert_eq!(
-        command(&mut room, 1, "PING", freeze + Duration::from_secs(5)),
+        command(&mut room, 1, "PING", scene_end + Duration::from_secs(5)),
         "PONG\n"
     );
     assert!(
@@ -192,48 +272,51 @@ fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
             &mut room,
             1,
             "SYNC RESULTS",
-            freeze + Duration::from_secs(10)
+            scene_end + Duration::from_secs(10)
         )
         .contains("ROOM W 0 ")
     );
 }
 
 #[test]
-fn defeat_animation_broadcasts_the_breaching_zombie_before_the_results() {
+fn defeat_animation_survives_a_legacy_member_and_reconnect_before_sync() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
-    for seat in [1, 2] {
-        command(&mut room, seat, "SYNC RESULTS ANIM", now);
-    }
+    command(&mut room, 1, "SYNC", now);
+    command(&mut room, 2, "SYNC RESULTS ANIM", now);
+    room.disconnect(2, now);
+    room.admit(3, super::RoomAdmission::Resume { key: "guest-key" }, now)
+        .unwrap();
     assert_eq!(
-        command(&mut room, 2, "M 1 BREACH 1 4 2 38 12 0", now),
+        command(&mut room, 3, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
         "BREACHED 1\n"
     );
-    for seat in [1, 2] {
-        let snapshot = command(&mut room, seat, "SYNC RESULTS ANIM", now);
-        assert!(snapshot.contains("RESULTS P 11000\nDEFEATSCENE 2 4 2\n"));
-        assert_eq!(
-            command(&mut room, seat, "M 1 DAMAGEDONE 1 10", now),
-            "OK\n"
-        );
-    }
+    let legacy = command(&mut room, 1, "SYNC", now);
+    assert!(legacy.contains("ROOM F 1 "));
+    assert!(!legacy.contains("DEFEATSCENE "));
+    let snapshot = command(&mut room, 3, "SYNC RESULTS ANIM", now);
+    assert!(snapshot.contains("RESULTS P 11000\nDEFEATSCENE 2 4 2\n"));
+    assert_eq!(command(&mut room, 3, "M 1 DAMAGEDONE 1 10", now), "OK\n");
     let mid = now + Duration::from_millis(5500);
-    for seat in [1, 2] {
-        let snapshot = command(&mut room, seat, "SYNC RESULTS ANIM", mid);
+    room.disconnect(3, mid);
+    room.admit(4, super::RoomAdmission::Resume { key: "guest-key" }, mid)
+        .unwrap();
+    for connection in [1, 4] {
+        let snapshot = command(&mut room, connection, "SYNC RESULTS ANIM", mid);
         assert!(snapshot.contains("RESULTS P 5500\nDEFEATSCENE 2 4 2\n"));
         assert!(!snapshot.contains("RESULTROW "));
     }
     let end = now + Duration::from_secs(11);
-    for seat in [1, 2] {
-        let snapshot = command(&mut room, seat, "SYNC RESULTS ANIM", end);
+    for connection in [1, 4] {
+        let snapshot = command(&mut room, connection, "SYNC RESULTS ANIM", end);
         assert!(snapshot.contains("RESULTS D 10000\nDEFEATSCENE 2 4 2\n"));
         assert!(snapshot.contains("RESULTROW 2 4775657374 10 0 0\n"));
     }
 }
 
 #[test]
-fn stage_clear_keeps_run_totals_and_credits_burn_to_departed_player() {
+fn stage_clear_keeps_run_totals_and_credits_fire_to_departed_player() {
     let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-two-key", "guest-two-id", "-", now).unwrap();
     join(&mut room, 3, "guest-three-key", "guest-three-id", "-", now).unwrap();
@@ -251,7 +334,7 @@ fn stage_clear_keeps_run_totals_and_credits_burn_to_departed_player() {
         command(
             &mut room,
             2,
-            "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 BURN 0 0 250 9 10 0 20 2",
+            "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 2 1 10000 250 0 0 90000 20 2 360 0 0 0 0",
             now
         ),
         "BREACHED 1\n"
@@ -298,10 +381,11 @@ fn stage_clear_keeps_run_totals_and_credits_burn_to_departed_player() {
     let snapshot = command(&mut room, 1, "SYNC RESULTS", next);
     assert!(snapshot.contains("ROOM L 2 "));
     assert!(snapshot.contains("RESULTCAP 1 0\n"));
-    for seat in [1, 3] {
-        assert_eq!(command(&mut room, seat, "LOAD 2", next), "OK\n");
+    for connection in [1, 3] {
+        assert_eq!(command(&mut room, connection, "LOAD 2", next), "OK\n");
     }
-    for seat in [1, 3] {
+    for connection in [1, 3] {
+        let seat = room.connection_seat(connection).unwrap();
         let tiers: Vec<_> = room
             .member(seat)
             .augments
@@ -310,9 +394,9 @@ fn stage_clear_keeps_run_totals_and_credits_burn_to_departed_player() {
             .collect();
         for (index, tier) in tiers.into_iter().enumerate() {
             let draft = format!("AUGMENT 2 {} {tier} 1 0 3 -", index + 1);
-            assert_eq!(command(&mut room, seat, &draft, next), "OK\n");
+            assert_eq!(command(&mut room, connection, &draft, next), "OK\n");
         }
-        assert_eq!(command(&mut room, seat, "PICK 2", next), "OK\n");
+        assert_eq!(command(&mut room, connection, "PICK 2", next), "OK\n");
     }
     assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 999", next), "RETRY\n");
     assert_eq!(command(&mut room, 1, "M 2 CLEAR 0 1 5", next), "OK\n");
@@ -325,19 +409,126 @@ fn stage_clear_keeps_run_totals_and_credits_burn_to_departed_player() {
 }
 
 #[test]
-fn burn_credit_survives_two_hops_and_replay() {
+fn room_breaches_require_the_element_component_and_preserve_frostbite() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let base = "M 1 BREACH 1 4 2 38 12 0 0 0 8 1";
+    assert_eq!(command(&mut room, 1, base, now), "REJECT 1\n");
+    let invalid = format!("{base} ELEMENT 1 1 10000 151 0 0 0 1 1 0 0 1 400 300");
+    assert_eq!(command(&mut room, 1, &invalid, now), "REJECT 1\n");
+    let valid = format!("{base} ELEMENT 1 1 10000 150 0 0 0 1 1 0 0 1 400 300");
+    assert_eq!(command(&mut room, 1, &valid, now), "BREACHED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains(
+        "ZOMBIE 1 1 4 2 38 12 0 0 0 8 1 ELEMENT 1 1 10000 150 0 0 0 1 1 0 0 1 400 300\n"
+    ));
+    assert_eq!(command(&mut room, 2, "M 1 BURNKILL 2 1 1 1 1 1 1", now), "REJECT 2\n");
+}
+
+#[test]
+fn room_delivers_layered_armor_and_rejects_a_shield_on_a_ducky_tube() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let element = "ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+    let shielded = format!("0 2 90 610 0 0 0 72 0 {element} ARMOR 2 2 931 2 0");
+    let enraged = format!("0 2 90 610 0 0 0 0 0 {element} ARMOR 2 2 931 0 1");
+    let invalid = format!("10 2 90 610 0 0 0 72 0 {element} ARMOR 2 2 931 2 0");
+    for (id, armor, response) in [(1, &shielded, "BREACHED"), (2, &enraged, "BREACHED"), (3, &invalid, "REJECT")] {
+        assert_eq!(command(&mut room, 1, &format!("M 1 BREACH {id} {armor}"), now), format!("{response} {id}\n"));
+    }
+
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.lines().any(|line| line == format!("ZOMBIE 1 1 {shielded}")));
+    assert!(snapshot.lines().any(|line| line == format!("ZOMBIE 1 2 {enraged}")));
+    assert!(!snapshot.lines().any(|line| line.starts_with("ZOMBIE 1 3 ")));
+}
+
+#[test]
+fn stripped_armor_keeps_its_experience_in_local_and_remote_kills() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let before = room.member(1).progress.as_ref().unwrap().earned_experience;
+    assert_eq!(command(&mut room, 1, "M 1 KILL 1 10 80", now), "KILLED 1\n");
+    assert_eq!(command(&mut room, 1, "M 1 KILL 1 10 80", now), "KILLED 1\n");
+    assert_eq!(room.member(1).progress.as_ref().unwrap().earned_experience, before + 90);
+
+    let stripped = "0 2 90 0 0 0 0 0 0 ELEMENT 2 1 10000 250 0 0 90000 20 1 360 0 0 0 0 ARMOR 0 0 0 0 1 70";
+    let breach = format!("M 1 BREACH 1 {stripped}");
+    assert_eq!(command(&mut room, 1, &breach, now), "BREACHED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).lines().any(|line| line == format!("ZOMBIE 1 1 {stripped}")));
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 2, "M 1 BURNKILL 1 1 1 20 1 1 1", now), "BURNKILLED 1\n");
+    }
+    assert_eq!(room.member(1).progress.as_ref().unwrap().earned_experience, before + 170);
+}
+
+#[test]
+fn remote_poison_damage_includes_the_remaining_extension_budget() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let breach = "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 3 1 10000 55 0 250 5500 20 1 100 9500 0 0 0";
+    assert_eq!(command(&mut room, 1, breach, now), "BREACHED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("ZOMBIE 1 1 "));
+    assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 1", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 BURNDAMAGE 1 1 1 20 1 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 BURNDAMAGE 1 1 1 20 1 3", now), "RETRY\n");
+}
+
+#[test]
+fn propagated_poison_kills_credit_each_child_once_and_allow_separate_star_reports() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let poison = "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 3 1 10000 250 0 300 90000 20 1 360 0 0 0 0";
+    let fire = "M 1 BREACH 2 4 2 38 12 0 0 0 0 0 ELEMENT 2 1 10000 250 0 0 90000 20 1 360 0 0 0 0";
+    assert_eq!(command(&mut room, 1, poison, now), "BREACHED 1\n");
+    assert_eq!(command(&mut room, 1, fire, now), "BREACHED 2\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("ZOMBIE 1 1 "));
+    assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 1", now), "OK\n");
+
+    assert_eq!(command(&mut room, 2, "M 1 POISONKILL 3 1 2 7 2 20 1 1 1", now), "REJECT 3\n");
+    assert_eq!(command(&mut room, 2, "M 1 POISONKILL 4 1 1 7 2 21 1 1 1", now), "REJECT 4\n");
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 2, "M 1 POISONKILL 5 1 1 7 2 20 1 1 0", now), "POISONKILLED 5\n");
+        assert_eq!(command(&mut room, 2, "M 1 POISONKILL 6 1 1 7 2 20 1 0 1", now), "POISONKILLED 6\n");
+    }
+    assert_eq!(command(&mut room, 2, "M 1 POISONKILL 7 1 1 7 4 20 1 1 1", now), "REJECT 7\n");
+    assert_eq!(command(&mut room, 2, "M 1 POISONKILL 8 1 1 8 4 20 1 1 1", now), "POISONKILLED 8\n");
+    assert_eq!(room.member(1).progress.as_ref().unwrap().earned_experience, 60);
+    let credit = "POISON_CREDIT 1 1 1 7 20\n";
+    let other_credit = "POISON_CREDIT 1 1 1 8 20\n";
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    assert_eq!(snapshot.matches(credit).count(), 1);
+    assert_eq!(snapshot.matches(other_credit).count(), 1);
+    assert_eq!(command(&mut room, 1, "ACKPC 1 1 1 7", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 POISONKILL 6 1 1 7 2 20 1 0 1", now), "POISONKILLED 6\n");
+    let snapshot = command(&mut room, 1, "SYNC", now);
+    assert!(!snapshot.contains(credit));
+    assert!(snapshot.contains(other_credit));
+}
+
+#[test]
+fn poison_credit_survives_two_hops_and_replay() {
     let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-two-key", "guest-two-id", "-", now).unwrap();
     join(&mut room, 3, "guest-three-key", "guest-three-id", "-", now).unwrap();
     start(&mut room, now, &[2, 3]);
 
-    assert_eq!(command(&mut room, 1, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 BURN 0 0 250 9 10 0 20 1", now),
+    assert_eq!(command(&mut room, 1, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 3 1 10000 250 0 300 90000 20 1 360 0 0 0 0", now),
         "BREACHED 1\n");
-    assert!(command(&mut room, 2, "SYNC", now).contains("ZOMBIE 1 1 4 2 38 12 0 0 0 0 0 BURN 0 0 250 9 10 0 20 1\n"));
+    assert!(command(&mut room, 2, "SYNC", now).contains("ZOMBIE 1 1 4 2 38 12 0 0 0 0 0 ELEMENT 3 1 10000 250 0 300 90000 20 1 360 0 0 0 0\n"));
     assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 1", now), "OK\n");
-    assert_eq!(command(&mut room, 2, "M 1 BREACH 1 4 2 12 0 0 0 0 0 0 BURN 0 0 150 5 10 0 20 1", now),
+    assert_eq!(command(&mut room, 2, "M 1 BREACH 1 4 2 12 0 0 0 0 0 0 ELEMENT 3 1 10000 150 0 300 50000 20 1 333 50 0 0 0", now),
         "BREACHED 1\n");
-    assert!(command(&mut room, 3, "SYNC", now).contains("ZOMBIE 2 1 4 2 12 0 0 0 0 0 0 BURN 0 0 150 5 10 0 20 1\n"));
+    assert!(command(&mut room, 3, "SYNC", now).contains("ZOMBIE 2 1 4 2 12 0 0 0 0 0 0 ELEMENT 3 1 10000 150 0 300 50000 20 1 333 50 0 0 0\n"));
     assert_eq!(command(&mut room, 3, "M 1 BURNKILL 8 2 1 20 2 1 1", now), "REJECT 8\n");
     for _ in 0..2 {
         assert_eq!(command(&mut room, 3, "M 1 BURNKILL 9 2 1 20 1 1 0", now), "BURNKILLED 9\n");
@@ -642,24 +833,24 @@ fn room_service_leaving_battle_drops_incoming_and_preserves_accepted_outbound() 
     join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
     start(&mut room, now, &[2, 3]);
     assert_eq!(
-        command(&mut room, 1, "M 1 BREACH 10 0 0 20 0 0", now),
+        command(&mut room, 1, "M 1 BREACH 10 0 0 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
         "BREACHED 10\n"
     );
     assert_eq!(
-        command(&mut room, 2, "M 1 BREACH 20 0 0 20 0 0", now),
+        command(&mut room, 2, "M 1 BREACH 20 0 0 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
         "BREACHED 20\n"
     );
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
     assert!(!command(&mut room, 3, "SYNC", now).contains("ZOMBIE 1 10"));
     assert!(command(&mut room, 3, "SYNC", now).contains("ZOMBIE 2 20 0 0 20 0 0"));
     assert_eq!(
-        command(&mut room, 1, "M 1 BREACH 11 0 0 20 0 0", now),
+        command(&mut room, 1, "M 1 BREACH 11 0 0 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
         "BREACHED 11\n"
     );
     assert!(command(&mut room, 3, "SYNC", now).contains("ZOMBIE 1 11 0 0 20 0 0"));
     assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
     assert_eq!(
-        command(&mut room, 1, "M 1 BREACH 12 0 0 20 0 0", now),
+        command(&mut room, 1, "M 1 BREACH 12 0 0 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
         "BREACHED 12\n"
     );
     assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 0 D 3 1---\n"));
@@ -932,8 +1123,8 @@ fn room_service_blocks_a_new_last_seat_breach_until_reconnect_without_losing_rec
     join(&mut room, 2, "key-two", "guest-two", "-", now).unwrap();
     join(&mut room, 3, "key-three", "guest-three", "-", now).unwrap();
     start(&mut room, now, &[2, 3]);
-    let prior = "M 1 BREACH 9 0 0 20 0 0";
-    let last_seat = "M 1 BREACH 10 0 0 20 0 0";
+    let prior = "M 1 BREACH 9 0 0 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+    let last_seat = "M 1 BREACH 10 0 0 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
     assert_eq!(command(&mut room, 3, prior, now), "BREACHED 9\n");
     room.disconnect(2, now);
     assert_eq!(command(&mut room, 3, prior, now), "BREACHED 9\n");

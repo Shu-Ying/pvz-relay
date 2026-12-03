@@ -27,8 +27,15 @@ struct ResultRow {
 #[derive(Clone, Copy)]
 pub(super) enum FinishReport {
     StageClear,
-    AwaitingDamage { until: Instant, seats: u8 },
+    DefeatPending { damage_until: Instant, seats: u8 },
     Terminal,
+}
+
+pub(super) struct DefeatScene {
+    pub(super) seat: SeatId,
+    pub(super) kind: u32,
+    pub(super) row: u8,
+    pub(super) until: Instant,
 }
 
 #[derive(Default)]
@@ -37,7 +44,7 @@ pub(super) struct RunResults {
     ice_damage: BTreeMap<(SeatId, BreachId), u64>,
     enhanced: Option<bool>,
     pub(super) finish: Option<FinishReport>,
-    pub(super) defeat_scene_until: Option<Instant>,
+    pub(super) defeat_scene: Option<DefeatScene>,
 }
 
 impl RunResults {
@@ -69,7 +76,7 @@ impl RunResults {
     pub(super) fn prepare_stage(&mut self) {
         self.ice_damage.clear();
         self.finish = None;
-        self.defeat_scene_until = None;
+        self.defeat_scene = None;
         for row in self.rows.values_mut() {
             row.epoch = 1;
             row.local_damage = 0;
@@ -116,7 +123,7 @@ impl RoomState {
 
     pub(super) fn update_defeat_report(&mut self, now: Instant) {
         let Some(run) = &mut self.run else { return };
-        let Some(FinishReport::AwaitingDamage { until, seats }) = run.results.finish else {
+        let Some(FinishReport::DefeatPending { damage_until, seats }) = run.results.finish else {
             return;
         };
         let online = self
@@ -130,27 +137,15 @@ impl RoomState {
                     mask
                 }
             });
-        let awaiting = seats & online;
-        if awaiting != 0 && now < until {
-            run.results.finish = Some(FinishReport::AwaitingDamage {
-                until,
-                seats: awaiting,
-            });
-            return;
-        }
-        if let Some(scene_end) = run.results.defeat_scene_until
-            && now < scene_end
-        {
-            run.results.finish = Some(FinishReport::AwaitingDamage { until, seats: 0 });
+        let seats = if now < damage_until { seats & online } else { 0 };
+        let scene_until = run.results.defeat_scene.as_ref().map(|scene| scene.until);
+        if seats != 0 || scene_until.is_some_and(|until| now < until) {
+            run.results.finish = Some(FinishReport::DefeatPending { damage_until, seats });
             return;
         }
         run.results.finish = Some(FinishReport::Terminal);
         self.phase = Phase::Finished {
-            until: run
-                .results
-                .defeat_scene_until
-                .unwrap_or_else(|| now.min(until))
-                + RUN_RESULTS_DISPLAY,
+            until: scene_until.unwrap_or_else(|| now.min(damage_until)) + RUN_RESULTS_DISPLAY,
             result: 'D',
         };
     }
@@ -191,12 +186,13 @@ impl RoomState {
         };
         let (kind, deadline) = match finish {
             FinishReport::StageClear => ('S', until),
-            FinishReport::AwaitingDamage { until, .. } => (
+            FinishReport::DefeatPending { damage_until, .. } => (
                 'P',
                 results
-                    .defeat_scene_until
+                    .defeat_scene
+                    .as_ref()
                     .filter(|_| defeat_scene)
-                    .unwrap_or(*until),
+                    .map_or(*damage_until, |scene| scene.until),
             ),
             FinishReport::Terminal => (result, until),
         };
@@ -207,10 +203,10 @@ impl RoomState {
         )
         .expect("string writer");
         if defeat_scene
-            && results.defeat_scene_until.is_some()
-            && let Some((from, kind, row)) = self.combat.as_ref().and_then(Room::defeat_zombie)
+            && let Some(scene) = &results.defeat_scene
         {
-            writeln!(reply, "DEFEATSCENE {from} {kind} {row}").expect("string writer");
+            writeln!(reply, "DEFEATSCENE {} {} {}", scene.seat, scene.kind, scene.row)
+                .expect("string writer");
         }
         if matches!(finish, FinishReport::Terminal) {
             for (&seat, row) in &results.rows {
@@ -233,7 +229,7 @@ impl RoomState {
     ) -> Option<String> {
         if !matches!(
             fields,
-            ["CLEAR", _, _, _]
+            ["CLEAR", _, _, _] | ["CLEAR", _, _, _, _]
                 | [
                     "DAMAGE" | "DMGREBUILD" | "DAMAGEDONE" | "BURNDAMAGE" | "ICEDAMAGE",
                     ..
@@ -257,9 +253,12 @@ impl RoomState {
         self.require_match(match_id).ok()?;
         let playing = self.phase == Phase::Playing;
         let all_online = self.members.iter().flatten().all(super::Member::online);
-        let results = &mut self.run.as_mut()?.results;
+        let run = self.run.as_mut()?;
+        let results = &mut run.results;
         let awaiting = match results.finish {
-            Some(FinishReport::AwaitingDamage { seats, .. }) => seats & seat_bit(seat) != 0,
+            Some(FinishReport::DefeatPending { damage_until, seats }) => {
+                now < damage_until && seats & seat_bit(seat) != 0
+            }
             _ => false,
         };
         if !playing && !awaiting {
@@ -289,7 +288,7 @@ impl RoomState {
             }
             ["DAMAGEDONE", generation, cumulative] if awaiting && valid_epoch(generation) => {
                 results.report_local_damage(seat, cumulative.parse().ok()?);
-                if let Some(FinishReport::AwaitingDamage { seats, .. }) = &mut results.finish {
+                if let Some(FinishReport::DefeatPending { seats, .. }) = &mut results.finish {
                     *seats &= !seat_bit(seat);
                 }
                 "OK\n".into()
@@ -299,6 +298,25 @@ impl RoomState {
             {
                 let (revision, cumulative) = (revision.parse().ok()?, cumulative.parse().ok()?);
                 self.combat.as_mut()?.report_clear(seat, revision).ok()?;
+                results.report_local_damage(seat, cumulative);
+                "OK\n".into()
+            }
+            ["CLEAR", revision, generation, cumulative, sunflower]
+                if playing && all_online && valid_epoch(generation)
+                    && run.mutators.active_mutator_id() == Some(super::PROTECT_SUNFLOWER) =>
+            {
+                let (revision, cumulative) = (revision.parse().ok()?, cumulative.parse().ok()?);
+                let alive = match sunflower {
+                    "1" => true,
+                    "0" => false,
+                    _ => return None,
+                };
+                self.combat.as_mut()?.report_clear(seat, revision).ok()?;
+                if alive {
+                    run.sunflower_survivors |= seat_bit(seat);
+                } else {
+                    run.sunflower_survivors &= !seat_bit(seat);
+                }
                 results.report_local_damage(seat, cumulative);
                 "OK\n".into()
             }

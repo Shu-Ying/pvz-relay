@@ -28,7 +28,7 @@
 | 文件名 | 内容 |
 | --- | --- |
 | `pvz-windows-<版本>.zip` | Windows x64 客户端、房间服务、DLL 和简体中文游戏资源。解压后双击 `pvz-portable.exe`。 |
-| `pvz-android-<版本>.apk` | 内置简体中文游戏资源的 已签名 Android arm64 Release APK。安装后打开游戏，首次启动自动解包。 |
+| `植物大战僵尸联机版.apk` | 内置简体中文游戏资源的已签名 Android arm64 Release APK。安装后打开游戏，首次启动自动解包。 |
 | `pvz-relay-server-windows-x64-<版本>.exe` | Windows x64 公网托管服务端，独立部署。 |
 
 Android 构建前安装 Rust 目标 `rustup target add aarch64-linux-android`。一键发布会优先用 `ANDROID_VCPKG_ROOT` 指定的 Git 工作副本，其次用 `local/vcpkg/`，最后尝试 `VCPKG_ROOT`。Android 的 vcpkg 必须包含项目固定的 baseline，并运行过 `bootstrap-vcpkg.bat`。Windows 构建可继续使用 VS 附带的 vcpkg。
@@ -42,7 +42,9 @@ git clone https://github.com/microsoft/vcpkg.git .\local\vcpkg
 
 Windows 与 Android 构建和独立服务部署见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。Windows 单独编译可继续双击 [Build-Windows.bat](Tools/Build-Windows.bat)。GitHub Actions 的公开构建由玩家自行导入游戏资源。
 
-只编译 Android 时，配置好 Android 工具链和下文的发布签名，并生成 `local/zh-CN/`，再双击 [Build-Android.bat](Tools/Build-Android.bat)，或在仓库根目录运行 `.\Tools\Scripts\Build-Android.ps1`。脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `client/android/app/build/outputs/apk/release/app-release.apk`。安装后首次启动会自动解包。
+Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。
+
+只编译 Android 时，配置好 Android 工具链和下文的发布签名，并生成 `local/zh-CN/`，再双击 [Build-Android.bat](Tools/Build-Android.bat)，或在仓库根目录运行 `.\Tools\Scripts\Build-Android.ps1`。脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `release/植物大战僵尸联机版.apk`。安装后首次启动会自动解包。
 
 ## Android 发布签名
 

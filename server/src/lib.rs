@@ -10,3 +10,4 @@ pub mod room_service;
 mod room_wire;
 pub mod spectate_wire;
 pub mod stage;
+pub mod stage_mutator;

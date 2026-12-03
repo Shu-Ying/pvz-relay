@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::room::{MatchStatus, Room, SeatId};
-use crate::room_wire::{append_deliveries, combat_command};
+use crate::room_wire::{CombatWire, append_deliveries, combat_command};
 
 struct Session {
     key: String,
@@ -149,7 +149,7 @@ impl Lobby {
         let reply = match *parts {
             ["SYNC"] => {
                 let mut reply = String::new();
-                append_deliveries(room, seat, &mut reply);
+                append_deliveries(room, seat, &mut reply, CombatWire::Prototype);
                 let roster: String = self
                     .sessions
                     .iter()
@@ -175,7 +175,7 @@ impl Lobby {
                 ));
                 reply
             }
-            _ => return combat_command(room, seat, parts, false, std::time::Instant::now(), |line| println!("{line}")),
+            _ => return combat_command(room, seat, parts, false, std::time::Instant::now(), CombatWire::Prototype, |line| println!("{line}")),
         };
         Some(reply)
     }

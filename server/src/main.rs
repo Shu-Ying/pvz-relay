@@ -71,12 +71,13 @@ fn sample_zombie() -> Zombie {
         row: 2,
         body_hp: 38,
         helmet_hp: 12,
+        armor: None,
         chilled_ticks: 90,
         freeze_meter_bp: 0,
         freeze_immune_ticks: 0,
         shield_hp: 0,
         flags: 0,
-        burn: None,
+        element: Default::default(),
     }
 }
 

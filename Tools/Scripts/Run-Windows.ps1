@@ -5,7 +5,6 @@ param(
     [string]$ClientExe,
     [switch]$Upstream,
     [switch]$FullUnlockProfile,
-    [switch]$AugmentTest,
     [switch]$PrepareOnly
 )
 
@@ -108,9 +107,8 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 $launchArguments = @()
 if (-not $Upstream) { $launchArguments += '-windowed' }
 if ($useResourceDir) { $launchArguments += "-resdir=`"$resources`"" }
-if ($FullUnlockProfile -or $AugmentTest) {
-    $profilePath = if ($AugmentTest) { 'local\augment-test\solo' } else { 'local\play-chinese' }
-    $saveDir = Join-Path $root $profilePath
+if ($FullUnlockProfile) {
+    $saveDir = Join-Path $root 'local\play-chinese'
     $userData = Join-Path $saveDir 'userdata'
     $profileIndex = Join-Path $userData 'users.dat'
     if (-not (Test-Path -LiteralPath $profileIndex -PathType Leaf)) {
@@ -126,7 +124,6 @@ if ($FullUnlockProfile -or $AugmentTest) {
     }
     $launchArguments += "-savedir=`"$saveDir`""
 }
-if ($AugmentTest) { $launchArguments += '-augment-test' }
 if ($launchArguments.Count -eq 0) {
     Start-Process -FilePath $executable -WorkingDirectory $runtime
 } else {
