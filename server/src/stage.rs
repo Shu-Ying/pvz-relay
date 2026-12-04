@@ -73,21 +73,29 @@ impl Difficulty {
         match self {
             Self::Fast => DifficultyConfig {
                 budget_multiplier: 0.8,
+                early_budget_multiplier: 1.0,
+                final_budget_multiplier: 1.0,
                 elite_weight_multiplier: 1.1,
                 giga_weight_multiplier: 0.25,
             },
             Self::Normal => DifficultyConfig {
                 budget_multiplier: 1.1,
+                early_budget_multiplier: 0.75,
+                final_budget_multiplier: 1.2,
                 elite_weight_multiplier: 1.4,
                 giga_weight_multiplier: 0.60,
             },
             Self::Hard => DifficultyConfig {
                 budget_multiplier: 1.6,
+                early_budget_multiplier: 0.75,
+                final_budget_multiplier: 1.2,
                 elite_weight_multiplier: 1.8,
                 giga_weight_multiplier: 1.20,
             },
             Self::Extreme => DifficultyConfig {
                 budget_multiplier: 2.3,
+                early_budget_multiplier: 0.75,
+                final_budget_multiplier: 1.2,
                 elite_weight_multiplier: 2.5,
                 giga_weight_multiplier: 2.00,
             },
@@ -125,6 +133,8 @@ impl Difficulty {
 #[derive(Debug, Clone, Copy)]
 pub struct DifficultyConfig {
     pub budget_multiplier: f32,
+    pub early_budget_multiplier: f32,
+    pub final_budget_multiplier: f32,
     pub elite_weight_multiplier: f32,
     pub giga_weight_multiplier: f32,
 }
@@ -540,6 +550,8 @@ pub(crate) fn generate_room_waves(
     let mut diff = difficulty.config();
     let key = difficulty.config_key();
     diff.budget_multiplier = config.float(&["waves", "difficulty", key, "budgetMultiplier"], diff.budget_multiplier, 0.0, 100.0);
+    diff.early_budget_multiplier = config.float(&["waves", "difficulty", key, "earlyBudgetMultiplier"], diff.early_budget_multiplier, 0.0, 100.0);
+    diff.final_budget_multiplier = config.float(&["waves", "difficulty", key, "finalBudgetMultiplier"], diff.final_budget_multiplier, 0.0, 100.0);
     diff.elite_weight_multiplier = config.float(&["waves", "difficulty", key, "eliteWeightMultiplier"], diff.elite_weight_multiplier, 0.0, 100.0);
     diff.giga_weight_multiplier = config.float(&["waves", "difficulty", key, "gigaWeightMultiplier"], diff.giga_weight_multiplier, 0.0, 100.0);
     let flag_multiplier = config.float(&["waves", "flagBudgetMultiplier"], 2.5, 0.0, 100.0);
@@ -570,11 +582,20 @@ fn generate_configured_stage_waves(
     let mut bobsled_unlock_wave: Option<u32> = None;
     let stage_pool = stage_candidates(stage_cfg, pool, diff_cfg, progress, config);
     const MAX_WAVE_ENTRIES: usize = 159;
+    const EARLY_WAVE_COUNT: u32 = 5;
+    let late_start = (total_waves / 2 + 1).max(EARLY_WAVE_COUNT + 1);
+    let late_span = total_waves.saturating_sub(late_start).max(1);
 
     for wave_index in 1..=total_waves {
         let is_flag_wave = wave_index % 10 == 0;
-        let mut budget =
-            (base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier).ceil() as u32;
+        let base_budget = (base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier).ceil();
+        let budget_multiplier = if wave_index <= EARLY_WAVE_COUNT {
+            diff_cfg.early_budget_multiplier
+        } else {
+            let late_progress = wave_index.saturating_sub(late_start) as f32 / late_span as f32;
+            1.0 + late_progress * (diff_cfg.final_budget_multiplier - 1.0)
+        };
+        let mut budget = (base_budget * budget_multiplier).round() as u32;
         if is_flag_wave {
             budget = ((budget as f32) * flag_multiplier).ceil() as u32;
         }

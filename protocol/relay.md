@@ -16,9 +16,9 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 20 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 20 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 20 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 22 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 22 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 22 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功先发送 `GAMECFG sha256 json_length`，随后的 `GAMECFG_DATA hex` 每行最多携带 480 字节原始 JSON，最后发送 `JOINED room_id`。各端校验房主在建房时提交的快照。握手失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -32,6 +32,7 @@
 | `KICK seat member_id` | 房主移除成员，在下次成功开局前禁止该安装身份重新加入。被移除的连接下次发命令收到 `ERR KICKED`。 |
 | `START` | 房主冻结本局实际参战座位。房主可以单独开局，其余已占座位需要在线且已准备。 |
 | `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后先选植物再选海克斯。`PICK` 要求当关海克斯轮次已结束。全员在线并完成战前准备后开始战斗。 |
+| `UNPICK match_id` | 在选卡阶段撤销发送者的战前准备，可安全重复发送。客户端在房间快照确认撤销后恢复配卡编辑。 |
 | `AUGMENT match_id round quality revision refreshes status selected [candidate_ids...] [quality:reward_id...]` | 上报当前成员第 `round` 轮（`round >= 1`）的海克斯状态。每轮上报从 `revision=1` 递增。同一上报可安全补送。 |
 | `LOADOUT_PREVIEW match_id slots pool picked` | 在选卡阶段上报发送者的植物配卡预览。`slots` 是卡槽数，`pool` 是逗号分隔的可选植物 ID，`picked` 依卡槽顺序记录逗号分隔的植物 ID 和模仿者目标 ID，每张卡两个值。无模仿者目标用 `49`，空列表用 `-`。 |
 | `WAVES match_id` | 按需拉取当前关卡的波次表，返回多行 `WAVE wave_index z1,z2,...`（空波为 `-`）并以 `OK` 结尾。 |
@@ -132,11 +133,13 @@
 
 快照分片最多 28 个，每个有效载荷最多 1177 字节。上行含令牌、帧号和分片索引。房主转发添加源席位和订阅代次，并按源席位重写帧号。缺片时保留上一张完整画面。房间进程核对对局和座位身份，按订阅转发并限制总出站。
 
-当前快照载荷版本为 4，版本字节后附带客户端源码提交 ID，长度占 1 字节。观看端核对载荷版本和提交 ID 后才解码画面。每帧包含植物实例标识、格位、层和状态数值，观看端用本地资源显示说明。完整帧独立压缩与分片，房主无需解析载荷。各链路的采样上限、发布与转发预算见[观战限速](../docs/teammate-spectating.md#当前链路限速)。
+当前观战快照载荷版本为 17，版本字节后附带客户端源码提交 ID，长度占 1 字节。观看端核对载荷版本和提交 ID 后才解码画面。每帧包含植物实例标识、格位、层和状态数值。植物状态记录在显示坐标后、效果数量前写入 2 字节小端暴击率，范围为 0–10000，单位为 0.01 个百分点。观看端用本地资源显示说明。设置迷雾标志时，在雾墙偏移、起始列和动画相位后，从起始列到最后一列依次写入每列 7 个雾浓度字节及 6 个雾纹形状字节。完整帧独立压缩与分片，房主无需解析载荷。各链路的采样上限、发布与转发预算见[观战限速](../docs/teammate-spectating.md#当前链路限速)。
 
 V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIFTED` 扣款入账后应用退款，再发 `M match_id ACKR id`。退款回包和确认均支持幂等重放。
 
 支持赠送植物卡的 V4 服务在战斗 `ROOM` 行的等级、经验字段之后附带座位位图，最低位对应 1 号座位。新版客户端见到该字段后发送 `M match_id CARDREADY` 登记接收能力。只有双方已登记时，服务才接受 `M match_id GIFTCARD id to seed imitater cost [stars [imitater_stars]]`，回复 `GIFTED id` 或 `REJECT id`。普通卡的 `imitater` 为 `-1`，模仿者卡填写复制的植物编号。`cost` 是客户端按当前卡价加 50 算出的扣款金额。可选的 `stars`（`0..3`）携带赠送方对应植物的星级；模仿者卡可额外附带 `imitater_stars`（`0..3`）携带赠送方模仿者自身的星级。
+
+支持赠卡海克斯的服务在 `MOWER rows` 后附带 `CARDHEX seats`。客户端用 `M match_id CARDREADY HEX` 登记。双方均登记时发送 `M match_id GIFTCARDHEX id to seed imitater cost stars imitater_stars slot_damage chosen rebate`，普通卡用 `-` 表示无模仿者星级。`slot_damage` 与 `chosen` 是送出时的整数百分比。`rebate` 是赠送方老虎机返还的阳光，范围为 `0..=cost-50`。接收端用 `CARDHEX from id seed imitater stars imitater_stars slot_damage chosen` 读到快照，礼物确认和去重沿用原流程。未送达退款为 `cost - rebate`。混用旧服务或旧客户端时沿用普通赠卡格式。
 
 植物卡与阳光共用赠送 ID 和回执。接收方在 `SYNC` 中收到 `CARD source id seed imitater [stars [imitater_stars]]`，生成卡片后发送 `M match_id ACKS source id`，并按来源座位和 ID 去重。若携带星级字段，接收方种下该植物卡时沿用赠送方星级。接收方离场时，服务对尚未发出投递的植物卡退还原扣款。卡片出现后的使用和过期由接收方游戏处理。
 

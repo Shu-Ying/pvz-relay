@@ -39,6 +39,9 @@ pub struct GiftCard {
     pub cost: u32,
     pub stars: Option<u8>,
     pub imitater_stars: Option<u8>,
+    pub slot_damage: u16,
+    pub chosen: Option<u16>,
+    pub rebate: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -458,6 +461,7 @@ struct Seat {
     board_revision: u64,
     cleared: bool,
     accepts_cards: bool,
+    accepts_card_hex: bool,
     next_sun_gift_at: Option<Instant>,
     pending_sun: Vec<GiftId>,
     pending_refunds: Vec<GiftId>,
@@ -618,6 +622,7 @@ impl Room {
                 board_revision: 0,
                 cleared: false,
                 accepts_cards: false,
+                accepts_card_hex: false,
                 next_sun_gift_at: None,
                 pending_sun: Vec::new(),
                 pending_refunds: Vec::new(),
@@ -935,6 +940,10 @@ impl Room {
         // Relay seed chooser offers the 48 plants and Imitater.
         if !(50..=MAX_SUN).contains(&card.cost)
             || !matches!((card.seed, card.imitater), (0..=47, -1) | (48, 0..=47))
+            || card.slot_damage > 1000
+            || card.chosen.is_some_and(|bonus| bonus > 1000)
+            || card.rebate > card.cost - 50
+            || card.chosen.is_some() && card.seed == 48 && card.imitater_stars.is_none()
             || card.stars.is_some_and(|stars| stars > 3)
             || card
                 .imitater_stars
@@ -945,6 +954,9 @@ impl Room {
         let sender = Self::seat_index(id.seat, self.seats.len())?;
         let recipient = Self::seat_index(to, self.seats.len())?;
         if !self.seats[sender].accepts_cards || !self.seats[recipient].accepts_cards {
+            return Err(Error::InvalidGift);
+        }
+        if card.chosen.is_some() && (!self.seats[sender].accepts_card_hex || !self.seats[recipient].accepts_card_hex) {
             return Err(Error::InvalidGift);
         }
         self.gift(
@@ -991,6 +1003,19 @@ impl Room {
         self.require_online(index)?;
         self.seats[index].accepts_cards = true;
         Ok(())
+    }
+
+    pub fn allow_card_hex(&mut self, seat: SeatId) -> Result<(), Error> {
+        self.allow_card_gifts(seat)?;
+        let index = Self::seat_index(seat, self.seats.len())?;
+        self.seats[index].accepts_card_hex = true;
+        Ok(())
+    }
+
+    pub fn card_hex_seats(&self) -> usize {
+        self.seats.iter().enumerate().fold(0, |mask, (index, seat)| {
+            mask | (usize::from(seat.active && seat.accepts_card_hex) << index)
+        })
     }
 
     pub fn card_gift_seats(&self) -> usize {
@@ -1122,7 +1147,7 @@ impl Room {
         if drop.amount == COLONY_SUN_AMOUNT {
             return 0;
         }
-        drop.card.map_or(SUN_GIFT_COST, |card| card.cost)
+        drop.card.map_or(SUN_GIFT_COST, |card| card.cost - card.rebate)
     }
 
     pub fn acknowledge_sun_refund(&mut self, id: GiftId) -> Result<(), Error> {

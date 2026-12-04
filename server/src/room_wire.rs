@@ -99,6 +99,12 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
     if let Ok(deliveries) = room.pending_sun(seat) {
         for drop in deliveries {
             if let Some(card) = drop.card {
+                if let Some(chosen) = card.chosen {
+                    let imitater_stars = card.imitater_stars.map_or_else(|| "-".to_owned(), |stars| stars.to_string());
+                    reply.push_str(&format!("CARDHEX {} {} {} {} {} {} {} {}\n",
+                        drop.id.seat, drop.id.sequence, card.seed, card.imitater, card.stars.unwrap_or(0), imitater_stars, card.slot_damage, chosen));
+                    continue;
+                }
                 match (card.stars, card.imitater_stars) {
                     (Some(stars), Some(imitater_stars)) => reply.push_str(&format!(
                         "CARD {} {} {} {} {} {}\n",

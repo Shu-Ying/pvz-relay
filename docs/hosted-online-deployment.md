@@ -50,7 +50,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 .\pvz-relay-server.exe
 ```
 
-切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=17`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=18`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
 ## Caddy、HTTPS 与防火墙
 
@@ -87,7 +87,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 把 [基线配置](../server/game_config.example.json) 复制到服务端可执行文件旁并命名为 `game_config.json`，也可以通过 `PVZ_GAME_CONFIG` 指定路径。可从 `{}` 开始，只填写需要覆盖的字段。文件缺失时使用内置默认值，读取或解析失败时继续使用内存中上一份有效快照。部署时先写临时文件，再替换正式文件，服务无需重启。
 
-`GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。在线协议版本 17 与客户端一起更新。
+`GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。在线协议版本 18 与客户端一起更新。
 
 植物和僵尸的生命值用 `SeedType` 和 `ZombieType` 数字 ID，头盔与正面护盾分别用 `HelmType` 和 `ShieldType`，见 [枚举定义](../client/src/ConstEnums.h)。星级用图鉴存档中的植物键和 1–3 档。修改门槛时保留三档严格递增。海克斯按词条 ID 配置，`enabled: false` 或权重为零时跳过。波次按难度和原有顺序编号，雷雨关用 `lightning`，每关支持 1–6 面旗。变种按基线编号覆盖，可配置概率门槛、波次、装备、花费和权重。字段缺失、类型错误或超出各读取点的接受范围时，使用相应内置值。
 
@@ -98,13 +98,13 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 3. 用最新 Hash 请求 `GET /config?hash=<config_hash>`，再单独发送 `If-None-Match`。两次均应得到 304 和空响应体。写入非法 JSON 后再次拉取，新建房间应仍使用上一份有效快照，服务端日志应记录解析错误。
 4. 两个客户端用 [Play-Lobby-Dual.bat](../Tools/Play-Lobby-Dual.bat) 走局域网创建和加入流程，预期联网功能可用且两端数值一致。关闭房间、断开公网后启动单机，预期启动和游玩不受配置下载影响。
 
-## 公网协议 v17
+## 公网协议 v18
 
 在 `ws://127.0.0.1:8766/game` 上收发 JSON 文本消息。每个请求得到一条响应。连接的第一条应用消息必须是 `hello`，错误口令或版本不匹配会返回错误并关闭连接。通过后，列表、房间操作和对局命令使用同一条连接。观战快照使用独立的 `/spectate` 连接。
 
 | `type` | 字段和响应 |
 | --- | --- |
-| `hello` | `protocol_version: 17`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
+| `hello` | `protocol_version: 18`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
 | `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
 | `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
 | `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
@@ -129,7 +129,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
 
 ```json
-{"type":"hello","protocol_version":17,"server_password":"replace-this-password"}
+{"type":"hello","protocol_version":18,"server_password":"replace-this-password"}
 {"type":"create","capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
 {"type":"join","room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
 {"type":"command","line":"SYNC"}

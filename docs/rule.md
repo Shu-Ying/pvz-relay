@@ -58,7 +58,7 @@
 
 ### 1.2 肉鸽构筑与跨关继承
 * **重置与保留**：每关重置场上植物与阳光；已解锁的植物卡组跨关保留。
-* **初始卡组**：默认仅解锁 `Sunflower`（向日葵）、`Peashooter`（豌豆射手）、`WallNut`（坚果墙），开局立即进行 **4 次随机植物三选一**。
+* **初始卡组**：默认解锁 `Sunflower`（向日葵）、`Peashooter`（豌豆射手）、`WallNut`（坚果墙）和 `PotatoMine`（土豆地雷），开局立即进行 **4 次随机植物三选一**。
   * 紫卡已改为免前置直种，直接混入常规三选一卡池。
   * 地形卡（荷叶、花盆）均无抽卡保底机制，鼓励队友跨屏支援或接力硬扛（香蒲陆水直种/屋顶需花盆、蘑菇白天直种等地形细则沿用 [level-design.md](level-design.md)）。
   * **屋顶关卡初始花盆预置规则（所有难度、所有 Roof 场景、全员各座位生效）**：
@@ -203,10 +203,9 @@ fn base_wave_budget(stage: &StageConfig, wave_index: u32) -> f32 {
     stage.base + ((wave_index - 1) as f32) * stage.step
 }
 
-// 接入 generate_wave：
-// let mut budget = (base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier).ceil() as u32;
-// if is_flag_wave { budget = ((budget as f32) * 2.5).ceil() as u32; }
 ```
+
+普通、困难和极难每关前 5 波按原整数点数的 75% 结算，从后半段第一波的 100% 线性增加到最后一波的 120%。中间波使用原点数，快速难度各波倍率为 100%。先将原点数乘以波次倍率并四舍五入，再应用旗帜波倍率。热更新字段为各难度下的 `earlyBudgetMultiplier` 和 `finalBudgetMultiplier`。
 
 ```text
 // 整关预生成循环外初始化：
@@ -215,6 +214,7 @@ bobsled_unlock_wave = None
 function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave):
     is_flag_wave = (wave_index % 10 == 0)
     budget = ceil(base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier)
+    budget = round(budget * wave_budget_multiplier)
     if is_flag_wave:
         budget = ceil(budget * 2.5) // 旗帜大波强膨胀
 

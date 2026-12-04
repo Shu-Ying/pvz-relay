@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$ResourcesOnly)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -26,6 +26,43 @@ if (-not (Test-Path -LiteralPath $fontDir -PathType Container) -or
 $windowsResources = @((Join-Path $resourceDir 'main.pak'), (Join-Path $resourceDir 'properties'), $fontDir)
 $resourceFiles = @(Get-Item -LiteralPath $windowsResources[0]) +
     @(Get-ChildItem -LiteralPath $windowsResources[1..2] -Recurse -File)
+
+$release = Join-Path $root 'release'
+$resourcesName = "zh-CN-$version.zip"
+$resourcesZip = Join-Path $release $resourcesName
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function Assert-BundledResources($archive, $packageName) {
+    $entries = [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $archive.Entries) {
+        $entries[$entry.FullName.Replace('\', '/')] = $entry.Length
+    }
+    foreach ($file in $resourceFiles) {
+        $relativePath = $file.FullName.Substring($resourceDir.Length + 1).Replace('\', '/')
+        if (-not $entries.ContainsKey($relativePath) -or $entries[$relativePath] -ne $file.Length) {
+            throw "$packageName is missing or has an incomplete resource: $relativePath"
+        }
+    }
+}
+
+New-Item -ItemType Directory -Path $release -Force | Out-Null
+$temporaryResourcesZip = Join-Path $release ('.resources-' + [Guid]::NewGuid().ToString('N') + '.zip')
+try {
+    Compress-Archive -LiteralPath $windowsResources -DestinationPath $temporaryResourcesZip
+    $resourcesArchive = [IO.Compression.ZipFile]::OpenRead($temporaryResourcesZip)
+    try {
+        Assert-BundledResources $resourcesArchive $resourcesName
+    } finally {
+        $resourcesArchive.Dispose()
+    }
+    Move-Item -LiteralPath $temporaryResourcesZip -Destination $resourcesZip -Force
+} finally {
+    if (Test-Path -LiteralPath $temporaryResourcesZip -PathType Leaf) {
+        Remove-Item -LiteralPath $temporaryResourcesZip
+    }
+}
+Write-Output $resourcesZip
+if ($ResourcesOnly) { return }
 
 $android = Join-Path $root 'client\android'
 $gradle = Join-Path $android 'gradlew.bat'
@@ -111,26 +148,11 @@ $windowsFiles += @(
     (Join-Path $root 'LICENSE')
     (Join-Path $root 'COPYING')
 )
-$release = Join-Path $root 'release'
 $windowsName = "pvz-windows-$version.zip"
 [xml]$appStrings = Get-Content -LiteralPath (Join-Path $android 'app\src\main\res\values\strings.xml') -Raw -Encoding UTF8
 $appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
 $androidName = "$appName.apk"
 $serverName = "pvz-relay-server-windows-x64-$version.exe"
-
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Assert-BundledResources($archive, $packageName) {
-    $entries = [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::Ordinal)
-    foreach ($entry in $archive.Entries) {
-        $entries[$entry.FullName.Replace('\', '/')] = $entry.Length
-    }
-    foreach ($file in $resourceFiles) {
-        $relativePath = $file.FullName.Substring($resourceDir.Length + 1).Replace('\', '/')
-        if (-not $entries.ContainsKey($relativePath) -or $entries[$relativePath] -ne $file.Length) {
-            throw "$packageName is missing or has an incomplete resource: $relativePath"
-        }
-    }
-}
 
 $androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
@@ -162,7 +184,6 @@ try {
     } finally {
         $windowsPackage.Dispose()
     }
-    New-Item -ItemType Directory -Path $release -Force | Out-Null
     Move-Item -LiteralPath $temporaryZip -Destination (Join-Path $release $windowsName) -Force
     Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
     Copy-Item -LiteralPath $server -Destination (Join-Path $release $serverName) -Force

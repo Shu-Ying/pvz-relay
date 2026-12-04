@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use crate::game_config::GameConfig;
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
@@ -36,7 +37,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "21";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "22";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -353,7 +354,7 @@ impl RoomState {
                 enabled: true,
             }, StageMutatorEntry {
                 id: "acid_rain".into(),
-                base_weight: 100.0,
+                base_weight: 50.0,
                 min_stage: 1,
                 enabled: true,
             }, StageMutatorEntry {
@@ -694,6 +695,13 @@ impl RoomState {
                 self.member_mut(seat).picked = true;
                 self.begin_pending_battle(now);
             }
+            RoomCommand::Unpick(id) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                self.member_mut(seat).picked = false;
+            }
             RoomCommand::LoadoutPreview(id, slots, pool, picked) => {
                 self.require_match(id)?;
                 if self.phase != Phase::Choosing {
@@ -989,9 +997,28 @@ impl RoomState {
                     && self.members.iter().flatten().any(|member| !member.online());
                 let combat_room = self.combat.as_mut().expect("active match");
                 let reply = match combat {
+                    ["CARDREADY", "HEX"] => {
+                        combat_room.allow_card_hex(seat).map_err(|_| "SEAT")?;
+                        "OK\n".into()
+                    }
                     ["CARDREADY"] => {
                         combat_room.allow_card_gifts(seat).map_err(|_| "SEAT")?;
                         "OK\n".into()
+                    }
+                    ["GIFTCARDHEX", sequence, to, seed, imitater, cost, stars, imitater_stars, slot_damage, chosen, rebate] => {
+                        let id = GiftId { seat, sequence: sequence.parse().map_err(|_| "INVALID")? };
+                        let card = GiftCard {
+                            seed: seed.parse().map_err(|_| "INVALID")?,
+                            imitater: imitater.parse().map_err(|_| "INVALID")?,
+                            cost: cost.parse().map_err(|_| "INVALID")?,
+                            stars: Some(stars.parse().map_err(|_| "INVALID")?),
+                            imitater_stars: if *imitater_stars == "-" { None } else { Some(imitater_stars.parse().map_err(|_| "INVALID")?) },
+                            slot_damage: slot_damage.parse().map_err(|_| "INVALID")?,
+                            chosen: Some(chosen.parse().map_err(|_| "INVALID")?),
+                            rebate: rebate.parse().map_err(|_| "INVALID")?,
+                        };
+                        let response = if combat_room.gift_card(id, to.parse().map_err(|_| "INVALID")?, card).is_ok() { "GIFTED" } else { "REJECT" };
+                        format!("{response} {}\n", id.sequence)
                     }
                     ["GIFTCARD", sequence, to, seed, imitater, cost]
                     | ["GIFTCARD", sequence, to, seed, imitater, cost, _]
@@ -1014,6 +1041,9 @@ impl RoomState {
                             cost: cost.parse().map_err(|_| "INVALID")?,
                             stars,
                             imitater_stars,
+                            slot_damage: 0,
+                            chosen: None,
+                            rebate: 0,
                         };
                         let id = GiftId { seat, sequence };
                         if combat_room.gift_card(id, to, card).is_ok() {
@@ -1082,7 +1112,7 @@ impl RoomState {
             if index == 5 {
                 3 // Lv.6 fixed Prismatic Hex
             } else {
-                roll_augment_tier(&mut rng)
+                roll_augment_tier(&mut rng, &self.game_config)
             }
         });
         for member in self.members.iter_mut().flatten() {
@@ -1182,11 +1212,11 @@ impl RoomState {
             Vec::new()
         } else {
             (0..difficulty.stage_clear_augment_picks())
-                .map(|_| roll_augment_tier(&mut rng))
+                .map(|_| roll_augment_tier(&mut rng, &self.game_config))
                 .collect()
         };
         let yeti_tiers: Vec<u8> = (0..pending_yeti)
-            .map(|_| roll_augment_tier(&mut rng))
+            .map(|_| roll_augment_tier(&mut rng, &self.game_config))
             .collect();
         for (index, slot) in self.members.iter_mut().enumerate() {
             if let Some(member) = slot {
@@ -1225,7 +1255,7 @@ impl RoomState {
                             .augment_tiers
                             .get(lvl - 1)
                             .copied()
-                            .unwrap_or_else(|| roll_augment_tier(&mut rng));
+                            .unwrap_or_else(|| roll_augment_tier(&mut rng, &self.game_config));
                         member.augments.push(AugmentSlot {
                             tier,
                             draft: AugmentDraft::default(),
@@ -1807,10 +1837,17 @@ fn prepare_member(
     })
 }
 
-fn roll_augment_tier(rng: &mut impl rand::Rng) -> u8 {
-    match rng.random_range(0..100) {
-        0..30 => 1,
-        30..80 => 2,
+fn roll_augment_tier(rng: &mut impl rand::Rng, config: &GameConfig) -> u8 {
+    let defaults = [("silver", 20), ("gold", 50), ("prismatic", 30)];
+    let weights = defaults.map(|(tier, weight)| config.int(&["augment_tier_weights", tier], weight, 0, 100));
+    let [silver, gold, prismatic] = if weights == [0; 3] {
+        defaults.map(|(_, weight)| weight)
+    } else {
+        weights
+    };
+    match rng.random_range(0..(silver + gold + prismatic)) {
+        roll if roll < silver => 1,
+        roll if roll < silver + gold => 2,
         _ => 3,
     }
 }

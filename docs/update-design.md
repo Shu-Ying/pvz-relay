@@ -4,12 +4,10 @@
 
 ## 准备资源并发布标签
 
-1. **发布端**检出将打标签的提交和它固定的客户端子模块，确认 `VERSION` 与目标标签一致。用项目工具刷新可发布的 `local/zh-CN/`，再将下面三个入口压缩到 ZIP 根目录。示例使用 `v1.0.4`。 [中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)
+1. **发布端**检出将打标签的提交和它固定的客户端子模块，确认 `VERSION` 与目标标签一致，并准备可发布的 `local/zh-CN/`。运行下方命令生成 `release/zh-CN-<版本>.zip`。资源包根目录包含 `main.pak`、`properties/` 和 `data/`。 [中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)
 
    ```powershell
-   .\Tools\Scripts\Update-ChineseAssets.ps1
-   Compress-Archive -LiteralPath @('local/zh-CN/main.pak', 'local/zh-CN/properties', 'local/zh-CN/data') `
-     -DestinationPath 'local/zh-CN-1.0.4.zip'
+   .\Tools\Scripts\Build-Release.ps1 -ResourcesOnly
    ```
 
 2. **发布端**将资源 ZIP 上传至部署账号家目录下的 `release-inputs/zh-CN-1.0.4.zip`。配置仓库 Actions secrets，再推送带发布说明的附注标签，例如 `v1.0.4`。标签说明会成为更新清单里的更新日志。标签需要指向包含新工作流和新客户端子模块指针的提交。

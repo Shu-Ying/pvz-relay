@@ -82,6 +82,7 @@ pub(super) enum RoomCommand<'a> {
     Start,
     Load(&'a str),
     Pick(&'a str),
+    Unpick(&'a str),
     LoadoutPreview(&'a str, &'a str, &'a str, &'a str),
     TestHex(&'a str, &'a str),
     Augment(&'a str, &'a [&'a str]),
@@ -117,6 +118,7 @@ impl<'a> RoomCommand<'a> {
             ["START"] => Self::Start,
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
+            ["UNPICK", id] => Self::Unpick(id),
             ["LOADOUT_PREVIEW", id, slots, pool, picked] => Self::LoadoutPreview(id, slots, pool, picked),
             ["TESTHEX", id, flags] => Self::TestHex(id, flags),
             ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
@@ -413,7 +415,8 @@ impl RoomState {
                 let mower_rows = self.mowing_seats.iter().enumerate().fold(0u8, |rows, (slot, owner)| {
                     if *owner == Some(seat) { rows | (1 << slot) } else { rows }
                 });
-                write!(reply, " MOWER {mower_rows}").expect("string writer");
+                let hex_seats = self.combat.as_ref().map_or(0, crate::room::Room::card_hex_seats);
+                write!(reply, " MOWER {mower_rows} CARDHEX {hex_seats}").expect("string writer");
             }
         } else if self.used_mower_rows != 0 {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");

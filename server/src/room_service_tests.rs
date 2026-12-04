@@ -1165,6 +1165,35 @@ fn room_service_delivers_cards_once_to_compatible_recipients() {
 }
 
 #[test]
+fn room_service_replays_hex_card_and_refunds_net_cost() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    join(&mut room, 3, "other-key", "other-id", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+    assert_eq!(command(&mut room, 1, "M 1 CARDREADY HEX", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CARDREADY", now), "OK\n");
+    let gift = "M 1 GIFTCARDHEX 1 2 48 1 150 3 2 33 25 20";
+    assert_eq!(command(&mut room, 1, gift, now), "REJECT 1\n");
+    assert_eq!(command(&mut room, 2, "M 1 CARDREADY HEX", now), "OK\n");
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 1, gift, now), "GIFTED 1\n");
+    }
+    assert_eq!(
+        command(&mut room, 2, "SYNC", now)
+            .matches("CARDHEX 1 1 48 1 3 2 33 25\n")
+            .count(),
+        1
+    );
+    assert_eq!(command(&mut room, 2, "M 1 ACKS 1 1", now), "OK\n");
+    assert_eq!(
+        command(&mut room, 1, "M 1 GIFTCARDHEX 2 2 0 -1 150 3 - 33 25 20", now),
+        "GIFTED 2\n"
+    );
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("REFUND 2 130\n"));
+}
+
+#[test]
 fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
