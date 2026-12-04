@@ -1387,7 +1387,11 @@ fn room_service_charmed_bidirectional_relay_armor_roundtrip_and_skip_offline() {
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
     let skip_upstream = "M 1 BREACH 3 5 0 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 1 0 CHARM 1 1 3 0 300 0 0";
     assert_eq!(command(&mut room, 3, skip_upstream, now), "BREACHED 3\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains("ZOMBIE 3 3 5 0 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 1 CHARM 1 1 3 0\n"));
+    let host_sync = command(&mut room, 1, "SYNC", now);
+    assert!(
+        host_sync.lines().any(|line| line == "ZOMBIE 3 3 5 0 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 1 CHARM 1 1 3 0 300 0 0"),
+        "seat 1 did not receive the upstream charmed zombie: {host_sync}"
+    );
 }
 
 #[test]
