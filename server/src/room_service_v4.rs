@@ -232,6 +232,7 @@ impl RoomState {
         let revision = revision.parse::<u64>().map_err(|_| "INVALID")?;
         let refreshes = refreshes.parse::<u64>().map_err(|_| "INVALID")?;
         let status = status.parse::<u8>().map_err(|_| "INVALID")?;
+        let config = self.game_config.clone();
         let Some(slot) = round
             .checked_sub(1)
             .and_then(|idx| self.member_mut(seat).augments.get_mut(idx))
@@ -243,6 +244,8 @@ impl RoomState {
                 && id.len() <= 64
                 && id != "-"
                 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && config.boolean(&["perks", id, "enabled"], true)
+                && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
         let (candidates, encoded_rewards) =
             options.split_at(options.iter().position(|option| option.contains(':')).unwrap_or(options.len()));
@@ -259,9 +262,9 @@ impl RoomState {
         }
         let valid_rewards = if status == 1 && *selected == "transmutation" {
             match slot.tier {
-                1 => matches!(rewards.as_slice(), [(2, _)]),
-                2 => matches!(rewards.as_slice(), [(3, _)]),
-                3 => rewards.len() == 2,
+                1 => matches!(rewards.as_slice(), [] | [(2, _)]),
+                2 => matches!(rewards.as_slice(), [] | [(3, _)]),
+                3 => rewards.len() <= 2,
                 _ => false,
             }
         } else {
@@ -479,6 +482,10 @@ impl RoomState {
             for (id, cast) in self.member(seat).ice_casts.iter().take(32) {
                 writeln!(reply, "ICEFIELDS {} {} {} {} {} {}", id.seat, id.sequence, cast.damage_bonus,
                     cast.flat_damage, u8::from(cast.aftershock), u8::from(cast.absolute_zero)).expect("string writer");
+            }
+            for (id, xp) in self.member(seat).charm_kill_xps.iter().take(32) {
+                writeln!(reply, "CHARMKILLXP {} {} {} {}", id.seat, id.sequence, xp.stage_index, xp.xp_amount)
+                    .expect("string writer");
             }
         }
         if results {

@@ -1,4 +1,5 @@
 mod config;
+mod game_config;
 mod protocol;
 mod rooms;
 mod spectate;
@@ -43,7 +44,10 @@ pub async fn run() -> io::Result<()> {
 async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
-    let rooms = Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl));
+    let rooms = Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl).with_game_config(
+        crate::game_config::config_path()?,
+    ));
+    rooms.config.latest();
     let spectate = settings.spectate.map(spectate::Service::new).map(Arc::new);
     let settings = Arc::new(settings);
     let mut next_connection = 0_u64;

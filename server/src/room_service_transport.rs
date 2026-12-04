@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod spectate;
 use spectate::SpectateHub;
 
-use crate::network::read_frame;
+use crate::{game_config::{GameConfig, MAX_BYTES}, network::read_frame};
 
 use super::v4::{closed_reply, error_reply};
 use super::{HEARTBEAT, Phase, RoomError, RoomSettings, RoomState, valid_token};
@@ -55,9 +55,18 @@ pub fn serve(secret: &str, log_location: &Path) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let mut line = String::new();
     let mut room_number = 0u64;
+    let mut pending_config = None;
+    let config_path = crate::game_config::config_path()?;
+    let mut local_config = GameConfig::empty();
     while read_frame(&mut stdin, &mut line, FRAME_LIMIT)? {
         let parts: Vec<_> = line.split_ascii_whitespace().collect();
         let response = match parts.as_slice() {
+            ["GAMECFG", hash, len] => {
+                match read_host_config(&mut stdin, hash, len) {
+                    Ok(config) => { pending_config = Some(Arc::new(config)); continue; }
+                    Err(error) => return Err(error),
+                }
+            }
             ["QUIT"] => {
                 service.room.lock().unwrap().take();
                 thread::sleep(SHUTDOWN_GRACE);
@@ -66,7 +75,15 @@ pub fn serve(secret: &str, log_location: &Path) -> io::Result<()> {
             ["PORT", "4", id] => service.port(id).map(|port| format!("PORT {port}\n")),
             ["CREATE", "4", settings @ ..] => {
                 room_number += 1;
-                service.create(settings, room_id(room_number), secret)
+                let config = pending_config.take().unwrap_or_else(|| {
+                    match GameConfig::from_file(&config_path) {
+                        Ok(config) => local_config = Arc::new(config),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => local_config = GameConfig::empty(),
+                        Err(_) => {}
+                    }
+                    Arc::clone(&local_config)
+                });
+                service.create(settings, room_id(room_number), secret, config)
             }
             ["PORT" | "CREATE", version, ..] if *version != "4" => Err("VERSION"),
             _ => Err("COMMAND"),
@@ -79,7 +96,7 @@ pub fn serve(secret: &str, log_location: &Path) -> io::Result<()> {
 }
 
 impl Service {
-    fn create(&self, settings: &[&str], id: String, secret: &str) -> Result<String, RoomError> {
+    fn create(&self, settings: &[&str], id: String, secret: &str, config: Arc<GameConfig>) -> Result<String, RoomError> {
         let settings = RoomSettings::parse(settings)?;
         let mut current = self.room.lock().unwrap();
         if let Some(room) = current.as_mut() {
@@ -95,7 +112,7 @@ impl Service {
         let listener = bind_listener(settings.port.expect("local room port"))?;
         let spectate = SpectateHub::new();
         let reply = format!("CREATED {id}\n");
-        let state = RoomState::new(id, settings, Instant::now());
+        let state = RoomState::with_game_config(id, settings, Instant::now(), config);
         *current = Some(HostedRoom {
             state,
             host_secret: secret.into(),
@@ -203,16 +220,16 @@ impl Service {
             match current.as_mut().filter(|room| {
                 room.state.id == route.room_id && room.state.settings.port == Some(route.tcp_port)
             }) {
-                Some(room) => room.handshake(&route, token, &parts),
+                Some(room) => room.handshake(&route, token, &parts).map(|()| room.state.game_config.clone()),
                 None => Err("CLOSED"),
             }
         };
-        if let Err(error) = joined {
-            return connection
-                .get_mut()
-                .write_all(error_reply(error).as_bytes());
-        }
+        let config = match joined {
+            Ok(config) => config,
+            Err(error) => return connection.get_mut().write_all(error_reply(error).as_bytes()),
+        };
         let result = (|| {
+            connection.get_mut().write_all(config.wire().as_bytes())?;
             connection
                 .get_mut()
                 .write_all(format!("JOINED {}\n", route.room_id).as_bytes())?;
@@ -341,4 +358,28 @@ fn room_id(number: u64) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!("{:x}-{:x}-{number:x}", time.as_nanos(), std::process::id())
+}
+
+
+fn read_host_config(reader: &mut impl io::BufRead, hash: &str, len: &str) -> io::Result<GameConfig> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid LAN game config");
+    let len = len.parse::<usize>().ok().filter(|len| (2..=MAX_BYTES).contains(len)).ok_or_else(invalid)?;
+    let mut json = Vec::with_capacity(len);
+    let mut line = String::new();
+    while json.len() < len && read_frame(reader, &mut line, FRAME_LIMIT)? {
+        let data = line.strip_prefix("GAMECFG_DATA ").ok_or_else(invalid)?;
+        if data.is_empty() || data.len() % 2 != 0 || json.len() + data.len() / 2 > len {
+            return Err(invalid());
+        }
+        for pair in data.as_bytes().chunks_exact(2) {
+            let high = super::hex_nibble(pair[0]).map_err(|_| invalid())?;
+            let low = super::hex_nibble(pair[1]).map_err(|_| invalid())?;
+            json.push((high << 4) | low);
+        }
+    }
+    let config = GameConfig::parse(&json)?;
+    if json.len() != len || config.hash() != hash || config.bytes() != json {
+        return Err(invalid());
+    }
+    Ok(config)
 }

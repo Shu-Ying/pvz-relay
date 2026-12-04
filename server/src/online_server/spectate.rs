@@ -360,7 +360,11 @@ impl Delivery {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Bind { ticket: String },
+    Bind {
+        ticket: String,
+        #[serde(default)]
+        protocol_version: Option<u32>,
+    },
     Watch { seat: u8, generation: u32 },
 }
 
@@ -392,6 +396,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut ws: WebSocketStream<S>,
     id: u64,
     service: &Service,
+    min_protocol: u32,
 ) {
     let Ok(Some(Ok(Message::Text(text)))) = timeout(BIND_TIMEOUT, ws.next()).await else {
         return;
@@ -400,7 +405,20 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
     let session = match serde_json::from_str(&text) {
-        Ok(Request::Bind { ticket }) => service
+        Ok(Request::Bind {
+            protocol_version, ..
+        }) if min_protocol > 0 && protocol_version.is_none_or(|version| version < min_protocol) => {
+            let _ = write(
+                &mut ws,
+                Reply::Error {
+                    code: "VERSION_OUTDATED",
+                }
+                .message(),
+            )
+            .await;
+            return;
+        }
+        Ok(Request::Bind { ticket, .. }) => service
             .claim(&ticket, Instant::now())
             .and_then(|ticket| Hub::bind(ticket, id)),
         _ => None,

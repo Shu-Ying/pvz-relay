@@ -27,7 +27,7 @@
 
 - **发布端**在发布说明中列出升级前的备份步骤，验收新版能读取旧档，以及旧版能从升级前的快照恢复。植物星级档从 schema 3 起会标明新格式。局内档仍用 V4 容器，内部版本从 1 升为 2。旧客户端会拒绝新版本的局内档。
 - **Windows 玩家**退出旧版游戏，把实际存档目录下的整个 `userdata/` 复制到带旧版本号的独立备份目录。默认存档目录是 `%APPDATA%\io.github.wszqkzqk\PvZPortable\`。如果用了 `-savedir` 或中文启动脚本，就备份该入口实际使用的目录。确认备份包含玩家档案、已有的 `relay-stars-*.json` 和局内存档后，将新版解压到独立目录，沿用原入口及资源启动。[游玩与客户端配置](playing.md)
-- **Android 玩家**退出旧版的对局，进入资源管理页，使用「导出存档 / Export Save Data」将 `userdata/` 保存到应用目录之外。确认导出 ZIP 可打开后，再用相同包名和签名的新版 APK 覆盖安装。[Android 发布签名](../README.md#android-发布签名)
+- **Android 玩家**退出旧版的对局，进入资源管理页，使用「导出存档 / Export Save Data」将 `userdata/` 保存到应用目录之外。确认导出 ZIP 可打开后，再用相同包名和签名的新版 APK 覆盖安装。[Android 发布签名](building.md#android-发布签名)
 
 ### 客户端回退
 

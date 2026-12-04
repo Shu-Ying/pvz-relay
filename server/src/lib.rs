@@ -1,3 +1,4 @@
+pub mod game_config;
 pub mod network;
 #[cfg(test)]
 mod network_tests;

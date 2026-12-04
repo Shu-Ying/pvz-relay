@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     ffi::c_char,
     future::pending,
-    ptr, slice,
+    path::PathBuf, ptr, slice,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -20,6 +20,7 @@ use super::net::{
     error_line, open_game, parse_reply, password_from_c, read_frame, receive, runtime, send,
     valid_token,
 };
+use super::game_config::Cache;
 use super::spectate::{Spectate, TicketRequest, side_error};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -118,11 +119,11 @@ pub struct Peer {
 }
 
 impl Peer {
-    fn open(address: Url, password: Option<String>) -> Result<Self, Code> {
+    fn open(address: Url, password: Option<String>, cache_path: Option<PathBuf>) -> Result<Self, Code> {
         let connection = Arc::new(Connection::default());
         let worker = Arc::clone(&connection);
         let task = runtime()?.spawn(async move {
-            worker.finish(run_peer(&worker, &address, password.as_deref()).await.err());
+            worker.finish(run_peer(&worker, &address, password.as_deref(), cache_path).await.err());
         });
         Ok(Self {
             connection,
@@ -156,6 +157,7 @@ async fn run_peer(
     connection: &Connection,
     address: &Url,
     password: Option<&str>,
+    cache_path: Option<PathBuf>,
 ) -> Result<(), Code> {
     static PEER_SLOTS: Semaphore = Semaphore::const_new(8);
     let _permit = PEER_SLOTS.try_acquire().map_err(|_| "BUSY")?;
@@ -165,11 +167,15 @@ async fn run_peer(
     let line = timeout(COMMAND_TIMEOUT, connection.next_command(MAX_ADMISSION))
         .await
         .map_err(|_| TIMEOUT)??;
-    if !admit(connection, &mut ws, &line, join_resume_token).await? {
+    let cache = Arc::new(Cache::new(cache_path, address));
+    let mut side_task = JoinSet::new();
+    let refresh_cache = Arc::clone(&cache);
+    let refresh_address = address.clone();
+    side_task.spawn(async move { refresh_cache.refresh(&refresh_address).await });
+    if !admit(connection, &mut ws, &line, join_resume_token, address, &cache).await? {
         return Ok(());
     }
     let (tickets, mut ticket_requests) = mpsc::channel(1);
-    let mut side_task = JoinSet::new();
     let spectate = Arc::clone(&connection.spectate);
     let side_address = address.clone();
     side_task.spawn(async move { spectate.run(&side_address, tickets).await });
@@ -185,9 +191,12 @@ async fn admit(
     ws: &mut ServerSocket,
     line: &str,
     join_resume_token: bool,
+    address: &Url,
+    cache: &Cache,
 ) -> Result<bool, Code> {
     let (request, expected_room) = admission_request(line, join_resume_token)?;
     let create = matches!(request, Request::Create { .. });
+    let resuming = matches!(request, Request::Resume { .. });
     let expected_token = match &request {
         Request::Join { resume_token, .. } => *resume_token,
         Request::Resume { resume_token, .. } => Some(*resume_token),
@@ -213,12 +222,23 @@ async fn admit(
         Reply::Joined {
             room_id,
             resume_token,
+            config_hash,
         } if valid_token(&room_id)
             && valid_token(&resume_token)
             && expected_room.is_none_or(|expected| room_id == expected)
             && expected_token.is_none_or(|expected| resume_token == expected) =>
         {
-            connection.push_reply(&format!("JOINED {room_id} {resume_token}\n"))?;
+            let config = match cache.room(address, &room_id, &config_hash).await {
+                Ok(config) => config,
+                Err(UNAVAILABLE | TIMEOUT) if resuming => return Err(UNAVAILABLE),
+                Err(_) if resuming => return Err(INVALID_RESPONSE),
+                Err(_) => {
+                    // Admission already succeeded. Release the allocated seat on failure.
+                    let _ = timeout(COMMAND_TIMEOUT, send(ws, Request::Command { line: if create { "CLOSE" } else { "LEAVE" } })).await;
+                    return Err("INVALID_RESPONSE");
+                }
+            };
+            connection.push_reply(&format!("{}JOINED {room_id} {resume_token}\n", config.wire()))?;
             Ok(true)
         }
         Reply::Error { code } => {
@@ -421,12 +441,15 @@ pub unsafe extern "C" fn pvz_online_peer_open(
     address: *const c_char,
     password: *const c_char,
     allow_insecure: bool,
+    cache_path: *const c_char,
 ) -> *mut Peer {
     let peer = (|| {
         // The caller supplies NUL-terminated strings for the duration of this call.
         let address = unsafe { address_from_c(address, allow_insecure) }?;
         let password = unsafe { password_from_c(password) }?;
-        Peer::open(address, password)
+        let cache_path = (!cache_path.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(cache_path) })
+            .and_then(|path| path.to_str().ok()).filter(|path| !path.is_empty()).map(PathBuf::from);
+        Peer::open(address, password, cache_path)
     })();
     Box::into_raw(Box::new(peer.unwrap_or_else(Peer::failure)))
 }

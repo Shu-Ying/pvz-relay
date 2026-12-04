@@ -16,6 +16,7 @@ type RoomHandle = Arc<Mutex<HostedRoom>>;
 
 pub(super) struct Rooms {
     rooms: Mutex<BTreeMap<String, RoomHandle>>,
+    pub config: super::game_config::Store,
     max_rooms: usize,
     empty_ttl: Duration,
 }
@@ -38,9 +39,21 @@ impl Rooms {
     pub fn new(max_rooms: usize, empty_ttl: Duration) -> Self {
         Self {
             rooms: Mutex::default(),
+            config: Default::default(),
             max_rooms,
             empty_ttl,
         }
+    }
+
+    pub fn with_game_config(mut self, path: std::path::PathBuf) -> Self {
+        self.config = super::game_config::Store::new(path);
+        self
+    }
+
+    pub fn game_config(&self, id: &str) -> Option<Arc<crate::game_config::GameConfig>> {
+        let room = self.rooms.lock().unwrap().get(id)?.clone();
+        let room = room.lock().unwrap();
+        (!room.retired).then(|| room.state.game_config.clone())
     }
 
     pub fn create(
@@ -51,7 +64,7 @@ impl Rooms {
         now: Instant,
     ) -> Result<(String, Membership), RoomError> {
         let room_id = format!("{:032x}", rand::random::<u128>());
-        let mut state = RoomState::new(room_id.clone(), settings, now);
+        let mut state = RoomState::with_game_config(room_id.clone(), settings, now, self.config.latest());
         state.admit(connection, RoomAdmission::Host(host), now)?;
         let (sender, revoked) = oneshot::channel();
         let room = Arc::new(Mutex::new(HostedRoom {
@@ -150,6 +163,10 @@ impl Rooms {
 }
 
 impl Membership {
+    pub fn config_hash(&self) -> String {
+        self.room.lock().unwrap().state.game_config.hash().to_owned()
+    }
+
     pub fn spectate_hub(&self) -> Arc<Hub> {
         Arc::clone(&self.room.lock().unwrap().spectate)
     }

@@ -94,6 +94,7 @@ if ($Configuration -eq 'Release') {
     } finally {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousRustFlags
     }
+    Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force
 }
 
 Write-Output (Join-Path $outputDir 'pvz-portable.exe')

@@ -1,3 +1,4 @@
+use crate::game_config::GameConfig;
 use rand::Rng;
 
 // Matches ZombieType in client/src/ConstEnums.h.
@@ -26,6 +27,9 @@ pub const ZOMBIE_LADDER: u32 = 21;
 pub const ZOMBIE_CATAPULT: u32 = 22;
 pub const ZOMBIE_GARGANTUAR: u32 = 23;
 pub const ZOMBIE_IMP: u32 = 24;
+pub const ZOMBIE_WALLNUT_HEAD: u32 = 27;
+pub const ZOMBIE_JALAPENO_HEAD: u32 = 28;
+pub const ZOMBIE_TALLNUT_HEAD: u32 = 31;
 pub const ZOMBIE_REDEYE_GARGANTUAR: u32 = 32;
 
 pub const MAX_DIFFICULTY: u8 = 3;
@@ -46,6 +50,15 @@ pub enum Difficulty {
 }
 
 impl Difficulty {
+    pub(crate) fn config_key(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Normal => "normal",
+            Self::Hard => "hard",
+            Self::Extreme => "extreme",
+        }
+    }
+
     pub fn from_u8(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Fast),
@@ -219,6 +232,10 @@ pub fn is_breachable_zombie(kind: u32) -> bool {
     )
 }
 
+pub fn is_breachable_charmed_zombie(kind: u32) -> bool {
+    is_breachable_zombie(kind) || matches!(kind, ZOMBIE_YETI | 26..=31)
+}
+
 pub fn kill_experience(kind: u32) -> Option<u32> {
     match kind {
         ZOMBIE_BACKUP_DANCER | ZOMBIE_IMP => Some(0),
@@ -360,17 +377,33 @@ pub fn stages_for_difficulty(difficulty: Difficulty) -> &'static [StageConfig] {
 }
 
 pub fn build_run_stages(difficulty: Difficulty, rng: &mut impl Rng) -> Vec<StageConfig> {
+    build_configured_run_stages(difficulty, rng, &GameConfig::empty())
+}
+
+pub(crate) fn build_configured_run_stages(
+    difficulty: Difficulty, rng: &mut impl Rng, config: &GameConfig,
+) -> Vec<StageConfig> {
     let base = stages_for_difficulty(difficulty);
-    let trigger_lightning = rng.random_range(0..100) < 12; // 10%-15%
+    let chance = config.int(&["waves", "lightningChancePercent"], 12, 0, 100);
+    let trigger_lightning = rng.random_range(0..100) < chance;
     let mut stages = Vec::with_capacity(base.len() + usize::from(trigger_lightning));
     let last_fog = base.iter().rposition(|s| s.map == StageMap::Fog);
+    let difficulty = difficulty.config_key();
     for (index, &stage) in base.iter().enumerate() {
-        stages.push(stage);
+        let index_key = (index + 1).to_string();
+        stages.push(configured_stage(stage, config, difficulty, &index_key));
         if trigger_lightning && Some(index) == last_fog {
-            stages.push(LIGHTNING_STAGE);
+            stages.push(configured_stage(LIGHTNING_STAGE, config, difficulty, "lightning"));
         }
     }
     stages
+}
+
+fn configured_stage(mut stage: StageConfig, config: &GameConfig, difficulty: &str, index: &str) -> StageConfig {
+    stage.flags = config.int(&["waves", "stages", difficulty, index, "flags"], stage.flags as i32, 1, 6) as u32;
+    stage.base = config.float(&["waves", "stages", difficulty, index, "base"], stage.base, 0.0, 1000.0);
+    stage.step = config.float(&["waves", "stages", difficulty, index, "step"], stage.step, 0.0, 100.0);
+    stage
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,13 +458,50 @@ const ARMORED_SPAWNS: &[(f32, ZombieConfig)] = &[
     (0.82, armored(ZOMBIE_NORMAL, FOOTBALL, Some(FOOTBALL), Some(DOOR), 9, 10, 700, true)),
 ];
 
-fn stage_candidates(stage: &StageConfig, difficulty: DifficultyConfig, progress: f32) -> Vec<(&'static ZombieConfig, u64)> {
-    let base = stage.zombie_pool.iter().filter_map(|&id| zombie_config(id)).filter(|z| z.weight > 0);
-    let armored = ARMORED_SPAWNS.iter().filter_map(|(min_progress, z)| {
-        (progress >= *min_progress && (z.row_type != RowConstraint::WaterOnly || stage.map.is_six_row()))
-            .then_some(z)
+fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyConfig, progress: f32, config: &GameConfig) -> Vec<(ZombieConfig, u64)> {
+    let base = pool.iter().filter_map(|&id| zombie_config(id)).map(|&z| {
+        let key = z.id.to_string();
+        ZombieConfig {
+            cost: config.int(&["waves", "zombies", &key, "cost"], z.cost as i32, 1, 10_000) as u32,
+            weight: config.int(&["waves", "zombies", &key, "weight"], z.weight as i32, 0, 1_000_000) as u32,
+            min_wave: config.int(&["waves", "zombies", &key, "minWave"], z.min_wave as i32, 1, 100) as u32,
+            ..z
+        }
     });
-    base.chain(armored).map(|z| {
+    let armored = ARMORED_SPAWNS.iter().enumerate().filter_map(|(index, &(min_progress, default))| {
+        let key = (index + 1).to_string();
+        let field = |name| ["variants", key.as_str(), name];
+        if !config.boolean(&field("enabled"), true)
+            || progress < config.float(&field("minProgress"), min_progress, 0.0, 1.0)
+        {
+            return None;
+        }
+        let kind = config.int(&field("kind"), default.id as i32, 0, 10) as u32;
+        let kind = if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) { kind } else { default.id };
+        let water = kind == ZOMBIE_DUCKY_TUBE;
+        if water && !stage.map.is_six_row() {
+            return None;
+        }
+        let armor_id = |name: &'static str, value: Option<u8>, max| {
+            let id = config.int(&field(name), i32::from(value.unwrap_or(0)), 0, max) as u8;
+            (id != 0).then_some(id)
+        };
+        Some(ZombieConfig {
+            id: kind,
+            row_type: if water { RowConstraint::WaterOnly } else { RowConstraint::LandOnly },
+            armor: SpawnArmor {
+                helm_type: armor_id("helm", default.armor.helm_type, 3),
+                extra_helm_type: armor_id("extraHelm", default.armor.extra_helm_type, 3),
+                shield_type: if water { None } else { armor_id("shield", default.armor.shield_type, 2) },
+            },
+            cost: config.int(&field("cost"), default.cost as i32, 1, 10_000) as u32,
+            weight: config.int(&field("weight"), default.weight as i32, 0, 1_000_000) as u32,
+            min_wave: config.int(&field("minWave"), default.min_wave as i32, 1, 100) as u32,
+            is_elite: config.boolean(&field("elite"), default.is_elite),
+            ..default
+        })
+    });
+    base.chain(armored).filter(|z| z.weight > 0).map(|z| {
         let decay = if z.armor == NO_SPAWN_ARMOR {
             match z.id {
                 ZOMBIE_NORMAL => 0.80,
@@ -461,10 +531,44 @@ pub fn generate_stage_waves(
     progress: f32,
     rng: &mut impl Rng,
 ) -> Vec<Vec<ZombieSpawn>> {
+    generate_configured_stage_waves(stage_cfg, stage_cfg.zombie_pool, diff_cfg, progress, 2.5, rng, &GameConfig::empty())
+}
+
+pub(crate) fn generate_room_waves(
+    stage_cfg: &StageConfig, stage_key: &str, difficulty: Difficulty, progress: f32, rng: &mut impl Rng, config: &GameConfig,
+) -> Vec<Vec<ZombieSpawn>> {
+    let mut diff = difficulty.config();
+    let key = difficulty.config_key();
+    diff.budget_multiplier = config.float(&["waves", "difficulty", key, "budgetMultiplier"], diff.budget_multiplier, 0.0, 100.0);
+    diff.elite_weight_multiplier = config.float(&["waves", "difficulty", key, "eliteWeightMultiplier"], diff.elite_weight_multiplier, 0.0, 100.0);
+    diff.giga_weight_multiplier = config.float(&["waves", "difficulty", key, "gigaWeightMultiplier"], diff.giga_weight_multiplier, 0.0, 100.0);
+    let flag_multiplier = config.float(&["waves", "flagBudgetMultiplier"], 2.5, 0.0, 100.0);
+    let pool = config.value(&["waves", "stages", key, stage_key, "zombiePool"])
+        .and_then(serde_json::Value::as_array)
+        .filter(|entries| entries.len() <= ZOMBIE_REGISTRY.len())
+        .and_then(|entries| {
+            let mut ids = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let id = u32::try_from(entry.as_u64()?).ok()?;
+                zombie_config(id)?;
+                if id == ZOMBIE_FLAG || ids.contains(&id) {
+                    return None;
+                }
+                ids.push(id);
+            }
+            Some(ids)
+        });
+    generate_configured_stage_waves(stage_cfg, pool.as_deref().unwrap_or(stage_cfg.zombie_pool), diff, progress, flag_multiplier, rng, config)
+}
+
+fn generate_configured_stage_waves(
+    stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
+    rng: &mut impl Rng, config: &GameConfig,
+) -> Vec<Vec<ZombieSpawn>> {
     let total_waves = stage_cfg.total_waves();
     let mut waves = Vec::with_capacity(total_waves as usize);
     let mut bobsled_unlock_wave: Option<u32> = None;
-    let stage_pool = stage_candidates(stage_cfg, diff_cfg, progress);
+    let stage_pool = stage_candidates(stage_cfg, pool, diff_cfg, progress, config);
     const MAX_WAVE_ENTRIES: usize = 159;
 
     for wave_index in 1..=total_waves {
@@ -472,7 +576,7 @@ pub fn generate_stage_waves(
         let mut budget =
             (base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier).ceil() as u32;
         if is_flag_wave {
-            budget = ((budget as f32) * 2.5).ceil() as u32;
+            budget = ((budget as f32) * flag_multiplier).ceil() as u32;
         }
 
         let mut result = Vec::new();
@@ -486,6 +590,7 @@ pub fn generate_stage_waves(
         while budget > 0 && result.len() < MAX_WAVE_ENTRIES {
             let candidates: Vec<_> = stage_pool.iter().copied().filter(|(z, _)| {
                 z.cost <= budget && wave_index >= z.min_wave &&
+                    (z.row_type != RowConstraint::WaterOnly || stage_cfg.map.is_six_row()) &&
                     (!z.requires_ice_trail || bobsled_unlock_wave.is_some_and(|unlock| wave_index >= unlock))
             }).collect();
             let total_weight = candidates.iter().map(|(_, weight)| weight).sum::<u64>();
@@ -519,6 +624,19 @@ pub fn generate_stage_waves(
     }
 
     waves
+}
+
+pub(crate) fn limit_wave_payloads(waves: &mut [Vec<ZombieSpawn>]) {
+    // Leave room for the WAVE header and respect the 64 KiB online response limit.
+    const MAX_WAVE_PAYLOAD: usize = 1000;
+    for wave in waves {
+        let mut bytes = 0;
+        let count = wave.iter().take_while(|spawn| {
+            bytes += if spawn.armor == NO_SPAWN_ARMOR { 3 } else { 9 };
+            bytes <= MAX_WAVE_PAYLOAD
+        }).count();
+        wave.truncate(count);
+    }
 }
 
 pub(crate) fn reinforce_stage_waves(waves: &mut [Vec<ZombieSpawn>], rng: &mut impl Rng) {
@@ -637,18 +755,37 @@ mod progression_tests {
 
     #[test]
     fn candidate_weights_follow_regular_progress_and_water_gates() {
-        for (difficulty, index) in [(Difficulty::Fast, 0), (Difficulty::Normal, 3), (Difficulty::Hard, 11)] {
+        // Each case expects the basic weight and the armored counts (total, water-only).
+        for (difficulty, index, basic_weight, armored_count, water_armored_count) in [
+            (Difficulty::Fast, 0, 4000, 0, 0),
+            (Difficulty::Normal, 3, 2400, 9, 2),
+            (Difficulty::Hard, 11, 800, 12, 0),
+        ] {
             let stages = stages_for_difficulty(difficulty);
             let stage = &stages[index];
             let progress = stage_progress(stages, index);
-            let candidates = stage_candidates(stage, difficulty.config(), progress);
-            let basic = candidates.iter().find(|(z, _)| z.id == ZOMBIE_NORMAL && z.armor == NO_SPAWN_ARMOR).unwrap();
-            assert_eq!(basic.1, [4000, 2400, 800][match difficulty { Difficulty::Fast => 0, Difficulty::Normal => 1, _ => 2 }]);
-            assert_eq!(candidates.iter().filter(|(z, _)| z.armor != NO_SPAWN_ARMOR).count(),
-                match difficulty { Difficulty::Fast => 0, Difficulty::Normal => 7, _ => 10 });
-            println!("{difficulty:?} stage {} p={progress:.2}: {:?}", index + 1, candidates.iter()
-                .map(|(z, w)| (z.id, z.armor.helm_type, z.armor.extra_helm_type, z.armor.shield_type, w))
-                .collect::<Vec<_>>());
+            let candidates = stage_candidates(stage, stage.zombie_pool, difficulty.config(), progress, &GameConfig::empty());
+            let basic = candidates
+                .iter()
+                .find(|(z, _)| z.id == ZOMBIE_NORMAL && z.armor == NO_SPAWN_ARMOR)
+                .unwrap();
+            assert_eq!(basic.1, basic_weight, "{difficulty:?} {:?}", stage.map);
+
+            let armored = || candidates.iter().filter(|(z, _)| z.armor != NO_SPAWN_ARMOR);
+            assert_eq!(
+                armored().count(),
+                armored_count,
+                "{difficulty:?} {:?} armored candidates",
+                stage.map
+            );
+            assert_eq!(
+                armored()
+                    .filter(|(z, _)| z.row_type == RowConstraint::WaterOnly)
+                    .count(),
+                water_armored_count,
+                "{difficulty:?} {:?} water-only armored candidates",
+                stage.map
+            );
         }
     }
 

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 type ConfigError = &'static str;
-const DEFAULT_SERVER: &str = "https://pvz.diuse.work";
+pub(super) const DEFAULT_SERVER: &str = "https://pvz.diuse.work";
 const MAX_SERVERS: usize = 32;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 static STORE_LOCK: Mutex<()> = Mutex::new(());

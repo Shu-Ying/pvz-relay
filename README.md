@@ -1,75 +1,73 @@
-# PVZ 接力防守
+# PVZ 接力防守（植物大战僵尸联机版）
 
-在主菜单点「冒险游戏」进入联机大厅。Windows 和 Android 都能在选定的服务器创建公网房间，Windows 也支持本机创建局域网房间。 [联机游玩步骤](docs/playing.md) · [社区自建私服](docs/hosted-online-deployment.md)
+基于开源 C++ 重构版 [PvZ-Portable](https://github.com/wszqkzqk/PvZ-Portable) 与 Rust 联机服务端制作的《植物大战僵尸》多人联机魔改版，支持 **Windows x64** 与 **Android arm64** 跨平台联机。
 
-## Windows 编译与启动
+- **2–4 人接力防守**：每名玩家守卫独立草坪；前序座位被突破时僵尸转移到下一座位，末座失守则全队失败。
+- **肉鸽关卡与海克斯强化**：支持 `Fast`（5 关）、`Normal`（7 关）、`Hard / Extreme`（12 关 + 隐藏闪电关）；每局 6 槽起步随升级扩展至 10 槽，通过植物三选一与白银 / 金色 / 彩色海克斯构筑阵地。
+- **实时支援与队友观战**：支持全局暂停、按快捷键向队友赠送阳光或免费植物卡，以及点击队友头像实时观看对方草坪。
+- **植物星级与玩法扩展**：包含 6+ 种植物星级成长线（最高 3 星）、紫卡直接种植、蘑菇白天工作，支持单人冒险、局域网房间与公网服务器联机。
 
-安装 Visual Studio 2022 或 2026 的「使用 C++ 的桌面开发」工作负载，包含 MSVC x64、CMake 和 vcpkg，并安装支持 Rust 2024 的 Cargo 工具链。首次构建需要联网下载依赖。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向其安装目录。构建脚本会自动选择已安装的 Visual Studio，并将客户端和 Rust 房间服务放在同一输出目录。
+## 怎么使用
 
-从仓库根目录打开 PowerShell。将自备的英文游戏资源 `main.pak` 和 `properties/` 放在 `local/en-US/`，然后运行以下命令。已有编译产物时可直接执行第二条。
+### 获取与启动
 
-```powershell
-.\Tools\Scripts\Build-Windows.ps1
-.\Tools\Scripts\Run-Windows.ps1 -ResourceDir '.\local\en-US'
-```
+- **Windows**：从 Releases 下载并解压压缩包后双击 `pvz-portable.exe`（本地一键发布包已内置简体中文资源；GitHub Actions 公开构建需自备 Steam 年度版资源并通过 `-resdir` 指定路径）。
+- **Android**：安装 arm64 APK。本地一键发布包首次启动会自动解包内置资源；GitHub Actions 公开构建需在首次启动时导入按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备的中文资源 ZIP。
 
-也可以让启动脚本从自己的 Steam 安装目录复制资源。请将示例路径改为本机的游戏安装目录。
+### 进入联机
 
-```powershell
-.\Tools\Scripts\Run-Windows.ps1 -SteamGameDir 'D:\SteamLibrary\steamapps\common\Plants Vs Zombies'
-```
+在主菜单点击 **「冒险游戏」** 进入联机大厅：
 
-项目的批处理入口位于 `Tools/`，构建、启动和资源生成脚本位于 `Tools/Scripts/`。如已准备 `local/zh-CN/` 并编译客户端，双击 [Play-Chinese.bat](Tools/Play-Chinese.bat) 即可使用简体中文资源启动。首次运行会在 `local/play-chinese/userdata/` 创建独立的 `PVZ` 全解锁档案，植物星级从零进度开始，后续运行沿用该档案的进度。
+- **公网联机**：选择「跨网房间」，在「服务器」中选择内置主服或添加社区私服后建房/加入，也可粘贴 `pvz-relay://join` 邀请链接快速进房。
+- **局域网联机**：Windows 房主将房间类型切换为「局域网房间」并创建房间，同网段队友可通过大厅自动发现或「联机直连」输入房主 IPv4 与 TCP 端口（默认 `27015`）加入。
 
-## 一键生成发布产物
+详细操作、快捷键、海克斯测试与存档位置见[游玩与客户端配置](docs/playing.md)，自建公网私服见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。
 
-准备 Windows 和 Android 工具链、配置下文的 Android 发布签名，并按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](Tools/Build-Release.bat)，或在 PowerShell 运行 `./Tools/Scripts/Build-Release.ps1`。脚本读取根目录 `VERSION`，构建完成后将三个产物写入 `release/`。
+## 环境搭建
 
-| 文件名 | 内容 |
+| 目标平台 / 用途 | 所需环境 |
 | --- | --- |
-| `pvz-windows-<版本>.zip` | Windows x64 客户端、房间服务、DLL 和简体中文游戏资源。解压后双击 `pvz-portable.exe`。 |
-| `植物大战僵尸联机版.apk` | 内置简体中文游戏资源的已签名 Android arm64 Release APK。安装后打开游戏，首次启动自动解包。 |
-| `pvz-relay-server-windows-x64-<版本>.exe` | Windows x64 公网托管服务端，独立部署。 |
+| Windows 客户端与局域网服务 | Git、Visual Studio 2022 / 2026（「使用 C++ 的桌面开发」，含 MSVC x64、CMake、vcpkg）、支持 Rust 2024 的 Rust 工具链 |
+| Android APK | JDK 25、Android SDK 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2、`aarch64-linux-android` Rust 目标、含项目 baseline 的独立 vcpkg |
+| 中文资源生成 | Python 3.10+、Pillow、自备 Steam 年度版游戏资源与汉化补丁 |
 
-Android 构建前安装 Rust 目标 `rustup target add aarch64-linux-android`。一键发布会优先用 `ANDROID_VCPKG_ROOT` 指定的 Git 工作副本，其次用 `local/vcpkg/`，最后尝试 `VCPKG_ROOT`。Android 的 vcpkg 必须包含项目固定的 baseline，并运行过 `bootstrap-vcpkg.bat`。Windows 构建可继续使用 VS 附带的 vcpkg。
-
-首次准备项目本地的 Android vcpkg 时，在根目录运行以下命令：
+克隆仓库（包含 `client/` 子模块）：
 
 ```powershell
-git clone https://github.com/microsoft/vcpkg.git .\local\vcpkg
-.\local\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+git clone --recurse-submodules https://github.com/Shu-Ying/pvz-relay.git
 ```
 
-Windows 与 Android 构建和独立服务部署见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。Windows 单独编译可继续双击 [Build-Windows.bat](Tools/Build-Windows.bat)。GitHub Actions 的公开构建由玩家自行导入游戏资源。
+完整的环境变量配置、子模块同步与 Android 本地 vcpkg 初始化步骤见[编译、环境搭建与发布指南](docs/building.md#环境搭建)。
 
-Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。
+## 构建与编译
 
-只编译 Android 时，配置好 Android 工具链和下文的发布签名，并生成 `local/zh-CN/`，再双击 [Build-Android.bat](Tools/Build-Android.bat)，或在仓库根目录运行 `.\Tools\Scripts\Build-Android.ps1`。脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `release/植物大战僵尸联机版.apk`。安装后首次启动会自动解包。
+- **Windows 编译与启动**：在仓库根目录运行 `.\Tools\Scripts\Build-Windows.ps1`（或双击 [Build-Windows.bat](Tools/Build-Windows.bat)），详细参数与中文启动脚本见[Windows 编译与启动](docs/building.md#windows-编译与启动)。
+- **Android 编译与发布签名**：运行 `.\Tools\Scripts\Build-Android.ps1`（或双击 [Build-Android.bat](Tools/Build-Android.bat)），签名配置与包名说明见[Android 编译](docs/building.md#android-编译)和[Android 发布签名](docs/building.md#android-发布签名)。
+- **一键生成全平台发布包**：运行 `./Tools/Scripts/Build-Release.ps1`（或双击 [Build-Release.bat](Tools/Build-Release.bat)），产物说明见[一键生成发布产物](docs/building.md#一键生成发布产物)。
+- **独立公网服务端编译**：构建 `pvz-relay-server` 见[公网托管服务部署与验收](docs/hosted-online-deployment.md#下载或构建)。
+- **开发联调与更多文档**：同机双开、Rust 原型测试与新增海克斯见[开发与联调](docs/development.md)，元素伤害与反应规则见[元素伤害与交互机制](docs/element-gauge.md)，全部文档索引见[项目文档索引](docs/README.md)。
 
-## Android 发布签名
+## 如何提交 Issue
 
-正式包名为 `io.github.shuying.pvzrelay`，调试包名为 `io.github.shuying.pvzrelay.debug`。两者可以同机安装，旧包的存档仍在旧应用目录。两个构建都必须配置签名，并使用同一把项目密钥。
+遇到程序崩溃、联机异常或有改进建议时，请在 [GitHub Issues](https://github.com/Shu-Ying/pvz-relay/issues) 提交反馈。提交前请先搜索是否已有相同问题。
 
-本地可在 `client/android/keystore.properties` 中填写以下配置。相对路径从 `client/android/` 解析，Windows 路径可使用正斜杠。
+提交缺陷报告时建议附带以下信息：
 
-```properties
-storeFile=G:/path/to/pvz-relay-release.p12
-storePassword=密钥库密码
-keyAlias=pvz-relay
-keyPassword=密钥密码
-```
+1. **版本与平台**：客户端版本号（或提交哈希）、操作系统（Windows / Android），以及联机模式（单人 / 局域网 / 公网服务器）。
+2. **复现步骤**：房主与队友分别执行了什么操作、在哪一关或哪个界面触发。
+3. **预期与实际表现**：正常应发生什么、实际出现了什么异常或错误提示。
+4. **日志与截图**：报错弹窗截图、服务端控制台输出或相关存档/配置片段（功能建议请说明使用场景与期望效果）。
 
-也可设置 `PVZP_KEYSTORE_FILE`、`PVZP_KEYSTORE_PASSWORD`、`PVZP_KEY_ALIAS`、`PVZP_KEY_PASSWORD`。设置任意一项时，四项均从环境变量读取。密钥和密码应通过安全渠道保管。
+## 交流群
 
-本地脚本和 GitHub Actions 使用同一个 [Gradle 版本号](client/android/app/build.gradle)。首个正式包的 `versionCode` 为 1，以后每次发布 Android 新版本前递增，并提交到客户端仓库后更新主仓库的子模块指针。主仓库的 `main` 推送生成已签名的 Debug APK，`v*` 标签推送生成已签名的 Release APK，PR 跳过 Android 构建。Android CI 使用 `PVZP_KEYSTORE_BASE64`（密钥文件的 Base64）、`PVZP_KEYSTORE_PASSWORD`、`PVZP_KEY_ALIAS` 和 `PVZP_KEY_PASSWORD`。
+- **QQ 群**：`1064314576`（联机约战、版本动态与问题交流）
+
+## 致谢
+
+- 感谢 [wszqkzqk](https://github.com/wszqkzqk) 与 [PvZ-Portable](https://github.com/wszqkzqk/PvZ-Portable) 贡献者提供跨平台 C++ 客户端、资源加载与多语言支持。
+- 感谢植吧「六三enjoy」提供 Steam 年度版 `1.2.0.1096` V2 汉化资源。
+- 感谢所有参与联机测试、反馈问题和贡献代码的玩家与开发者。
 
 ## 开源许可证
 
 主仓库自有源码使用 `LGPL-3.0-or-later`，协议全文见 [LICENSE](LICENSE) 和 [COPYING](COPYING)。客户端及第三方组件保留各自的许可证和版权声明。开源仓库及其授权范围均不包含任何 Steam 原版游戏资源，也不授予复制、分发或使用这些资源的权利。本地打包所需的游戏资源由使用者从自己的游戏安装中准备。
-
-## 更多文档
-
-- [游玩与客户端配置](docs/playing.md)，包括快捷键、存档位置和 Android 安装。
-- [汉化与资源生成](docs/i18n_plan.md)，包括本地打包使用的简体中文资源。
-- [开发与联调](docs/development.md)，包括构建产物、Rust 原型和本机双开。
-- [技术架构与联机路线图](docs/PVZ.md)。

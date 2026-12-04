@@ -41,6 +41,24 @@ pub struct GiftCard {
     pub imitater_stars: Option<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RelayDirection {
+    #[default]
+    Downstream = 0,
+    Upstream = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlindBoxState {
+    pub shell_hp: i32,
+    pub is_sun_egg: bool,
+    pub real_kind: u32,
+    pub real_helm: u8,
+    pub real_extra_helm: u8,
+    pub real_shield: u8,
+    pub real_body_max: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zombie {
     pub kind: u32,
@@ -54,6 +72,109 @@ pub struct Zombie {
     pub shield_hp: u32,
     pub flags: u32,
     pub element: ElementState,
+    pub mind_controlled: bool,
+    pub relay_direction: RelayDirection,
+    pub charm_owner_seat: i8,
+    pub special_phase: u8,
+    pub charm_stats: Option<CharmStats>,
+    pub element_slots: [ElementSlot; 2],
+    pub reactions: Option<ElementReactions>,
+    pub blind_box: Option<BlindBoxState>,
+    pub thrown: ThrownZombie,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ThrownZombie {
+    pub source: BounceSource,
+    pub column: u8,
+    pub bounced: bool,
+    pub ally_throws: u8,
+    pub cooldown_ticks: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BounceSource {
+    #[default]
+    None,
+    Umbrella,
+    Blover,
+}
+
+impl BounceSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Umbrella => "umbrella",
+            Self::Blover => "blover",
+        }
+    }
+
+    pub fn column(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Umbrella => 5,
+            Self::Blover => 6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElementReactions {
+    pub timers: [u16; 9],
+    pub shock_cd_ticks: u16,
+    pub pyro_accumulator: u8,
+    pub pyro_source: i8,
+    pub pyro_owner: i8,
+}
+
+impl ElementReactions {
+    fn has_pyro_dot(self) -> bool {
+        self.timers[8] > 0
+    }
+
+    fn is_valid(self) -> bool {
+        self.timers.iter().zip([70, 500, 250, 350, 300, 300, 350, 300, 300])
+            .all(|(&value, max)| value <= max)
+            && self.shock_cd_ticks <= 6000
+            && self.pyro_accumulator <= 99
+            && (-1..49).contains(&self.pyro_source)
+            && (self.pyro_owner == -1 || (1..=4).contains(&self.pyro_owner))
+            && (self.has_pyro_dot()
+                || (self.pyro_accumulator == 0 && self.pyro_source == -1 && self.pyro_owner == -1))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharmStats {
+    pub body_max: u32,
+    pub health_percent: u8,
+    pub damage_percent: u8,
+    pub armor: Option<CharmArmor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharmArmor {
+    pub helm_max: u32,
+    pub extra_max: u32,
+    pub shield_max: u32,
+    pub relay_armor: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ElementSlot {
+    pub kind: u8,
+    pub gauge_bp: u16,
+    pub age: u16,
+}
+
+impl ElementSlot {
+    fn is_valid(self) -> bool {
+        if self.kind == 0 {
+            self == Self::default()
+        } else {
+            self.kind <= 4 && (1..10_000).contains(&self.gauge_bp) && self.age <= 1_200
+        }
+    }
 }
 
 // Values match HelmType and ShieldType in client/src/ConstEnums.h.
@@ -85,10 +206,11 @@ pub struct ArmorState {
 }
 
 impl ArmorState {
-    fn is_valid(self, kind: u32, body_hp: u32, helm_hp: u32, shield_hp: u32) -> bool {
+    fn is_valid(self, kind: u32, body_hp: u32, helm_hp: u32, shield_hp: u32, charm: Option<CharmStats>, config: &crate::game_config::GameConfig) -> bool {
         use crate::stage::{
             ZOMBIE_BOBSLED, ZOMBIE_DIGGER, ZOMBIE_DOOR, ZOMBIE_DUCKY_TUBE, ZOMBIE_FOOTBALL,
-            ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL, ZOMBIE_PAIL, ZOMBIE_TRAFFIC_CONE,
+            ZOMBIE_IMP, ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL, ZOMBIE_PAIL,
+            ZOMBIE_TALLNUT_HEAD, ZOMBIE_TRAFFIC_CONE, ZOMBIE_WALLNUT_HEAD,
         };
 
         if crate::stage::kill_experience_with_armor(kind, self.initial_armor_experience).is_none()
@@ -102,7 +224,7 @@ impl ArmorState {
         if let Some(hex) = self.enemy_hex {
             if !(body_hp..=100_000).contains(&hex.body_max)
                 || !(helm_hp..=10_000).contains(&hex.helm_max)
-                || !(self.extra_helm_hp..=1_750).contains(&hex.extra_max)
+                || !(self.extra_helm_hp..=10_000).contains(&hex.extra_max)
                 || !(shield_hp..=10_000).contains(&hex.shield_max)
                 || hex.initial_points > 32 || !(hex.body_max..=120_000).contains(&hex.initial_max)
                 || hex.age > 4_800 || hex.barrier_hp > 500 || hex.barrier_ticks > 400 || hex.repair_ticks >= 300
@@ -112,10 +234,25 @@ impl ArmorState {
             }
         }
 
-        let helms = [0, 370, 1100, 1400];
-        let shields = [0, 1100, 150];
+        let charm_armor = charm.and_then(|stats| stats.armor);
+        if let Some(armor) = charm_armor {
+            if self.enemy_hex.is_some()
+                || !(helm_hp..=10_000).contains(&armor.helm_max)
+                || !(self.extra_helm_hp..=10_000).contains(&armor.extra_max)
+                || !(shield_hp..=10_000).contains(&armor.shield_max)
+            {
+                return false;
+            }
+        }
+        let relay_armor = self.enemy_hex.is_some_and(|hex| hex.lethal_buffed)
+            || charm_armor.is_some_and(|armor| armor.relay_armor);
+        let helms = [0, config.int(&["armor", "helm", "1"], 370, 1, 8000) as u32,
+            config.int(&["armor", "helm", "2"], 1100, 1, 8000) as u32,
+            config.int(&["armor", "helm", "3"], 1400, 1, 8000) as u32];
+        let shields = [0, config.int(&["armor", "shield", "1"], 1100, 1, 8000) as u32,
+            config.int(&["armor", "shield", "2"], 150, 1, 8000) as u32];
         if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
-            let max_armor = |max| if self.enemy_hex.is_some() { (max * 5 + 2) / 4 } else { max };
+            let max_armor = |max| if self.enemy_hex.is_some() || charm_armor.is_some() { (max * 5 + 2) / 4 } else { max };
             return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_armor(max))
                 && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max_armor(max))
                 && shields.get(usize::from(self.shield_type)).is_some_and(|&max| shield_hp <= max_armor(max))
@@ -123,12 +260,25 @@ impl ArmorState {
                 && (self.shield_type != 2 || !self.is_enraged);
         }
 
+        let special_helm_limit = match (kind, self.helm_type) {
+            (ZOMBIE_WALLNUT_HEAD, 8) => Some(config.int(&["armor", "helm", "8"], 1100, 1, 8000) as u32),
+            (ZOMBIE_TALLNUT_HEAD, 9) => Some(config.int(&["armor", "helm", "9"], 2200, 1, 8000) as u32),
+            (ZOMBIE_IMP, 2) if charm_armor.is_some() => Some((helms[2] * 5 + 2) / 4),
+            _ => None,
+        };
+        if special_helm_limit.is_some_and(|limit| {
+            helm_hp > limit || charm_armor.is_some_and(|armor| armor.helm_max > limit)
+        }) {
+            return false;
+        }
         let native_helm = match kind {
             ZOMBIE_TRAFFIC_CONE => 1,
             ZOMBIE_PAIL => 2,
             ZOMBIE_FOOTBALL => 3,
             ZOMBIE_DIGGER => 4,
             ZOMBIE_BOBSLED => 7,
+            ZOMBIE_WALLNUT_HEAD => 8,
+            ZOMBIE_TALLNUT_HEAD => 9,
             _ => 0,
         };
         let native_shield = match kind {
@@ -138,9 +288,9 @@ impl ArmorState {
             _ => 0,
         };
         (self.helm_type == 0 || self.helm_type == native_helm ||
-            (self.helm_type == 2 && self.enemy_hex.is_some_and(|hex| hex.lethal_buffed || kind == crate::stage::ZOMBIE_IMP)))
+            (self.helm_type == 2 && (relay_armor || (kind == ZOMBIE_IMP && (self.enemy_hex.is_some() || charm_armor.is_some())))))
             && (self.extra_helm_hp == 0 ||
-                (self.extra_helm_type == 2 && self.enemy_hex.is_some_and(|hex| hex.lethal_buffed)))
+                (self.extra_helm_type == 2 && relay_armor))
             && (self.shield_type == 0 || self.shield_type == native_shield)
             && (!self.is_enraged || (kind == ZOMBIE_NEWSPAPER && shield_hp == 0))
     }
@@ -152,6 +302,8 @@ const ELEMENT_POISON: u8 = 3;
 const ELEMENT_ACTIVE: u8 = 1;
 const MAX_POISON_EXTENSION: u16 = 300;
 const MAX_POISON_CHILDREN: usize = 64;
+const MAX_DERIVED_PYRO_PER_RECEIPT: usize = 4096;
+const HYPNO_SHROOM_SEED: i8 = 12;
 const DAMAGE_SCALE: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +415,7 @@ impl ElementState {
 pub enum Outcome {
     Relayed { to: SeatId },
     Defeat,
+    Exited,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +466,8 @@ struct Seat {
 pub(crate) struct ElementKill {
     pub parent: BreachId,
     pub child: Option<(u64, u32, u32)>,
+    pub pyro: bool,
+    pub pyro_reaction: Option<u64>,
     pub source: i8,
     pub owner: SeatId,
     pub experience: bool,
@@ -335,15 +490,68 @@ impl KillCredit {
     }
 }
 
+struct DerivedPyro {
+    target: u64,
+    source: i8,
+    owner: SeatId,
+    damage_reported: u64,
+}
+
 struct Receipt {
     zombie: Zombie,
+    source_row: u8,
     outcome: Outcome,
     element_kill: KillCredit,
-    poison_children: BTreeMap<u64, (u32, u32, KillCredit)>,
+    element_children: BTreeMap<u64, (u32, u32, KillCredit)>,
+    derived_pyro: BTreeMap<u64, DerivedPyro>,
     burn_damage_reported: u64,
+    pyro_damage_reported: u64,
 }
 
 impl Receipt {
+    fn derived_pyro_effect(
+        &mut self,
+        seat: SeatId,
+        source: i8,
+        owner: SeatId,
+        reaction: u64,
+        target: u64,
+    ) -> Result<&mut DerivedPyro, Error> {
+        let from_charmed_jalapeno = source == HYPNO_SHROOM_SEED
+            && self.zombie.kind == crate::stage::ZOMBIE_JALAPENO_HEAD
+            && self.zombie.mind_controlled
+            && usize::try_from(self.zombie.charm_owner_seat) == Ok(owner);
+        let from_spread_poison = self.remote_element_dot(seat, source, owner)
+            .is_ok_and(|element| element.kind == ELEMENT_POISON);
+        if self.outcome != (Outcome::Relayed { to: seat }) || owner == 0 || owner == seat
+            || reaction == 0 || target == 0 || !(from_charmed_jalapeno || from_spread_poison)
+        {
+            return Err(Error::UnknownDelivery);
+        }
+        let has_capacity = self.derived_pyro.len() < MAX_DERIVED_PYRO_PER_RECEIPT;
+        match self.derived_pyro.entry(reaction) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let effect = entry.into_mut();
+                if (effect.target, effect.source, effect.owner) != (target, source, owner) {
+                    return Err(Error::UnknownDelivery);
+                }
+                Ok(effect)
+            }
+            std::collections::btree_map::Entry::Vacant(entry) if has_capacity => {
+                Ok(entry.insert(DerivedPyro { target, source, owner, damage_reported: 0 }))
+            }
+            std::collections::btree_map::Entry::Vacant(_) => Err(Error::UnknownDelivery),
+        }
+    }
+
+    fn remote_pyro_dot(&self, seat: SeatId, source: i8, owner: SeatId) -> Result<ElementReactions, Error> {
+        self.zombie.reactions.filter(|reactions| {
+            self.outcome == (Outcome::Relayed { to: seat }) && source >= 0 && owner != seat
+                && reactions.has_pyro_dot() && reactions.pyro_source == source
+                && usize::try_from(reactions.pyro_owner) == Ok(owner)
+        }).ok_or(Error::UnknownDelivery)
+    }
+
     fn remote_element_dot(&self, seat: SeatId, source: i8, owner: SeatId) -> Result<ElementState, Error> {
         let element = self.zombie.element;
         if self.outcome == (Outcome::Relayed { to: seat })
@@ -381,6 +589,7 @@ struct GiftReceipt {
 }
 
 pub struct Room {
+    game_config: std::sync::Arc<crate::game_config::GameConfig>,
     seats: Vec<Seat>,
     receipts: BTreeMap<BreachId, Receipt>,
     gifts: BTreeMap<GiftId, GiftReceipt>,
@@ -391,6 +600,10 @@ pub struct Room {
 
 impl Room {
     pub fn new(layout: &[u8]) -> Result<Self, Error> {
+        Self::with_game_config(layout, crate::game_config::GameConfig::empty())
+    }
+
+    pub(crate) fn with_game_config(layout: &[u8], game_config: std::sync::Arc<crate::game_config::GameConfig>) -> Result<Self, Error> {
         if layout.is_empty() || layout.iter().any(|rows| !matches!(rows, 5 | 6)) {
             return Err(Error::InvalidLayout);
         }
@@ -411,6 +624,7 @@ impl Room {
             })
             .collect();
         Ok(Self {
+            game_config,
             seats,
             receipts: BTreeMap::new(),
             gifts: BTreeMap::new(),
@@ -420,34 +634,100 @@ impl Room {
         })
     }
 
-    pub fn report_breach(&mut self, id: BreachId, zombie: Zombie) -> Result<Outcome, Error> {
+    pub fn report_breach(&mut self, id: BreachId, mut zombie: Zombie) -> Result<Outcome, Error> {
         let from = Self::seat_index(id.seat, self.seats.len())?;
         self.require_online(from)?;
+        let source_row = zombie.row;
         if let Some(receipt) = self.receipts.get(&id) {
-            return if receipt.zombie == zombie {
+            zombie.row = receipt.zombie.row;
+            return if receipt.source_row == source_row && receipt.zombie == zombie {
                 Ok(receipt.outcome)
             } else {
                 Err(Error::BreachIdReused)
             };
         }
         self.require_active()?;
+        let bounce = zombie.thrown.source != BounceSource::None;
+        let valid_kind = if zombie.mind_controlled || zombie.thrown.bounced {
+            crate::stage::is_breachable_charmed_zombie(zombie.kind)
+        } else {
+            crate::stage::is_breachable_zombie(zombie.kind)
+        };
+        let valid_charm = if zombie.mind_controlled {
+            (zombie.charm_owner_seat == -1
+                || (zombie.charm_owner_seat >= 1
+                    && usize::try_from(zombie.charm_owner_seat).is_ok_and(|s| s <= self.seats.len())))
+                && (zombie.special_phase == 0
+                    || (zombie.kind == crate::stage::ZOMBIE_DIGGER && zombie.special_phase <= 2))
+                && zombie.charm_stats.is_some_and(|stats| {
+                    (zombie.body_hp..=150_000).contains(&stats.body_max)
+                        && stats.health_percent <= 100
+                        && stats.damage_percent <= 100
+                })
+        } else {
+            zombie.relay_direction == RelayDirection::Downstream
+                && zombie.charm_owner_seat == -1
+                && zombie.special_phase == 0
+                && zombie.charm_stats.is_none()
+        };
+        let [first_slot, second_slot] = zombie.element_slots;
+        let valid_slots = first_slot.is_valid() && second_slot.is_valid()
+            && (first_slot.kind == 0 || first_slot.kind != second_slot.kind)
+            && (first_slot.kind == 0 && second_slot.kind == 0
+                || zombie.element.state != 0 || zombie.element.gauge_bp == 0);
+        let valid_blind_box = zombie.blind_box.is_none_or(|bb| {
+            bb.shell_hp > 0
+                && bb.shell_hp <= self.game_config.blind_box_health()
+                && bb.real_helm <= 4
+                && bb.real_extra_helm <= 4
+                && bb.real_shield <= 3
+                && (crate::stage::is_breachable_zombie(bb.real_kind)
+                    || crate::stage::is_breachable_charmed_zombie(bb.real_kind)
+                    || bb.real_kind == 20)
+        });
+        let valid_throw = zombie.thrown.column == zombie.thrown.source.column()
+            && (!bounce || (zombie.thrown.bounced && !zombie.mind_controlled))
+            && (zombie.thrown.source != BounceSource::Blover || zombie.kind == crate::stage::ZOMBIE_IMP)
+            && zombie.thrown.cooldown_ticks <= 6000
+            && match zombie.kind {
+                crate::stage::ZOMBIE_GARGANTUAR => zombie.thrown.ally_throws <= 1 && zombie.thrown.cooldown_ticks == 0,
+                crate::stage::ZOMBIE_REDEYE_GARGANTUAR => zombie.thrown.ally_throws <= 2
+                    && (zombie.thrown.cooldown_ticks == 0 || zombie.thrown.ally_throws > 0),
+                _ => zombie.thrown.ally_throws == 0 && zombie.thrown.cooldown_ticks == 0,
+            };
         if zombie.row >= self.seats[from].rows
+            || !valid_throw
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000
             || !zombie.element.is_valid(id.seat)
-            || zombie.armor.is_some_and(|armor| !armor.is_valid(zombie.kind, zombie.body_hp, zombie.helmet_hp, zombie.shield_hp))
-            || !crate::stage::is_breachable_zombie(zombie.kind)
+            || zombie.reactions.is_some_and(|reactions| !reactions.is_valid())
+            || zombie.armor.is_some_and(|armor| !armor.is_valid(
+                zombie.kind, zombie.body_hp, zombie.helmet_hp, zombie.shield_hp, zombie.charm_stats, &self.game_config))
+            || !valid_kind
+            || !valid_charm
+            || !valid_slots
+            || !valid_blind_box
         {
             return Err(Error::InvalidZombie);
         }
-        let outcome = match self
-            .seats
-            .iter_mut()
-            .enumerate()
-            .skip(from + 1)
-            .find(|(_, seat)| seat.active)
-        {
+        // Bounces go to the immediately adjacent seat. Charm routing can skip gaps.
+        let target = if bounce {
+            from.checked_sub(1).and_then(|to| {
+                self.seats.get_mut(to).filter(|seat| seat.active).map(|seat| (to, seat))
+            })
+        } else {
+            match zombie.relay_direction {
+                RelayDirection::Downstream => self.seats.iter_mut().enumerate()
+                    .skip(from + 1).find(|(_, seat)| seat.active),
+                RelayDirection::Upstream => self.seats[..from].iter_mut().enumerate()
+                    .rev().find(|(_, seat)| seat.active),
+            }
+        };
+        let outcome = match target {
             Some((to, destination)) => {
+                if bounce {
+                    zombie.row = rand::random_range(0..destination.rows);
+                }
                 if zombie.row >= destination.rows {
                     return Err(Error::IncompatibleRow {
                         to: to + 1,
@@ -455,10 +735,13 @@ impl Room {
                     });
                 }
                 destination.pending.push(id);
-                destination.board_revision += 1;
-                destination.cleared = false;
+                if !zombie.mind_controlled {
+                    destination.board_revision += 1;
+                    destination.cleared = false;
+                }
                 Outcome::Relayed { to: to + 1 }
             }
+            None if zombie.mind_controlled || bounce => Outcome::Exited,
             None => {
                 self.status = MatchStatus::Defeat;
                 self.defeat_zombie = Some((id.seat, zombie.kind, zombie.row));
@@ -466,14 +749,19 @@ impl Room {
                 Outcome::Defeat
             }
         };
-        self.seats[from].board_revision += 1;
-        self.seats[from].cleared = false;
+        if !zombie.mind_controlled {
+            self.seats[from].board_revision += 1;
+            self.seats[from].cleared = false;
+        }
         self.receipts.insert(id, Receipt {
             zombie,
+            source_row,
             outcome,
             element_kill: KillCredit::default(),
-            poison_children: BTreeMap::new(),
+            element_children: BTreeMap::new(),
+            derived_pyro: BTreeMap::new(),
             burn_damage_reported: 0,
+            pyro_damage_reported: 0,
         });
         Ok(outcome)
     }
@@ -484,14 +772,26 @@ impl Room {
         report: ElementKill,
     ) -> Result<(u32, u32, bool, bool), Error> {
         let receipt = self.receipts.get_mut(&report.parent).ok_or(Error::UnknownDelivery)?;
-        let element = receipt.remote_element_dot(seat, report.source, report.owner)?;
+        let max_children = if let Some(reaction) = report.pyro_reaction {
+            let Some((target, _, _)) = report.child else {
+                return Err(Error::UnknownDelivery);
+            };
+            receipt.derived_pyro_effect(seat, report.source, report.owner, reaction, target)?;
+            MAX_DERIVED_PYRO_PER_RECEIPT
+        } else if report.pyro {
+            receipt.remote_pyro_dot(seat, report.source, report.owner)?;
+            0
+        } else {
+            let element = receipt.remote_element_dot(seat, report.source, report.owner)?;
+            if element.kind == ELEMENT_POISON { MAX_POISON_CHILDREN } else { 0 }
+        };
         let (kind, amount, credit) = if let Some((child, kind, bonus)) = report.child {
-            if element.kind != ELEMENT_POISON || child == 0 {
+            if max_children == 0 || child == 0 {
                 return Err(Error::UnknownDelivery);
             }
             let amount = crate::stage::kill_experience_with_armor(kind, bonus).ok_or(Error::InvalidZombie)?;
-            let has_capacity = receipt.poison_children.len() < MAX_POISON_CHILDREN;
-            let (original_kind, original_bonus, credit) = match receipt.poison_children.entry(child) {
+            let has_capacity = receipt.element_children.len() < max_children;
+            let (original_kind, original_bonus, credit) = match receipt.element_children.entry(child) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) if has_capacity => {
                     entry.insert((kind, bonus, KillCredit::default()))
@@ -531,6 +831,37 @@ impl Room {
         }
         let delta = cumulative.saturating_sub(receipt.burn_damage_reported);
         receipt.burn_damage_reported += delta;
+        Ok(delta)
+    }
+
+    pub(crate) fn record_remote_pyro_damage(
+        &mut self,
+        seat: SeatId,
+        id: BreachId,
+        source: i8,
+        owner: SeatId,
+        cumulative: u64,
+        derived: Option<(u64, u64)>,
+    ) -> Result<u64, Error> {
+        let receipt = self.receipts.get_mut(&id).ok_or(Error::UnknownDelivery)?;
+        if let Some((reaction, target)) = derived {
+            // A newly applied reaction lasts 300 ticks at 20 hundredths per tick.
+            if cumulative > 60 {
+                return Err(Error::InvalidZombie);
+            }
+            let effect = receipt.derived_pyro_effect(seat, source, owner, reaction, target)?;
+            let delta = cumulative.saturating_sub(effect.damage_reported);
+            effect.damage_reported += delta;
+            return Ok(delta);
+        }
+        let reactions = receipt.remote_pyro_dot(seat, source, owner)?;
+        // Each remaining tick adds 20 hundredths toward a single damage point.
+        let budget = (u64::from(reactions.timers[8]) * 20 + u64::from(reactions.pyro_accumulator)) / 100;
+        if cumulative > budget {
+            return Err(Error::InvalidZombie);
+        }
+        let delta = cumulative.saturating_sub(receipt.pyro_damage_reported);
+        receipt.pyro_damage_reported += delta;
         Ok(delta)
     }
 
@@ -577,7 +908,11 @@ impl Room {
         if board_revision != board.board_revision {
             return Err(Error::StaleClear);
         }
-        if !board.pending.is_empty() {
+        if board
+            .pending
+            .iter()
+            .any(|id| !self.receipts[id].zombie.mind_controlled)
+        {
             return Err(Error::PendingRelays);
         }
         board.cleared = true;

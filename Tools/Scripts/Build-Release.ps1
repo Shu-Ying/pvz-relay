@@ -95,6 +95,7 @@ $server = Join-Path $cargoTarget "$windowsTarget\release\pvz-relay-server.exe"
 $windowsFiles = @(
     (Join-Path $windows 'pvz-portable.exe')
     (Join-Path $windows 'pvz-relay-prototype.exe')
+    (Join-Path $windows 'game_config.json')
 )
 foreach ($file in ($windowsFiles + @($apk, $server))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
@@ -162,6 +163,7 @@ try {
     Move-Item -LiteralPath $temporaryZip -Destination (Join-Path $release $windowsName) -Force
     Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
     Copy-Item -LiteralPath $server -Destination (Join-Path $release $serverName) -Force
+    Copy-Item -LiteralPath (Join-Path $windows 'game_config.json') -Destination $release -Force
 } finally {
     if (Test-Path -LiteralPath $temporaryZip -PathType Leaf) {
         Remove-Item -LiteralPath $temporaryZip

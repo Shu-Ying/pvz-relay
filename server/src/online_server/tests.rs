@@ -61,6 +61,34 @@ fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
 }
 
 #[test]
+fn config_reload_preserves_existing_room_snapshots_and_rejects_malformed_json() {
+    let path = std::env::temp_dir().join(format!("pvz-game-config-{:032x}.json", rand::random::<u128>()));
+    let rooms = Rooms::new(3, Duration::from_secs(1)).with_game_config(path.clone());
+    let settings = || RoomSettings::hosted(2, 0, "74657374", "-").unwrap();
+    let host = MemberProfile { key: "host-token", identity: "host-id", avatar: "0", name_hex: "686f7374" };
+    let now = Instant::now();
+    assert_eq!(rooms.config.latest().bytes(), b"{}");
+
+    std::fs::write(&path, br#"{"blind_box":{"shell_health":125}}"#).unwrap();
+    let (first, _first_host) = rooms.create(1, settings(), host, now).unwrap();
+    let old = rooms.game_config(&first).unwrap();
+    assert_eq!(old.blind_box_health(), 125);
+
+    std::fs::write(&path, br#"{"blind_box":{"shell_health":175}}"#).unwrap();
+    let latest = rooms.config.latest();
+    assert_ne!(latest.hash(), old.hash());
+    std::fs::write(&path, b"{ broken").unwrap();
+    let (second, _second_host) = rooms.create(2, settings(), host, now).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    let second = rooms.game_config(&second).unwrap();
+    assert_eq!(second.hash(), latest.hash());
+    assert_eq!(second.blind_box_health(), 175);
+    assert_eq!(rooms.game_config(&first).unwrap().hash(), old.hash());
+    assert_eq!(rooms.game_config(&first).unwrap().blind_box_health(), 125);
+}
+
+#[test]
 fn invalid_configuration_does_not_include_password_values() {
     let error = Settings::parse(br#"{"server_password":{"secret-marker":"secret-value"}}"#)
         .err()
@@ -95,7 +123,41 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false})
     );
 
+    let request_config = |target: String, conditional: String| async move {
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        socket.write_all(format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n{conditional}\r\n").as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(3), socket.read_to_end(&mut response)).await.unwrap().unwrap();
+        response
+    };
+    let response = request_config("/config".into(), String::new()).await;
+    let body = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let headers = std::str::from_utf8(&response[..body]).unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK"));
+    assert!(headers.contains("Content-Encoding: gzip"));
+    let hash = headers.lines().find_map(|line| line.strip_prefix("X-Config-Hash: ")).unwrap();
+    let mut gzip = flate2::read::GzDecoder::new(&response[body..]);
+    let mut json = Vec::new();
+    std::io::Read::read_to_end(&mut gzip, &mut json).unwrap();
+    assert_eq!(crate::game_config::GameConfig::parse(&json).unwrap().hash(), hash);
+    for response in [
+        request_config("/config".into(), format!("If-None-Match: \"{hash}\"\r\n")).await,
+        request_config(format!("/config?hash={hash}"), String::new()).await,
+    ] {
+        let reply = std::str::from_utf8(&response).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 304 Not Modified"));
+        assert_eq!(reply.split_once("\r\n\r\n").unwrap().1, "");
+    }
+
     let url = format!("ws://{address}/game");
+    let mut old_version = Peer::connect(&url).await;
+    assert_eq!(
+        old_version
+            .request(json!({"type":"hello", "protocol_version":VERSION - 1, "server_password":"server-secret"}))
+            .await["code"],
+        "VERSION"
+    );
+    assert_eq!(VERSION, 17);
     let mut wrong = Peer::connect(&url).await;
     assert_eq!(
         wrong
@@ -129,6 +191,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
     );
     let joined = guest.request(join(room, "guest-id", "7077")).await;
     assert_eq!(joined["room_id"], room);
+    assert_eq!(joined["config_hash"], first["config_hash"]);
     let token = joined["resume_token"].as_str().unwrap();
     assert_eq!(
         extra.request(join(room, "extra-id", "7077")).await["code"],
@@ -324,6 +387,79 @@ async fn spectate_requires_a_live_game_ticket_and_keeps_game_requests_separate()
     assert_eq!(host.command("LEAVE").await, "LEFT\n");
     assert_eq!(guest.command("PING").await, "PONG\n");
     task.abort();
+}
+
+#[tokio::test]
+async fn version_json_hot_reloads_and_rejects_outdated_clients() {
+    let temp = std::env::temp_dir().join(format!(
+        "pvz-version-test-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let manifest_v1 = json!({
+        "latest_version": "1.4.0",
+        "min_protocol": 11,
+        "changelog": "Initial release",
+        "windows": { "url": "https://example.com/win.zip", "sha256": "a".repeat(64) },
+        "android": { "url": "https://example.com/app.apk", "sha256": "b".repeat(64) }
+    });
+    std::fs::write(&temp, serde_json::to_vec(&manifest_v1).unwrap()).unwrap();
+
+    let mut settings = Settings::parse(br#"{"server_password":"server-secret","spectate_enabled":true}"#).unwrap();
+    settings.version_path = Some(temp.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(super::serve(listener, settings));
+
+    let fetch_version = || async {
+        let mut http = TcpStream::connect(address).await.unwrap();
+        http.write_all(b"GET /version.json HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        timeout(Duration::from_secs(3), http.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+
+    assert_eq!(fetch_version().await, manifest_v1);
+
+    // Hot-update version.json on disk without restarting server
+    let manifest_v2 = json!({
+        "latest_version": "1.5.0",
+        "min_protocol": 15,
+        "changelog": "Protocol bump",
+        "windows": { "url": "https://example.com/win2.zip", "sha256": "c".repeat(64) },
+        "android": { "url": "https://example.com/app2.apk", "sha256": "d".repeat(64) }
+    });
+    std::fs::write(&temp, serde_json::to_vec(&manifest_v2).unwrap()).unwrap();
+    assert_eq!(fetch_version().await, manifest_v2);
+
+    let mut outdated_game = Peer::connect(&format!("ws://{address}/game")).await;
+    assert_eq!(
+        outdated_game
+            .request(json!({"type":"hello", "protocol_version":14, "server_password":"server-secret"}))
+            .await["code"],
+        "VERSION_OUTDATED"
+    );
+
+    let mut outdated_spectate = Peer::connect(&format!("ws://{address}/spectate")).await;
+    assert_eq!(
+        outdated_spectate
+            .request(json!({"type":"bind", "ticket":"0-0", "protocol_version":14}))
+            .await["code"],
+        "VERSION_OUTDATED"
+    );
+
+    task.abort();
+    let _ = std::fs::remove_file(&temp);
 }
 
 impl Peer {

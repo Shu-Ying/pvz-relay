@@ -15,9 +15,9 @@
 
 ## 标签发布与本地发布
 
-推送 `v*` 标签后，发布任务等三个 CI 任务全部成功才创建 GitHub Release，并上传同次运行的 Windows ZIP、签名 Android APK 和 Windows、Linux 两个平台的独立公网服务端。新建 Release 时，带连字符的标签标记为预发布。已有同标签 Release 时，工作流只补缺少的文件。签名密钥按项目 README 配置。 [Android 发布签名](../README.md#android-发布签名)
+推送 `v*` 标签后，发布任务等三个 CI 任务全部成功才创建 GitHub Release，并上传同次运行的 Windows ZIP、签名 Android APK 和 Windows、Linux 两个平台的独立公网服务端。新建 Release 时，带连字符的标签标记为预发布。已有同标签 Release 时，工作流只补缺少的文件。签名密钥按项目 README 配置。 [Android 发布签名](building.md#android-发布签名)
 
-本地双击 `Build-Release.bat` 时，脚本从 `VERSION` 读取文件名版本，在 `release/` 下生成内置简体中文资源的 Windows ZIP 和签名 Android APK，以及独立的 `pvz-relay-server-windows-x64-<版本>.exe`。 [本地发布步骤](../README.md#一键生成发布产物)
+本地双击 `Build-Release.bat` 时，脚本从 `VERSION` 读取文件名版本，在 `release/` 下生成内置简体中文资源的 Windows ZIP 和签名 Android APK，以及独立的 `pvz-relay-server-windows-x64-<版本>.exe`。 [本地发布步骤](building.md#一键生成发布产物)
 
 ## 用户实机验收
 

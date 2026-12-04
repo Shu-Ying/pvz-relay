@@ -1,0 +1,2259 @@
+{
+  "shock_internal_cooldown_sec": 7.0,
+  "enemy_hexes": {
+    "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
+    "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5}
+  },
+  "plant_health": {
+    "0": 300,
+    "1": 300,
+    "2": 300,
+    "3": 4000,
+    "4": 300,
+    "5": 300,
+    "6": 300,
+    "7": 300,
+    "8": 300,
+    "9": 300,
+    "10": 300,
+    "11": 300,
+    "12": 300,
+    "13": 300,
+    "14": 300,
+    "15": 300,
+    "16": 300,
+    "17": 300,
+    "18": 300,
+    "19": 300,
+    "20": 300,
+    "21": 300,
+    "22": 300,
+    "23": 8000,
+    "24": 300,
+    "25": 300,
+    "26": 300,
+    "27": 300,
+    "28": 300,
+    "29": 300,
+    "30": 4000,
+    "31": 300,
+    "32": 300,
+    "33": 300,
+    "34": 300,
+    "35": 300,
+    "36": 400,
+    "37": 300,
+    "38": 300,
+    "39": 300,
+    "40": 300,
+    "41": 300,
+    "42": 300,
+    "43": 300,
+    "44": 300,
+    "45": 300,
+    "46": 450,
+    "47": 300,
+    "48": 300,
+    "49": 4000,
+    "50": 4000,
+    "51": 300,
+    "52": 300,
+    "golden_sunflower": 500
+  },
+  "zombie_health": {
+    "0": 270,
+    "1": 270,
+    "2": 270,
+    "3": 500,
+    "4": 270,
+    "5": 270,
+    "6": 270,
+    "7": 270,
+    "8": 500,
+    "9": 270,
+    "10": 270,
+    "11": 270,
+    "12": 1350,
+    "13": 270,
+    "14": 500,
+    "15": 500,
+    "16": 270,
+    "17": 270,
+    "18": 500,
+    "19": 1350,
+    "20": 450,
+    "21": 500,
+    "22": 850,
+    "23": 3000,
+    "24": 270,
+    "25": 60000,
+    "26": 270,
+    "27": 270,
+    "28": 500,
+    "29": 270,
+    "30": 270,
+    "31": 270,
+    "32": 6000
+  },
+  "armor": {
+    "helm": {
+      "1": 370,
+      "2": 1100,
+      "3": 1400,
+      "4": 100,
+      "7": 300,
+      "8": 1100,
+      "9": 2200
+    },
+    "shield": {
+      "1": 1100,
+      "2": 150,
+      "3": 500
+    },
+    "balloon_health": 20
+  },
+  "blind_box": {
+    "shell_health": 75,
+    "sunEggChancePercent": 4
+  },
+  "plant_stars": {
+    "spikerock": {
+      "1": {
+        "threshold": 1500,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "damagePercent": 15,
+        "cooldownReducePercent": 15
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "damagePercent": 15,
+        "cooldownReducePercent": 15,
+        "spikeRockHeavyDamagePercent": 25,
+        "spikeRockReboundDamage": 250
+      }
+    },
+    "cobcannon": {
+      "1": {
+        "threshold": 2000,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 10000,
+        "ratePercent": 12,
+        "cooldownReducePercent": 15
+      },
+      "3": {
+        "threshold": 45000,
+        "ratePercent": 12,
+        "damagePercent": 15,
+        "cooldownReducePercent": 15,
+        "cobFlightReducePercent": 25
+      }
+    },
+    "gloomshroom": {
+      "1": {
+        "threshold": 1500,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "healthPercent": 50,
+        "cooldownReducePercent": 15
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "healthPercent": 50,
+        "cooldownReducePercent": 15,
+        "extraBurstEvery": 3
+      }
+    },
+    "cattail": {
+      "1": {
+        "threshold": 1500,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "cooldownReducePercent": 15,
+        "cattailSpikeSpeedPercent": 20
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "cooldownReducePercent": 15,
+        "extraBurstEvery": 3,
+        "cattailSpikeSpeedPercent": 20,
+        "cattailFallDamage": 100
+      }
+    },
+    "gatlingpea": {
+      "1": {
+        "threshold": 1500,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "cooldownReducePercent": 15,
+        "gatlingProjectileSpeedPercent": 15
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "cooldownReducePercent": 15,
+        "gatlingProjectileSpeedPercent": 15,
+        "gatlingTailDamagePercent": 25,
+        "gatlingTailArmorPercent": 25
+      }
+    },
+    "twinsunflower": {
+      "1": {
+        "threshold": 300,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 1200,
+        "ratePercent": 12,
+        "cooldownReducePercent": 15
+      },
+      "3": {
+        "threshold": 5000,
+        "ratePercent": 12,
+        "cooldownReducePercent": 15,
+        "twinLargeSunEvery": 3
+      }
+    },
+    "imitater": {
+      "1": {
+        "threshold": 100,
+        "cooldownReducePercent": 12
+      },
+      "2": {
+        "threshold": 400,
+        "cooldownReducePercent": 12,
+        "armTimeReducePercent": 25,
+        "imitaterRefundPercent": 50
+      },
+      "3": {
+        "threshold": 1500,
+        "cooldownReducePercent": 12,
+        "armTimeReducePercent": 25,
+        "imitaterRefundPercent": 50,
+        "imitaterBoost": true
+      }
+    },
+    "marigold": {
+      "1": {
+        "threshold": 200,
+        "ratePercent": 15
+      },
+      "2": {
+        "threshold": 800,
+        "ratePercent": 15,
+        "cooldownReducePercent": 15,
+        "marigoldGoldChanceBonusPercent": 15
+      },
+      "3": {
+        "threshold": 3000,
+        "ratePercent": 15,
+        "cooldownReducePercent": 15,
+        "marigoldGoldChanceBonusPercent": 15,
+        "marigoldSunChancePercent": 25
+      }
+    },
+    "melonpult": {
+      "1": {
+        "threshold": 1500,
+        "ratePercent": 10
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "melonFlightPercent": 20,
+        "melonSplashPercent": 45
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "melonFlightPercent": 20,
+        "melonSplashPercent": 45,
+        "melonGiantEvery": 3
+      }
+    },
+    "wintermelon": {
+      "1": {
+        "threshold": 1500,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 8,
+        "cooldownReducePercent": 15,
+        "melonFlightPercent": 20
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 8,
+        "chilledDamagePercent": 15,
+        "cooldownReducePercent": 15,
+        "melonFlightPercent": 20,
+        "directFreezeBonusPercent": 5
+      }
+    },
+    "garlic": {
+      "1": {
+        "threshold": 150,
+        "healthPercent": 25
+      },
+      "2": {
+        "threshold": 600,
+        "healthPercent": 25,
+        "garlicWeakness": true
+      },
+      "3": {
+        "threshold": 2500,
+        "healthPercent": 25,
+        "garlicWeakness": true,
+        "garlicRegen": true
+      }
+    },
+    "kernelpult": {
+      "1": {
+        "threshold": 300,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 1200,
+        "ratePercent": 12,
+        "kernelButterChancePercent": 10,
+        "kernelButterDamagePercent": 25
+      },
+      "3": {
+        "threshold": 5000,
+        "ratePercent": 12,
+        "kernelButterChancePercent": 10,
+        "kernelButterDamagePercent": 25,
+        "kernelBurstDamage": 20
+      }
+    },
+    "coffeebean": {
+      "1": {
+        "threshold": 50,
+        "cooldownReducePercent": 20,
+        "coffeeDuration": 2000
+      },
+      "2": {
+        "threshold": 200,
+        "cooldownReducePercent": 20,
+        "coffeeDuration": 2000,
+        "coffeeDamagePercent": 15,
+        "coffeeHealPercent": 25
+      },
+      "3": {
+        "threshold": 800,
+        "cooldownReducePercent": 20,
+        "coffeeDuration": 2000,
+        "coffeeDamagePercent": 15,
+        "coffeeHealPercent": 25,
+        "coffeeSpreadDuration": 1000
+      }
+    },
+    "cabbagepult": {
+      "1": {
+        "threshold": 1000,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 5000,
+        "ratePercent": 12,
+        "cabbageFlightPercent": 25,
+        "cabbageHealthyDamagePercent": 15
+      },
+      "3": {
+        "threshold": 25000,
+        "ratePercent": 12,
+        "cabbageFlightPercent": 25,
+        "cabbageHealthyDamagePercent": 15,
+        "cabbageExtraEvery": 3
+      }
+    },
+    "flowerpot": {
+      "1": {
+        "threshold": 3600,
+        "cooldownReducePercent": 20
+      },
+      "2": {
+        "threshold": 18000,
+        "healthPercent": 100,
+        "cooldownReducePercent": 20,
+        "potCarriedHealthPercent": 15
+      },
+      "3": {
+        "threshold": 72000,
+        "healthPercent": 100,
+        "cooldownReducePercent": 20,
+        "potCarriedHealthPercent": 15,
+        "potCarriedDamagePercent": 12,
+        "potCarriedSunRatePercent": 12
+      }
+    },
+    "pumpkin": {
+      "1": {
+        "threshold": 500000,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 2000000,
+        "healthPercent": 15,
+        "cooldownReducePercent": 15,
+        "pumpkinAuraPercent": 8
+      },
+      "3": {
+        "threshold": 7500000,
+        "healthPercent": 15,
+        "cooldownReducePercent": 15,
+        "initialArmor": 800,
+        "pumpkinAuraPercent": 8,
+        "pumpkinBreakStunTicks": 100
+      }
+    },
+    "magnetshroom": {
+      "1": {
+        "threshold": 100,
+        "ratePercent": 25
+      },
+      "2": {
+        "threshold": 400,
+        "ratePercent": 25,
+        "rangeBonusPx": 80,
+        "magnetPullDamage": 60
+      },
+      "3": {
+        "threshold": 1600,
+        "ratePercent": 25,
+        "rangeBonusPx": 80,
+        "magnetPullDamage": 60,
+        "magnetScrapDamage": 250
+      }
+    },
+    "splitpea": {
+      "1": {
+        "threshold": 1000,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 5000,
+        "ratePercent": 12,
+        "splitFrontAssist": true
+      },
+      "3": {
+        "threshold": 25000,
+        "ratePercent": 12,
+        "splitRearDamagePercent": 35,
+        "splitRearRatePercent": 25,
+        "splitFrontAssist": true
+      }
+    },
+    "starfruit": {
+      "1": {
+        "threshold": 1500,
+        "ratePercent": 10
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "starFlightSpeedPercent": 20,
+        "starNearDamagePercent": 15,
+        "starNearRangePx": 200
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "starFlightSpeedPercent": 20,
+        "starNearDamagePercent": 15,
+        "starNearRangePx": 200,
+        "starGoldVolley": true
+      }
+    },
+    "cactus": {
+      "1": {
+        "threshold": 1000,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 5000,
+        "ratePercent": 12,
+        "armTimeReducePercent": 50,
+        "cactusFallDamage": 100
+      },
+      "3": {
+        "threshold": 25000,
+        "ratePercent": 12,
+        "armTimeReducePercent": 50,
+        "cactusFallDamage": 100,
+        "cactusPierces": 2
+      }
+    },
+    "blover": {
+      "1": {
+        "threshold": 40,
+        "cooldownReducePercent": 15,
+        "bloverFogDurationPercent": 30
+      },
+      "2": {
+        "threshold": 160,
+        "cooldownReducePercent": 15,
+        "bloverFogDurationPercent": 30,
+        "bloverGustDamage": 40
+      },
+      "3": {
+        "threshold": 600,
+        "cooldownReducePercent": 15,
+        "bloverFogDurationPercent": 30,
+        "bloverGustDamage": 40,
+        "bloverHaste": true
+      }
+    },
+    "seashroom": {
+      "1": {
+        "threshold": 200,
+        "cooldownReducePercent": 20
+      },
+      "2": {
+        "threshold": 800,
+        "ratePercent": 15,
+        "cooldownReducePercent": 20,
+        "rangeBonusPx": 80
+      },
+      "3": {
+        "threshold": 3500,
+        "ratePercent": 15,
+        "cooldownReducePercent": 20,
+        "rangeBonusPx": 80,
+        "tidalSpore": true
+      }
+    },
+    "plantern": {
+      "1": {
+        "threshold": 1800,
+        "healthPercent": 50,
+        "cooldownReducePercent": 20
+      },
+      "2": {
+        "threshold": 9000,
+        "healthPercent": 50,
+        "cooldownReducePercent": 20,
+        "planternWarmAura": true
+      },
+      "3": {
+        "threshold": 36000,
+        "healthPercent": 50,
+        "cooldownReducePercent": 20,
+        "planternFogBonusTiles": 1,
+        "planternWarmAura": true,
+        "planternExposure": true
+      }
+    },
+    "torchwood": {
+      "1": {
+        "threshold": 5000,
+        "torchwoodDirectPercent": 10
+      },
+      "2": {
+        "threshold": 25000,
+        "healthPercent": 100,
+        "torchwoodDirectPercent": 10,
+        "torchwoodBiteDamage": 30
+      },
+      "3": {
+        "threshold": 100000,
+        "healthPercent": 100,
+        "torchwoodDirectPercent": 10,
+        "torchwoodBiteDamage": 30,
+        "torchwoodBlueFireEvery": 5
+      }
+    },
+    "tallnut": {
+      "1": {
+        "threshold": 800000,
+        "healthPercent": 15
+      },
+      "2": {
+        "threshold": 3200000,
+        "healthPercent": 15,
+        "tallnutBiteReductionPercent": 15,
+        "tallnutInterceptDamage": 150
+      },
+      "3": {
+        "threshold": 12000000,
+        "healthPercent": 15,
+        "initialArmor": 2000,
+        "tallnutBiteReductionPercent": 15,
+        "tallnutInterceptDamage": 150,
+        "tallnutBreakHealPercent": 25,
+        "tallnutBreakReductionPercent": 50
+      }
+    },
+    "jalapeno": {
+      "1": {
+        "threshold": 500,
+        "cooldownReducePercent": 10
+      },
+      "2": {
+        "threshold": 2000,
+        "damagePercent": 15,
+        "cooldownReducePercent": 10,
+        "armTimeReducePercent": 25
+      },
+      "3": {
+        "threshold": 10000,
+        "damagePercent": 15,
+        "cooldownReducePercent": 10,
+        "armTimeReducePercent": 25,
+        "jalapenoCrossFire": true
+      }
+    },
+    "spikeweed": {
+      "1": {
+        "threshold": 200000,
+        "ratePercent": 15
+      },
+      "2": {
+        "threshold": 800000,
+        "ratePercent": 15,
+        "spikeSlowDuration": 150
+      },
+      "3": {
+        "threshold": 3000000,
+        "ratePercent": 15,
+        "spikeSlowDuration": 150,
+        "spikeCrushCharges": 1
+      }
+    },
+    "iceshroom": {
+      "1": {
+        "threshold": 500,
+        "cooldownReducePercent": 12
+      },
+      "2": {
+        "threshold": 2500,
+        "cooldownReducePercent": 12,
+        "armTimeReducePercent": 40,
+        "damageFlat": 40
+      },
+      "3": {
+        "threshold": 12000,
+        "cooldownReducePercent": 12,
+        "armTimeReducePercent": 40,
+        "damageFlat": 40,
+        "iceShroomAftershock": true
+      }
+    },
+    "doomshroom": {
+      "1": {
+        "threshold": 600,
+        "damagePercent": 20
+      },
+      "2": {
+        "threshold": 2500,
+        "damagePercent": 20,
+        "craterDurationReducePercent": 40
+      },
+      "3": {
+        "threshold": 12000,
+        "damagePercent": 20,
+        "craterDurationReducePercent": 40,
+        "doomShroomRadiation": true
+      }
+    },
+    "sunflower": {
+      "1": {
+        "threshold": 250000,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 1500000,
+        "ratePercent": 12,
+        "cooldownReducePercent": 15
+      },
+      "3": {
+        "threshold": 10000000,
+        "ratePercent": 12,
+        "cooldownReducePercent": 15,
+        "instantSun": true
+      }
+    },
+    "peashooter": {
+      "1": {
+        "threshold": 1000,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 5000,
+        "ratePercent": 12,
+        "damagePercent": 15
+      },
+      "3": {
+        "threshold": 25000,
+        "ratePercent": 12,
+        "damagePercent": 15,
+        "bigPeaChancePercent": 30
+      }
+    },
+    "repeater": {
+      "1": {
+        "threshold": 1500,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 12,
+        "burstFocusDamagePercent": 30
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 12,
+        "burstFocusDamagePercent": 30,
+        "pulseTripleShot": true
+      }
+    },
+    "threepeater": {
+      "1": {
+        "threshold": 1500,
+        "ratePercent": 12
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 12,
+        "threepeaterFocus": true
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 12,
+        "ricochetChancePercent": 35,
+        "threepeaterFocus": true
+      }
+    },
+    "tanglekelp": {
+      "1": {
+        "threshold": 40,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 160,
+        "cooldownReducePercent": 15,
+        "kelpVortexDamage": 200
+      },
+      "3": {
+        "threshold": 600,
+        "cooldownReducePercent": 15,
+        "kelpVortexDamage": 200,
+        "kelpDoubleDrag": true
+      }
+    },
+    "cherrybomb": {
+      "1": {
+        "threshold": 500,
+        "cooldownReducePercent": 10
+      },
+      "2": {
+        "threshold": 2000,
+        "cooldownReducePercent": 10,
+        "armTimeReducePercent": 25,
+        "radiusPercent": 12
+      },
+      "3": {
+        "threshold": 10000,
+        "cooldownReducePercent": 10,
+        "armTimeReducePercent": 25,
+        "radiusPercent": 12,
+        "miniCherryChancePercent": 30
+      }
+    },
+    "wallnut": {
+      "1": {
+        "threshold": 500000,
+        "healthPercent": 15
+      },
+      "2": {
+        "threshold": 2000000,
+        "healthPercent": 15,
+        "cooldownReducePercent": 15
+      },
+      "3": {
+        "threshold": 7500000,
+        "healthPercent": 15,
+        "cooldownReducePercent": 15,
+        "initialArmor": 1000,
+        "armorBreakShockwave": true
+      }
+    },
+    "potatomine": {
+      "1": {
+        "threshold": 250,
+        "armTimeReducePercent": 20
+      },
+      "2": {
+        "threshold": 1000,
+        "armTimeReducePercent": 20,
+        "radiusPercent": 25
+      },
+      "3": {
+        "threshold": 5000,
+        "armTimeReducePercent": 20,
+        "radiusPercent": 25,
+        "potatoRearmChancePercent": 30
+      }
+    },
+    "snowpea": {
+      "1": {
+        "threshold": 350,
+        "ratePercent": 12,
+        "freezeBuildupPercent": 10
+      },
+      "2": {
+        "threshold": 1400,
+        "ratePercent": 12,
+        "chilledDamagePercent": 15,
+        "freezeBuildupPercent": 10
+      },
+      "3": {
+        "threshold": 7500,
+        "ratePercent": 12,
+        "chilledDamagePercent": 15,
+        "freezeBuildupPercent": 15
+      }
+    },
+    "puffshroom": {
+      "1": {
+        "threshold": 1000,
+        "cooldownReducePercent": 10
+      },
+      "2": {
+        "threshold": 5000,
+        "cooldownReducePercent": 10,
+        "rangeBonusPx": 40
+      },
+      "3": {
+        "threshold": 25000,
+        "cooldownReducePercent": 10,
+        "rangeBonusPx": 40,
+        "sporeBurst": true
+      }
+    },
+    "sunshroom": {
+      "1": {
+        "threshold": 250000,
+        "ratePercent": 10
+      },
+      "2": {
+        "threshold": 1500000,
+        "ratePercent": 10,
+        "growTimeReducePercent": 20
+      },
+      "3": {
+        "threshold": 10000000,
+        "ratePercent": 10,
+        "growTimeReducePercent": 20,
+        "matureSunValue": 30
+      }
+    },
+    "fumeshroom": {
+      "1": {
+        "threshold": 1500,
+        "ratePercent": 10
+      },
+      "2": {
+        "threshold": 7500,
+        "ratePercent": 10,
+        "crowdDamagePercent": 15
+      },
+      "3": {
+        "threshold": 35000,
+        "ratePercent": 10,
+        "crowdDamagePercent": 15,
+        "corrodeBonusPercent": 15,
+        "corrodeArmorExtraPercent": 10
+      }
+    },
+    "gravebuster": {
+      "1": {
+        "threshold": 30,
+        "ratePercent": 25
+      },
+      "2": {
+        "threshold": 120,
+        "ratePercent": 25,
+        "initialArmor": 400
+      },
+      "3": {
+        "threshold": 500,
+        "ratePercent": 25,
+        "initialArmor": 400,
+        "graveSunValue": 50
+      }
+    },
+    "hypnoshroom": {
+      "1": {
+        "threshold": 50,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 200,
+        "cooldownReducePercent": 15,
+        "hypnoHealthPercent": 50,
+        "hypnoDamagePercent": 25
+      },
+      "3": {
+        "threshold": 800,
+        "cooldownReducePercent": 15,
+        "hypnoHealthPercent": 50,
+        "hypnoDamagePercent": 25,
+        "hypnoContagion": true
+      }
+    },
+    "scaredyshroom": {
+      "1": {
+        "threshold": 1000,
+        "longRangeDamagePercent": 15,
+        "longRangePx": 320
+      },
+      "2": {
+        "threshold": 5000,
+        "longRangeDamagePercent": 15,
+        "longRangePx": 320,
+        "hideDamageReducePercent": 40,
+        "calmMind": true
+      },
+      "3": {
+        "threshold": 25000,
+        "longRangeDamagePercent": 15,
+        "longRangePx": 320,
+        "hideDamageReducePercent": 40,
+        "calmMind": true,
+        "sniperShot": true
+      }
+    },
+    "lilypad": {
+      "1": {
+        "threshold": 3600,
+        "cooldownReducePercent": 20
+      },
+      "2": {
+        "threshold": 18000,
+        "cooldownReducePercent": 20,
+        "lilyHealIntervalTicks": 300,
+        "lilyHealPercent": 3,
+        "lilyHealMinAmount": 15
+      },
+      "3": {
+        "threshold": 72000,
+        "cooldownReducePercent": 20,
+        "lilyHealIntervalTicks": 300,
+        "lilyHealPercent": 3,
+        "lilyHealMinAmount": 15,
+        "lilyAuraPerAdjPercent": 6,
+        "lilyAuraMaxAdj": 3
+      }
+    },
+    "squash": {
+      "1": {
+        "threshold": 300,
+        "cooldownReducePercent": 15
+      },
+      "2": {
+        "threshold": 1200,
+        "cooldownReducePercent": 15,
+        "radiusPercent": 25
+      },
+      "3": {
+        "threshold": 6000,
+        "cooldownReducePercent": 15,
+        "radiusPercent": 25,
+        "squashSecondSmash": true
+      }
+    }
+  },
+  "perk_pool": {
+    "commonChancePercent": 70
+  },
+  "perks": {
+    "family-pea-burn": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-poison": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-freeze": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-shock": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-barrage": {"enabled": true, "weight": 1, "damagePercent": 40, "critRatePercent": 25},
+    "family-lobber-burn": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-poison": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-freeze": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-shock": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-meteor-rain": {"enabled": true, "weight": 1, "damagePercent": 50, "critRatePercent": 25},
+    "family-mushroom-burn": {"enabled": true, "weight": 1, "buildupPercent": 6},
+    "family-mushroom-poison": {"enabled": true, "weight": 1, "buildupPercent": 6},
+    "family-mushroom-freeze": {"enabled": true, "weight": 1, "buildupPercent": 6},
+    "family-mushroom-shock": {"enabled": true, "weight": 1, "buildupPercent": 6},
+    "family-mushroom-spore-burst": {"enabled": true, "weight": 1, "damagePercent": 45, "critRatePercent": 25},
+    "damage": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 0,
+      "percentPerLevel": 10,
+      "qualityPercents": {
+        "1": 10,
+        "2": 15,
+        "3": 20
+      }
+    },
+    "plant-speed": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 0,
+      "percentPerLevel": 10,
+      "qualityPercents": {
+        "1": 10,
+        "2": 15,
+        "3": 20
+      }
+    },
+    "plant-health": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 0,
+      "percentPerLevel": 10,
+      "qualityPercents": {
+        "1": 10,
+        "2": 15,
+        "3": 20
+      }
+    },
+    "seed-cooldown": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 0,
+      "percentPerLevel": 5,
+      "qualityPercents": {
+        "1": 5,
+        "2": 8,
+        "3": 10
+      }
+    },
+    "falling-sun-rate": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 0,
+      "percentPerLevel": 10,
+      "qualityPercents": {
+        "1": 10,
+        "2": 15,
+        "3": 20
+      }
+    },
+    "pea-double-shot": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    },
+    "pea-chaos-power": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "chancePercent": 50
+    },
+    "sunflower-grow-toward-the-sun": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 3,
+      "maxSpeedPercent": 30
+    },
+    "wallnut-self-repair": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "delayTicks": 400,
+      "intervalTicks": 100,
+      "amount": 10
+    },
+    "potato-blazing-mine": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "durationTicks": 600,
+      "damagePerTick": 60
+    },
+    "snow-pea-icebreaker": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 25,
+      "shieldBreakFreezePercent": 40
+    },
+    "snow-pea-frost-rail": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "chancePercent": 20,
+      "guaranteeAfterMisses": 9,
+      "lanceDamage": 60,
+      "lanceSpeedPercent": 15,
+      "trailSpeedPercent": 30,
+      "trailCritPercent": 15
+    },
+    "repeater-staggered-volley": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    },
+    "repeater-gatling-rehearsal": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "speedPercentPerKill": 3,
+      "maxSpeedKills": 15
+    },
+    "cherry-cheap-powder": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "sunDiscount": 25
+    },
+    "puff-night-raid": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 20,
+      "rangeBonusPx": 80
+    },
+    "sun-shroom-colony-resonance": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "extraMatureSun": 5,
+      "dropsPerGift": 6
+    },
+    "grave-buster-bone-conversion": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    },
+    "hypno-shroom-genetic-mutation": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "extraSunCost": 45,
+      "extraCooldownTicks": 2500,
+      "mutationWeights": {
+        "7": 1,
+        "23": 1,
+        "31": 1,
+        "28": 1
+      }
+    },
+    "ice-shroom-absolute-zero": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "durationTicks": 500,
+      "freezePercentPerPulse": 1,
+      "damage": 500
+    },
+    "ice-shroom-glacial-epoch": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    },
+    "lily-pad-water-supply": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 15
+    },
+    "threepeater-lightweight": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "sunDiscount": 25
+    },
+    "tangle-kelp-cheap-weed": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "sunDiscount": 10
+    },
+    "starfruit-starlight": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    },
+    "execute": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "thresholdPercent": 5
+    },
+    "tap-dance": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "durationTicks": 500,
+      "speedPercentPerHit": 1
+    },
+    "hoarding": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "intervalTicks": 300
+    },
+    "final-execution": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "directDamageReductionPercent": 10,
+      "eliteThresholdCapPercent": 18,
+      "thresholdCapPercent": 35,
+      "blastHealthPercent": 15,
+      "thresholdPercentPerMark": 1
+    },
+    "cob-cannon-compression": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    },
+    "chosen-one": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0,
+      "bonusPercent": 33
+    },
+    "slot-machine": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 11,
+      "qualityPercents": {
+        "1": 11,
+        "2": 22,
+        "3": 33
+      },
+      "cooldownReducePercent": {
+        "1": 10,
+        "2": 15,
+        "3": 20
+      },
+      "sunRefundPercent": {
+        "1": 10,
+        "2": 15,
+        "3": 20
+      }
+    },
+    "transmutation": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 0
+    }
+  },
+  "waves": {
+    "timing": {
+      "firstTicks": 2000,
+      "flagTicks": 4500,
+      "intervalTicks": 2500,
+      "jitterTicks": 600
+    },
+    "lightningChancePercent": 12,
+    "flagBudgetMultiplier": 2.5,
+    "difficulty": {
+      "fast": {
+        "budgetMultiplier": 0.8,
+        "eliteWeightMultiplier": 1.1,
+        "gigaWeightMultiplier": 0.25
+      },
+      "normal": {
+        "budgetMultiplier": 1.1,
+        "eliteWeightMultiplier": 1.4,
+        "gigaWeightMultiplier": 0.6
+      },
+      "hard": {
+        "budgetMultiplier": 1.6,
+        "eliteWeightMultiplier": 1.8,
+        "gigaWeightMultiplier": 1.2
+      },
+      "extreme": {
+        "budgetMultiplier": 2.3,
+        "eliteWeightMultiplier": 2.5,
+        "gigaWeightMultiplier": 2.0
+      }
+    },
+    "stages": {
+      "fast": {
+        "1": {
+          "flags": 1,
+          "base": 2.5,
+          "step": 1.5,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            3
+          ]
+        },
+        "2": {
+          "flags": 2,
+          "base": 2.0,
+          "step": 0.85,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            8,
+            7
+          ]
+        },
+        "3": {
+          "flags": 2,
+          "base": 3.0,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14,
+            12,
+            13
+          ]
+        },
+        "4": {
+          "flags": 2,
+          "base": 3.5,
+          "step": 1.3,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            14,
+            16,
+            15,
+            18,
+            17
+          ]
+        },
+        "5": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.05,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16,
+            23,
+            32
+          ]
+        },
+        "lightning": {
+          "flags": 2,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            4,
+            3,
+            8,
+            7,
+            16,
+            15,
+            23,
+            32
+          ]
+        }
+      },
+      "normal": {
+        "1": {
+          "flags": 1,
+          "base": 2.5,
+          "step": 1.5,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            3
+          ]
+        },
+        "2": {
+          "flags": 2,
+          "base": 2.0,
+          "step": 0.85,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            8,
+            7
+          ]
+        },
+        "3": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 1.0,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14
+          ]
+        },
+        "4": {
+          "flags": 3,
+          "base": 3.0,
+          "step": 1.1,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14,
+            12,
+            13
+          ]
+        },
+        "5": {
+          "flags": 2,
+          "base": 3.5,
+          "step": 1.3,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            14,
+            16,
+            15,
+            18,
+            17
+          ]
+        },
+        "6": {
+          "flags": 3,
+          "base": 3.0,
+          "step": 1.0,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16
+          ]
+        },
+        "7": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16,
+            23,
+            32
+          ]
+        },
+        "lightning": {
+          "flags": 2,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            4,
+            3,
+            8,
+            7,
+            16,
+            15,
+            23,
+            32
+          ]
+        }
+      },
+      "hard": {
+        "1": {
+          "flags": 2,
+          "base": 2.0,
+          "step": 0.8,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            3
+          ]
+        },
+        "2": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 0.95,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            3,
+            7
+          ]
+        },
+        "3": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 0.9,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            8
+          ]
+        },
+        "4": {
+          "flags": 3,
+          "base": 2.5,
+          "step": 1.0,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            8,
+            7,
+            15
+          ]
+        },
+        "5": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 1.0,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14
+          ]
+        },
+        "6": {
+          "flags": 3,
+          "base": 3.0,
+          "step": 1.05,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14,
+            12,
+            13
+          ]
+        },
+        "7": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14,
+            12,
+            13,
+            3,
+            7,
+            23
+          ]
+        },
+        "8": {
+          "flags": 2,
+          "base": 3.0,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            14,
+            16,
+            18,
+            17
+          ]
+        },
+        "9": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.2,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            14,
+            16,
+            18,
+            17,
+            15,
+            8,
+            12,
+            13
+          ]
+        },
+        "10": {
+          "flags": 3,
+          "base": 3.0,
+          "step": 1.05,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3
+          ]
+        },
+        "11": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16,
+            7,
+            23
+          ]
+        },
+        "12": {
+          "flags": 4,
+          "base": 3.5,
+          "step": 1.2,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16,
+            7,
+            23,
+            15,
+            32
+          ]
+        },
+        "lightning": {
+          "flags": 2,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            4,
+            3,
+            8,
+            7,
+            16,
+            15,
+            23,
+            32
+          ]
+        }
+      },
+      "extreme": {
+        "1": {
+          "flags": 2,
+          "base": 2.0,
+          "step": 0.8,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            3
+          ]
+        },
+        "2": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 0.95,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            3,
+            7
+          ]
+        },
+        "3": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 0.9,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            8
+          ]
+        },
+        "4": {
+          "flags": 3,
+          "base": 2.5,
+          "step": 1.0,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            8,
+            7,
+            15
+          ]
+        },
+        "5": {
+          "flags": 2,
+          "base": 2.5,
+          "step": 1.0,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14
+          ]
+        },
+        "6": {
+          "flags": 3,
+          "base": 3.0,
+          "step": 1.05,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14,
+            12,
+            13
+          ]
+        },
+        "7": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            11,
+            14,
+            12,
+            13,
+            3,
+            7,
+            23
+          ]
+        },
+        "8": {
+          "flags": 2,
+          "base": 3.0,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            14,
+            16,
+            18,
+            17
+          ]
+        },
+        "9": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.2,
+          "zombiePool": [
+            0,
+            10,
+            2,
+            4,
+            14,
+            16,
+            18,
+            17,
+            15,
+            8,
+            12,
+            13
+          ]
+        },
+        "10": {
+          "flags": 3,
+          "base": 3.0,
+          "step": 1.05,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3
+          ]
+        },
+        "11": {
+          "flags": 3,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16,
+            7,
+            23
+          ]
+        },
+        "12": {
+          "flags": 4,
+          "base": 3.5,
+          "step": 1.2,
+          "zombiePool": [
+            0,
+            2,
+            4,
+            20,
+            22,
+            21,
+            3,
+            16,
+            7,
+            23,
+            15,
+            32
+          ]
+        },
+        "lightning": {
+          "flags": 2,
+          "base": 3.5,
+          "step": 1.15,
+          "zombiePool": [
+            0,
+            4,
+            3,
+            8,
+            7,
+            16,
+            15,
+            23,
+            32
+          ]
+        }
+      }
+    },
+    "zombies": {
+      "1": {
+        "cost": 1,
+        "weight": 0,
+        "minWave": 10
+      },
+      "0": {
+        "cost": 1,
+        "weight": 4000,
+        "minWave": 1
+      },
+      "2": {
+        "cost": 2,
+        "weight": 3500,
+        "minWave": 1
+      },
+      "5": {
+        "cost": 2,
+        "weight": 3500,
+        "minWave": 1
+      },
+      "4": {
+        "cost": 4,
+        "weight": 2800,
+        "minWave": 3
+      },
+      "6": {
+        "cost": 4,
+        "weight": 2800,
+        "minWave": 3
+      },
+      "10": {
+        "cost": 1,
+        "weight": 0,
+        "minWave": 1
+      },
+      "11": {
+        "cost": 4,
+        "weight": 2800,
+        "minWave": 3
+      },
+      "3": {
+        "cost": 4,
+        "weight": 2200,
+        "minWave": 3
+      },
+      "14": {
+        "cost": 4,
+        "weight": 2200,
+        "minWave": 3
+      },
+      "8": {
+        "cost": 5,
+        "weight": 2000,
+        "minWave": 4
+      },
+      "16": {
+        "cost": 5,
+        "weight": 2000,
+        "minWave": 4
+      },
+      "7": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "15": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "18": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "17": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "21": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "22": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "20": {
+        "cost": 6,
+        "weight": 1600,
+        "minWave": 5
+      },
+      "12": {
+        "cost": 7,
+        "weight": 1500,
+        "minWave": 6
+      },
+      "13": {
+        "cost": 6,
+        "weight": 1150,
+        "minWave": 6
+      },
+      "23": {
+        "cost": 10,
+        "weight": 1200,
+        "minWave": 10
+      },
+      "32": {
+        "cost": 15,
+        "weight": 1000,
+        "minWave": 15
+      }
+    }
+  },
+  "variants": {
+    "1": {
+      "enabled": true,
+      "minProgress": 0.15,
+      "kind": 0,
+      "helm": 1,
+      "extraHelm": 0,
+      "shield": 2,
+      "cost": 3,
+      "minWave": 2,
+      "weight": 2200,
+      "elite": false
+    },
+    "2": {
+      "enabled": true,
+      "minProgress": 0.25,
+      "kind": 0,
+      "helm": 1,
+      "extraHelm": 1,
+      "shield": 0,
+      "cost": 4,
+      "minWave": 4,
+      "weight": 1800,
+      "elite": true
+    },
+    "3": {
+      "enabled": true,
+      "minProgress": 0.25,
+      "kind": 0,
+      "helm": 1,
+      "extraHelm": 0,
+      "shield": 1,
+      "cost": 5,
+      "minWave": 4,
+      "weight": 1800,
+      "elite": true
+    },
+    "4": {
+      "enabled": true,
+      "minProgress": 0.25,
+      "kind": 0,
+      "helm": 2,
+      "extraHelm": 1,
+      "shield": 0,
+      "cost": 5,
+      "minWave": 4,
+      "weight": 1600,
+      "elite": true
+    },
+    "5": {
+      "enabled": true,
+      "minProgress": 0.33,
+      "kind": 10,
+      "helm": 2,
+      "extraHelm": 1,
+      "shield": 0,
+      "cost": 5,
+      "minWave": 4,
+      "weight": 1800,
+      "elite": true
+    },
+    "6": {
+      "enabled": true,
+      "minProgress": 0.45,
+      "kind": 0,
+      "helm": 2,
+      "extraHelm": 0,
+      "shield": 2,
+      "cost": 6,
+      "minWave": 5,
+      "weight": 1700,
+      "elite": true
+    },
+    "7": {
+      "enabled": true,
+      "minProgress": 0.45,
+      "kind": 0,
+      "helm": 2,
+      "extraHelm": 0,
+      "shield": 1,
+      "cost": 6,
+      "minWave": 5,
+      "weight": 1500,
+      "elite": true
+    },
+    "8": {
+      "enabled": true,
+      "minProgress": 0.45,
+      "kind": 0,
+      "helm": 2,
+      "extraHelm": 2,
+      "shield": 0,
+      "cost": 6,
+      "minWave": 5,
+      "weight": 1500,
+      "elite": true
+    },
+    "9": {
+      "enabled": true,
+      "minProgress": 0.45,
+      "kind": 10,
+      "helm": 2,
+      "extraHelm": 2,
+      "shield": 0,
+      "cost": 6,
+      "minWave": 5,
+      "weight": 1500,
+      "elite": true
+    },
+    "10": {
+      "enabled": true,
+      "minProgress": 0.6,
+      "kind": 0,
+      "helm": 3,
+      "extraHelm": 0,
+      "shield": 1,
+      "cost": 7,
+      "minWave": 6,
+      "weight": 1200,
+      "elite": true
+    },
+    "11": {
+      "enabled": true,
+      "minProgress": 0.6,
+      "kind": 10,
+      "helm": 3,
+      "extraHelm": 3,
+      "shield": 0,
+      "cost": 8,
+      "minWave": 7,
+      "weight": 1000,
+      "elite": true
+    },
+    "12": {
+      "enabled": true,
+      "minProgress": 0.7,
+      "kind": 0,
+      "helm": 2,
+      "extraHelm": 2,
+      "shield": 2,
+      "cost": 8,
+      "minWave": 7,
+      "weight": 1100,
+      "elite": true
+    },
+    "13": {
+      "enabled": true,
+      "minProgress": 0.7,
+      "kind": 0,
+      "helm": 2,
+      "extraHelm": 2,
+      "shield": 1,
+      "cost": 8,
+      "minWave": 8,
+      "weight": 1000,
+      "elite": true
+    },
+    "14": {
+      "enabled": true,
+      "minProgress": 0.82,
+      "kind": 0,
+      "helm": 3,
+      "extraHelm": 3,
+      "shield": 2,
+      "cost": 9,
+      "minWave": 9,
+      "weight": 800,
+      "elite": true
+    },
+    "15": {
+      "enabled": true,
+      "minProgress": 0.82,
+      "kind": 0,
+      "helm": 3,
+      "extraHelm": 3,
+      "shield": 1,
+      "cost": 9,
+      "minWave": 10,
+      "weight": 700,
+      "elite": true
+    }
+  },
+  "stage_mutators": {
+    "portal": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1
+    },
+    "protect-sunflower": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1
+    },
+    "acid_rain": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1
+    },
+    "random_projectiles": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1
+    },
+    "vase_drop": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1
+    },
+    "blind_box": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1
+    }
+  }
+}

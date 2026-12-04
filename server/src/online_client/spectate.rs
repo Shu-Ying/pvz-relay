@@ -35,7 +35,10 @@ pub(super) struct TicketRequest {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request<'a> {
-    Bind { ticket: &'a str },
+    Bind {
+        ticket: &'a str,
+        protocol_version: u32,
+    },
     Watch { seat: u8, generation: u32 },
 }
 
@@ -63,6 +66,8 @@ struct Session {
 struct Target {
     seat: u8,
     generation: u32,
+    epoch: u64,
+    peer_id: u64,
 }
 
 impl Default for Target {
@@ -70,6 +75,8 @@ impl Default for Target {
         Self {
             seat: 0,
             generation: 1,
+            epoch: 0,
+            peer_id: 0,
         }
     }
 }
@@ -107,6 +114,13 @@ impl Limits {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Download {
+    bytes: Bytes,
+    epoch: u64,
+    peer_id: u64,
+}
+
 #[derive(Default)]
 struct Buffers {
     closed: bool,
@@ -114,7 +128,7 @@ struct Buffers {
     connected: bool,
     limits: Limits,
     upload: Option<Bytes>,
-    download: Option<Bytes>,
+    download: Option<Download>,
 }
 
 impl Buffers {
@@ -144,7 +158,7 @@ impl Default for Spectate {
 }
 
 impl Spectate {
-    fn update(&self, match_id: u64, seat: u8, generation: u32) {
+    fn update(&self, match_id: u64, seat: u8, generation: u32, epoch: u64, peer_id: u64) {
         let mut buffers = self.buffers.lock().unwrap();
         if buffers.closed || buffers.disabled {
             return;
@@ -162,8 +176,10 @@ impl Spectate {
             Target::default()
         } else {
             Target {
-                seat: if generation == 0 || seat > 4 { 0 } else { seat },
+                seat: if generation == 0 || seat > 4 || peer_id == 0 { 0 } else { seat },
                 generation: generation.max(1),
+                epoch,
+                peer_id,
             }
         };
         if next != previous {
@@ -204,7 +220,7 @@ impl Spectate {
         let mut buffers = self.buffers.lock().unwrap();
         let desired = *self.desire.borrow();
         if buffers.connected && desired.session == session && matches_download(desired, &bytes) {
-            buffers.download = Some(bytes);
+            buffers.download = Some(Download { bytes, epoch: desired.target.epoch, peer_id: desired.target.peer_id });
         }
     }
 
@@ -355,7 +371,14 @@ async fn connect(
 
 async fn bind(address: &Url, ticket: &str) -> Result<ServerSocket, Code> {
     let mut socket = open_websocket(address, "/spectate", HEADER_BYTES + PAYLOAD_LIMIT).await?;
-    send(&mut socket, Request::Bind { ticket }).await?;
+    send(
+        &mut socket,
+        Request::Bind {
+            ticket,
+            protocol_version: super::net::VERSION,
+        },
+    )
+    .await?;
     loop {
         let message = socket.next().await;
         if let Some(text) = read_frame(&mut socket, message).await? {
@@ -386,9 +409,11 @@ pub unsafe extern "C" fn pvz_online_spectate_update(
     match_id: u64,
     seat: u8,
     generation: u32,
+    epoch: u64,
+    peer_id: u64,
 ) {
     if let Some(peer) = unsafe { peer.as_ref() } {
-        peer.spectate().update(match_id, seat, generation);
+        peer.spectate().update(match_id, seat, generation, epoch, peer_id);
     }
 }
 
@@ -447,11 +472,13 @@ pub unsafe extern "C" fn pvz_online_spectate_poll(
     peer: *const Peer,
     out: *mut u8,
     len: usize,
+    epoch: *mut u64,
+    peer_id: *mut u64,
 ) -> isize {
     let Some(peer) = (unsafe { peer.as_ref() }) else {
         return -1;
     };
-    if out.is_null() || len == 0 {
+    if out.is_null() || len == 0 || epoch.is_null() || peer_id.is_null() {
         return -1;
     }
     let mut buffers = peer.spectate().buffers.lock().unwrap();
@@ -461,11 +488,15 @@ pub unsafe extern "C" fn pvz_online_spectate_poll(
     let Some(frame) = &buffers.download else {
         return 0;
     };
-    if len < frame.len() {
+    if len < frame.bytes.len() {
         return -1;
     }
-    unsafe { ptr::copy_nonoverlapping(frame.as_ptr(), out, frame.len()) };
-    let written = frame.len() as isize;
+    unsafe {
+        ptr::copy_nonoverlapping(frame.bytes.as_ptr(), out, frame.bytes.len());
+        *epoch = frame.epoch;
+        *peer_id = frame.peer_id;
+    }
+    let written = frame.bytes.len() as isize;
     buffers.download = None;
     written
 }
@@ -487,7 +518,7 @@ mod tests {
     #[test]
     fn download_keeps_latest_frame_for_current_subscription_only() {
         let spectate = Spectate::default();
-        spectate.update(8, 2, 10);
+        spectate.update(8, 2, 10, 100, 200);
         let session = spectate.desire.borrow().session;
         spectate.set_connected(session, true);
         spectate.download(session, frame(8, 2, 10, 1));
@@ -496,18 +527,32 @@ mod tests {
         spectate.download(session, frame(8, 3, 10, 4));
         assert_eq!(
             spectate.buffers.lock().unwrap().download,
-            Some(frame(8, 2, 10, 2))
+            Some(Download { bytes: frame(8, 2, 10, 2), epoch: 100, peer_id: 200 })
         );
 
-        spectate.update(8, 3, 11);
+        spectate.update(8, 3, 11, 101, 300);
         spectate.download(session, frame(8, 3, 10, 5));
         assert_eq!(spectate.buffers.lock().unwrap().download, None);
 
-        spectate.update(0, 0, 0);
-        spectate.update(8, 3, 11);
+        spectate.download(session, frame(8, 3, 11, 6));
+        spectate.update(8, 0, 12, 102, 0);
+        spectate.download(session, frame(8, 3, 11, 7));
+        assert_eq!(spectate.buffers.lock().unwrap().download, None);
+
+        spectate.update(8, 3, 13, 103, 301);
+        spectate.download(session, frame(8, 3, 11, 8));
+        assert_eq!(spectate.buffers.lock().unwrap().download, None);
+        spectate.download(session, frame(8, 3, 13, 9));
+        assert_eq!(
+            spectate.buffers.lock().unwrap().download,
+            Some(Download { bytes: frame(8, 3, 13, 9), epoch: 103, peer_id: 301 })
+        );
+
+        spectate.update(0, 0, 0, 104, 0);
+        spectate.update(8, 3, 14, 105, 301);
         let new_session = spectate.desire.borrow().session;
         spectate.set_connected(new_session, true);
-        spectate.download(session, frame(8, 3, 11, 6));
+        spectate.download(session, frame(8, 3, 14, 10));
         assert_eq!(spectate.buffers.lock().unwrap().download, None);
     }
 }

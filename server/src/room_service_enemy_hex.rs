@@ -19,6 +19,7 @@ const POOLS: [&[&str]; 3] = [
         "deflective_armor",
         "corrosive_deathrattle",
         "emergency_barrier",
+        "jack_death_box",
     ],
     &[
         "damage_cap",
@@ -26,6 +27,7 @@ const POOLS: [&[&str]; 3] = [
         "nano_repair",
         "lethal_relay",
         "steel_reinforcement",
+        "gargantuar_ally_throw",
     ],
 ];
 

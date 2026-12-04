@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::room_service::{HostedListing, RoomError};
 
-pub(super) const VERSION: u32 = 10;
+pub(super) const VERSION: u32 = 17;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -54,6 +54,7 @@ pub(super) enum Reply {
     Joined {
         room_id: String,
         resume_token: String,
+        config_hash: String,
     },
     Command {
         text: String,
@@ -72,4 +73,19 @@ pub(super) struct Health {
     pub protocol_version: u32,
     pub requires_password: bool,
     pub spectate_enabled: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct VersionPlatform {
+    pub url: String,
+    pub sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct VersionManifest {
+    pub latest_version: String,
+    pub min_protocol: u32,
+    pub changelog: String,
+    pub windows: VersionPlatform,
+    pub android: VersionPlatform,
 }

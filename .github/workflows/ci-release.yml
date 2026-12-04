@@ -266,6 +266,10 @@ jobs:
     concurrency:
       group: release-${{ github.ref }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       - name: Download Android APK
         uses: actions/download-artifact@v8
         with:
@@ -328,3 +332,89 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "${assets[@]}" "${options[@]}"
           fi
+
+      - name: Generate version.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          DEPLOY_BASE_URL: ${{ secrets.DEPLOY_BASE_URL }}
+        run: |
+          set -euo pipefail
+          base_url="${DEPLOY_BASE_URL:-https://pvz.diuse.work}"
+          base_url="${base_url%/}"
+          latest_version="${RELEASE_TAG#v}"
+          min_protocol=$(sed -nE 's/.*const VERSION: u32 = ([0-9]+);.*/\1/p' server/src/online_server/protocol.rs | head -n1)
+          if [[ -z "$min_protocol" ]]; then
+            echo "::error::Failed to extract min_protocol from server/src/online_server/protocol.rs"
+            exit 1
+          fi
+          win_sha256=$(sha256sum release-assets/pvz-relay-windows-x64.zip | awk '{print $1}')
+          apk_sha256=$(sha256sum release-assets/pvz-relay-android-arm64-v8a-release.apk | awk '{print $1}')
+          changelog=$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""')
+
+          cp release-assets/pvz-relay-windows-x64.zip release-assets/pvz-relay-win-x64.zip
+          cp release-assets/pvz-relay-android-arm64-v8a-release.apk release-assets/pvz-relay-arm64.apk
+
+          jq -n \
+            --arg latest_version "$latest_version" \
+            --argjson min_protocol "$min_protocol" \
+            --arg changelog "$changelog" \
+            --arg win_url "${base_url}/releases/pvz-relay-win-x64.zip" \
+            --arg win_sha256 "$win_sha256" \
+            --arg apk_url "${base_url}/releases/pvz-relay-arm64.apk" \
+            --arg apk_sha256 "$apk_sha256" \
+            '{
+              latest_version: $latest_version,
+              min_protocol: $min_protocol,
+              changelog: $changelog,
+              windows: { url: $win_url, sha256: $win_sha256 },
+              android: { url: $apk_url, sha256: $apk_sha256 }
+            }' > release-assets/version.json
+          cat release-assets/version.json
+
+      - name: Upload version.json artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: release-assets/version.json
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Push release artifacts and version.json to server
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
+          DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DEPLOY_HOST:-}" || -z "${DEPLOY_USER:-}" || -z "${DEPLOY_SSH_KEY:-}" ]]; then
+            echo "::notice::Deploy secrets (DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY) not configured; skipping server push."
+            exit 0
+          fi
+          port="${DEPLOY_PORT:-22}"
+          releases_dir="${DEPLOY_RELEASES_DIR:-/var/www/pvz/releases}"
+          version_path="${DEPLOY_VERSION_PATH:-/opt/pvz-relay-server/version.json}"
+
+          umask 077
+          key_file=$(mktemp "$RUNNER_TEMP/deploy-key.XXXXXX")
+          trap 'rm -f -- "$key_file"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
+
+          ssh_opts=(-i "$key_file" -p "$port" -o StrictHostKeyChecking=accept-new)
+          scp_opts=(-i "$key_file" -P "$port" -o StrictHostKeyChecking=accept-new)
+
+          ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${releases_dir}' '$(dirname "$version_path")'"
+          scp "${scp_opts[@]}" \
+            release-assets/pvz-relay-win-x64.zip \
+            release-assets/pvz-relay-arm64.apk \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${releases_dir}/"
+          scp "${scp_opts[@]}" \
+            release-assets/version.json \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${version_path}.tmp"
+          ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "mv -f '${version_path}.tmp' '${version_path}'"

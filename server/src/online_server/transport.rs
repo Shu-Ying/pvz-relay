@@ -81,7 +81,7 @@ pub(super) async fn handle(
 ) {
     let _ = socket.set_nodelay(true);
     let Ok(Ok(Some((mut ws, route, _slot)))) =
-        timeout(HTTP_TIMEOUT, accept(socket, settings, slots, header_slot)).await
+        timeout(HTTP_TIMEOUT, accept(socket, settings, rooms, slots, header_slot)).await
     else {
         return;
     };
@@ -92,7 +92,7 @@ pub(super) async fn handle(
         }
         Route::Spectate => {
             if let Some(spectate) = spectate {
-                spectate::serve(ws, connection, spectate).await;
+                spectate::serve(ws, connection, spectate, settings.min_protocol()).await;
             }
         }
     }
@@ -101,6 +101,7 @@ pub(super) async fn handle(
 async fn accept<'a>(
     socket: TcpStream,
     settings: &Settings,
+    rooms: &Rooms,
     slots: &'a Slots,
     header_slot: OwnedSemaphorePermit,
 ) -> io::Result<Option<(Socket, Route, SemaphorePermit<'a>)>> {
@@ -124,6 +125,16 @@ async fn accept<'a>(
         .split_inclusive(|&byte| byte == b'\n')
         .next()
         .unwrap_or_default();
+    if let Some(target) = std::str::from_utf8(request_line).ok().and_then(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        let (method, target, version) = (fields.next()?, fields.next()?, fields.next()?);
+        (method == "GET" && matches!(version, "HTTP/1.0" | "HTTP/1.1")
+            && fields.next().is_none() && target.split('?').next() == Some("/config"))
+            .then_some(target)
+    }) {
+        serve_config(&mut write, target, &headers, rooms).await?;
+        return Ok(None);
+    }
     drop(header_slot);
     match request_line {
         b"GET /health HTTP/1.1\r\n"
@@ -143,6 +154,40 @@ async fn accept<'a>(
             write.write_all(header.as_bytes()).await?;
             if request_line.starts_with(b"GET ") {
                 write.write_all(&body).await?;
+            }
+            write.shutdown().await?;
+            return Ok(None);
+        }
+        b"GET /version.json HTTP/1.1\r\n"
+        | b"GET /version.json HTTP/1.0\r\n"
+        | b"HEAD /version.json HTTP/1.1\r\n"
+        | b"HEAD /version.json HTTP/1.0\r\n" => {
+            match settings.read_version_manifest() {
+                Ok(manifest) => {
+                    let body = serde_json::to_vec(&manifest)?;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    write.write_all(header.as_bytes()).await?;
+                    if request_line.starts_with(b"GET ") {
+                        write.write_all(&body).await?;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    write
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await?;
+                }
+                Err(_) => {
+                    write
+                        .write_all(
+                            b"HTTP/1.1 500 Internal Server Error\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await?;
+                }
             }
             write.shutdown().await?;
             return Ok(None);
@@ -210,7 +255,13 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     let Ok(Some(Ok(Message::Text(hello)))) = timeout(HELLO_TIMEOUT, ws.next()).await else {
         return;
     };
+    let min_protocol = settings.min_protocol();
     let reply = match serde_json::from_str::<Request>(&hello) {
+        Ok(Request::Hello {
+            protocol_version, ..
+        }) if protocol_version < min_protocol => Reply::Error {
+            code: "VERSION_OUTDATED",
+        },
         Ok(Request::Hello {
             protocol_version, ..
         }) if protocol_version != VERSION => Reply::Error { code: "VERSION" },
@@ -399,10 +450,12 @@ fn dispatch(
             (room_id, resume_token, member)
         }
     };
+    let config_hash = member.config_hash();
     *membership = Some(member);
     Ok(Reply::Joined {
         room_id,
         resume_token: token,
+        config_hash,
     })
 }
 
@@ -416,4 +469,52 @@ async fn write_reply<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?
     .map_err(io::Error::other)
+}
+
+
+async fn serve_config(
+    write: &mut OwnedWriteHalf,
+    target: &str,
+    headers: &[u8],
+    rooms: &Rooms,
+) -> io::Result<()> {
+    let mut hash = None;
+    let mut room = None;
+    if let Some((_, query)) = target.split_once('?') {
+        for (name, value) in query.split('&').filter_map(|part| part.split_once('=')) {
+            match name {
+                "hash" => hash = Some(value),
+                "room" => room = Some(value),
+                _ => {}
+            }
+        }
+    }
+    let snapshot = match room {
+        Some(id) => rooms.game_config(id),
+        None => Some(rooms.config.latest()),
+    };
+    let Some(snapshot) = snapshot else {
+        return write.write_all(b"HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+    };
+    let current = snapshot.hash();
+    let etag_matches = std::str::from_utf8(headers).unwrap_or_default().lines().skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("If-None-Match"))
+        .flat_map(|(_, value)| value.split(','))
+        .any(|tag| {
+            let tag = tag.trim();
+            let tag = tag.strip_prefix("W/").unwrap_or(tag);
+            tag == "*" || tag == current || tag.strip_prefix('"').and_then(|s| s.strip_suffix('"')) == Some(current)
+        });
+    let common = format!("ETag: \"{current}\"\r\nX-Config-Hash: {current}\r\nCache-Control: no-cache\r\nConnection: close\r\n");
+    if etag_matches || hash == Some(current) {
+        return write.write_all(format!("HTTP/1.1 304 Not Modified\r\n{common}\r\n").as_bytes()).await;
+    }
+    let body = super::game_config::gzip(snapshot.bytes())?;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\n{common}Content-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        body.len(),
+    );
+    write.write_all(response.as_bytes()).await?;
+    write.write_all(&body).await
 }

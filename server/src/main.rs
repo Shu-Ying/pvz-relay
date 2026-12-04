@@ -78,6 +78,15 @@ fn sample_zombie() -> Zombie {
         shield_hp: 0,
         flags: 0,
         element: Default::default(),
+        mind_controlled: false,
+        relay_direction: Default::default(),
+        charm_owner_seat: -1,
+        special_phase: 0,
+        charm_stats: None,
+        element_slots: Default::default(),
+        reactions: None,
+        blind_box: None,
+        thrown: Default::default(),
     }
 }
 
@@ -168,6 +177,37 @@ fn main() -> Result<(), Error> {
 mod tests {
     use super::*;
     use pvz_relay::room::{MatchStatus, Outcome};
+
+    #[test]
+    fn bounced_zombie_rerolls_once_and_does_not_skip_an_empty_upstream_seat() {
+        use pvz_relay::room::{BounceSource, ThrownZombie};
+
+        let mut room = Room::new(&[5, 5, 6]).unwrap();
+        let mut zombie = sample_zombie();
+        zombie.row = 5;
+        zombie.thrown = ThrownZombie {
+            source: BounceSource::Umbrella,
+            column: 5,
+            bounced: true,
+            ..Default::default()
+        };
+        let id = breach(3, 1);
+        assert_eq!(room.report_breach(id, zombie.clone()), Ok(Outcome::Relayed { to: 2 }));
+        let first_row = room.pending(2).unwrap()[0].1.row;
+        assert!(first_row < 5);
+        assert_eq!(room.report_breach(id, zombie.clone()), Ok(Outcome::Relayed { to: 2 }));
+        let deliveries = room.pending(2).unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].1.row, first_row);
+        assert_eq!(deliveries[0].1.thrown, zombie.thrown);
+        assert_eq!(room.report_breach(id, Zombie { row: 4, ..zombie.clone() }), Err(Error::BreachIdReused));
+
+        room.remove_seat(2).unwrap();
+        assert_eq!(room.report_breach(breach(3, 2), zombie.clone()), Ok(Outcome::Exited));
+        assert!(room.pending(1).unwrap().is_empty());
+        assert_eq!(room.report_breach(breach(1, 1), Zombie { row: 0, ..zombie }), Ok(Outcome::Exited));
+        assert_eq!(room.status(), MatchStatus::Running);
+    }
 
     #[test]
     fn offline_seat_remains_the_target_and_replays_until_acknowledged() {

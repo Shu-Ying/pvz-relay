@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, time::Instant};
 
-use crate::room::{ArmorState, BreachId, ElementState, GiftId, MatchStatus, Pause, Room, SeatId, Zombie};
+use crate::room::{ArmorState, BlindBoxState, BounceSource, Outcome, ThrownZombie, BreachId, CharmArmor, CharmStats, ElementReactions, ElementSlot, ElementState, GiftId, MatchStatus, Pause, RelayDirection, Room, SeatId, Zombie};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CombatWire {
@@ -23,6 +23,22 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                         element.dot_remaining_scaled, element.trigger_plant, element.owner, element.dot_rate_scaled,
                         element.dot_carry_scaled, element.frostbite, element.corrosion_ticks, element.mist_slow_ticks)
                         .expect("string writer");
+                    let [first, second] = zombie.element_slots;
+                    if first.kind != 0 || second.kind != 0 {
+                        write!(reply, " SLOTS {} {} {} {} {} {}", first.kind, first.gauge_bp, first.age,
+                            second.kind, second.gauge_bp, second.age).expect("string writer");
+                    }
+                    if let Some(reactions) = zombie.reactions {
+                        reply.push_str(" REACTIONS");
+                        for timer in reactions.timers {
+                            write!(reply, " {timer}").expect("string writer");
+                        }
+                        write!(reply, " {} {} {}", reactions.pyro_accumulator, reactions.pyro_source, reactions.pyro_owner)
+                            .expect("string writer");
+                        if reactions.shock_cd_ticks > 0 {
+                            write!(reply, " {}", reactions.shock_cd_ticks).expect("string writer");
+                        }
+                    }
                 }
                 CombatWire::Prototype if zombie.shield_hp != 0 || zombie.flags != 0 || zombie.armor.is_some() => {
                     write!(reply, " {} {} {} {}", zombie.freeze_meter_bp, zombie.freeze_immune_ticks,
@@ -48,6 +64,34 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                         hex.barrier_hp, hex.barrier_ticks, u8::from(hex.lethal_buffed), hex.repair_ticks)
                         .expect("string writer");
                 }
+            }
+            if let Some(bb) = zombie.blind_box {
+                write!(reply, " BLINDBOX 1 {} {} {} {} {} {} {}",
+                    bb.shell_hp, u8::from(bb.is_sun_egg), bb.real_kind,
+                    bb.real_helm, bb.real_extra_helm, bb.real_shield, bb.real_body_max)
+                    .expect("string writer");
+            }
+            if let Some(stats) = zombie.charm_stats {
+                write!(
+                    reply,
+                    " CHARM 1 {} {} {} {} {} {}",
+                    zombie.relay_direction as u8,
+                    zombie.charm_owner_seat,
+                    zombie.special_phase,
+                    stats.body_max,
+                    stats.health_percent,
+                    stats.damage_percent
+                )
+                .expect("string writer");
+                if let Some(armor) = stats.armor {
+                    write!(reply, " {} {} {} {}", armor.helm_max, armor.extra_max, armor.shield_max, u8::from(armor.relay_armor))
+                        .expect("string writer");
+                }
+            }
+            if matches!(wire, CombatWire::Room) && zombie.thrown != ThrownZombie::default() {
+                let thrown = zombie.thrown;
+                write!(reply, " THROW {} {} {} {} {}", thrown.source.as_str(), thrown.column,
+                    u8::from(thrown.bounced), thrown.ally_throws, thrown.cooldown_ticks).expect("string writer");
             }
             reply.push('\n');
         }
@@ -86,6 +130,128 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
             ));
         }
     }
+}
+
+fn split_blind_box<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<BlindBoxState>)> {
+    let Some(index) = tail.iter().position(|&field| field == "BLINDBOX") else {
+        return Some((tail, None));
+    };
+    let (prefix, fields) = tail.split_at(index);
+    let ["BLINDBOX", "1", shell_hp, is_sun_egg @ ("0" | "1"), real_kind, real_helm, real_extra_helm, real_shield, real_body_max] = fields else {
+        return None;
+    };
+    Some((prefix, Some(BlindBoxState {
+        shell_hp: shell_hp.parse().ok()?,
+        is_sun_egg: *is_sun_egg == "1",
+        real_kind: real_kind.parse().ok()?,
+        real_helm: real_helm.parse().ok()?,
+        real_extra_helm: real_extra_helm.parse().ok()?,
+        real_shield: real_shield.parse().ok()?,
+        real_body_max: real_body_max.parse().ok()?,
+    })))
+}
+
+fn split_charm<'a, 'b>(
+    tail: &'a [&'b str],
+) -> Option<(&'a [&'b str], RelayDirection, i8, u8, Option<CharmStats>)> {
+    let Some(index) = tail.iter().position(|&field| field == "CHARM") else {
+        return Some((tail, RelayDirection::Downstream, -1, 0, None));
+    };
+    let (prefix, charm) = tail.split_at(index);
+    let ["CHARM", "1", direction, owner_seat, special_phase, body_max, health_percent, damage_percent, armor @ ..] = charm else {
+        return None;
+    };
+    let relay_direction = match *direction {
+        "0" => RelayDirection::Downstream,
+        "1" => RelayDirection::Upstream,
+        _ => return None,
+    };
+    let armor = match armor {
+        [] => None,
+        [helm_max, extra_max, shield_max, relay_armor @ ("0" | "1")] => Some(CharmArmor {
+            helm_max: helm_max.parse().ok()?,
+            extra_max: extra_max.parse().ok()?,
+            shield_max: shield_max.parse().ok()?,
+            relay_armor: *relay_armor == "1",
+        }),
+        _ => return None,
+    };
+    Some((
+        prefix,
+        relay_direction,
+        owner_seat.parse().ok()?,
+        special_phase.parse().ok()?,
+        Some(CharmStats {
+            body_max: body_max.parse().ok()?,
+            health_percent: health_percent.parse().ok()?,
+            damage_percent: damage_percent.parse().ok()?,
+            armor,
+        }),
+    ))
+}
+
+fn split_element_slots<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], [ElementSlot; 2])> {
+    let Some(index) = tail.iter().position(|&field| field == "SLOTS") else {
+        return Some((tail, [ElementSlot::default(); 2]));
+    };
+    let (prefix, fields) = tail.split_at(index);
+    let ["SLOTS", first_kind, first_gauge, first_age, second_kind, second_gauge, second_age] = fields else {
+        return None;
+    };
+    Some((prefix, [
+        ElementSlot { kind: first_kind.parse().ok()?, gauge_bp: first_gauge.parse().ok()?, age: first_age.parse().ok()? },
+        ElementSlot { kind: second_kind.parse().ok()?, gauge_bp: second_gauge.parse().ok()?, age: second_age.parse().ok()? },
+    ]))
+}
+
+fn split_throw<'a, 'b>(tail: &'a [&'b str], wire: CombatWire) -> Option<(&'a [&'b str], ThrownZombie)> {
+    let Some(index) = tail.iter().position(|&field| field == "THROW") else {
+        return Some((tail, ThrownZombie::default()));
+    };
+    if !matches!(wire, CombatWire::Room) {
+        return None;
+    }
+    let (prefix, suffix) = tail.split_at(index);
+    let ["THROW", source, column, bounced, count, cooldown] = suffix else { return None };
+    let thrown = ThrownZombie {
+        source: match *source {
+            "none" => BounceSource::None,
+            "umbrella" => BounceSource::Umbrella,
+            "blover" => BounceSource::Blover,
+            _ => return None,
+        },
+        column: column.parse().ok()?,
+        bounced: match *bounced { "0" => false, "1" => true, _ => return None },
+        ally_throws: count.parse().ok()?,
+        cooldown_ticks: cooldown.parse().ok()?,
+    };
+    Some((prefix, thrown))
+}
+
+fn split_reactions<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<ElementReactions>)> {
+    let Some(index) = tail.iter().position(|&field| field == "REACTIONS") else {
+        return Some((tail, None));
+    };
+    let (prefix, fields) = tail.split_at(index);
+    let ["REACTIONS", timers @ .., pyro_accumulator, pyro_source, pyro_owner] = fields.get(..13)? else {
+        return None;
+    };
+    let shock_cd_ticks = match fields.get(13..) {
+        Some([]) => 0,
+        Some([value]) => value.parse().ok()?,
+        _ => return None,
+    };
+    let mut parsed_timers = [0; 9];
+    for (parsed, field) in parsed_timers.iter_mut().zip(timers) {
+        *parsed = field.parse().ok()?;
+    }
+    Some((prefix, Some(ElementReactions {
+        timers: parsed_timers,
+        shock_cd_ticks,
+        pyro_accumulator: pyro_accumulator.parse().ok()?,
+        pyro_source: pyro_source.parse().ok()?,
+        pyro_owner: pyro_owner.parse().ok()?,
+    })))
 }
 
 fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<ArmorState>)> {
@@ -192,7 +358,22 @@ pub(crate) fn combat_command(
         }
         ["BREACH", id, kind, row, body, helmet, chill, ref tail @ ..] => {
             let sequence = id.parse().ok()?;
+            let Some((tail, thrown)) = split_throw(tail, wire) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
+            let Some((tail, relay_direction, charm_owner_seat, special_phase, charm_stats)) = split_charm(tail) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
+            let Some((tail, blind_box)) = split_blind_box(tail) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
             let Some((tail, armor)) = split_armor(tail) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
+            let Some((tail, reactions)) = split_reactions(tail) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
+            let Some((tail, element_slots)) = split_element_slots(tail) else {
                 return Some(format!("REJECT {sequence}\n"));
             };
             let Some((freeze_meter_bp, freeze_immune_ticks, shield_hp, flags, element)) = parse_breach_tail(tail, wire) else {
@@ -210,6 +391,15 @@ pub(crate) fn combat_command(
                 shield_hp,
                 flags,
                 element,
+                mind_controlled: charm_stats.is_some(),
+                relay_direction,
+                charm_owner_seat,
+                special_phase,
+                charm_stats,
+                element_slots,
+                reactions,
+                blind_box,
+                thrown,
             };
             let id = BreachId { seat, sequence };
             if reconnect_hold && !room.has_breach_receipt(id) {
@@ -218,7 +408,11 @@ pub(crate) fn combat_command(
             return Some(match room.report_breach(id, zombie) {
                 Ok(outcome) => {
                     log(format!("Seat {seat}: breach {sequence}, {outcome:?}"));
-                    format!("BREACHED {sequence}\n")
+                    if thrown.source != BounceSource::None && outcome == Outcome::Exited {
+                        format!("BOUNCE_EXITED {sequence}\n")
+                    } else {
+                        format!("BREACHED {sequence}\n")
+                    }
                 }
                 Err(_) => format!("REJECT {sequence}\n"),
             });

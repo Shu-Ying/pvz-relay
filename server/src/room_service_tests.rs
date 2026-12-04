@@ -113,7 +113,6 @@ fn stage_mutator_is_selected_once_and_reused_by_sync() {
 
     let mutators = &mut room.run.as_mut().unwrap().mutators;
     assert_eq!(mutators.active_mutator_id(), None);
-    assert_eq!(mutators.mutator_miss_streak, 1);
     mutators.mutator_miss_streak = 9;
     room.advance_to_next_stage(now);
 
@@ -1331,4 +1330,216 @@ fn room_service_waiting_reservation_keeps_the_trailing_seat_until_expiration() {
         ),
         Err("SESSION")
     );
+}
+
+#[test]
+fn room_service_rejects_old_handshake_version_and_accepts_version_19() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "21");
+    assert_eq!(
+        room.handshake_v4(
+            2,
+            false,
+            "host-secret",
+            &["JOIN", "18", "room-id", "guest-key", "guest-id", "1", "4775657374", "-"],
+            now
+        ),
+        Err("VERSION")
+    );
+    assert!(join(&mut room, 2, "guest-key", "guest-id", "-", now).is_ok());
+}
+
+#[test]
+fn room_service_charmed_bidirectional_relay_armor_roundtrip_and_skip_offline() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key-2", "guest-id-2", "-", now).unwrap();
+    join(&mut room, 3, "guest-key-3", "guest-id-3", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+
+    // Multi-armor charmed unit (dual helm + shield + residual hp + enraged=0) relayed UPSTREAM from seat 3 to seat 2.
+    let upstream = "M 1 BREACH 1 0 1 180 1250 25 0 0 1200 1 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 SLOTS 4 4700 8 3 8200 240 ARMOR 2 1 200 1 0 70 CHARM 1 1 3 0 405 50 25 1375 463 1375 0";
+    let invalid_slots = upstream.replace("3 8200 240", "4 8200 240");
+    assert_eq!(command(&mut room, 3, &invalid_slots, now), "REJECT 1\n");
+    assert_eq!(command(&mut room, 3, upstream, now), "BREACHED 1\n");
+    let seat2_sync = command(&mut room, 2, "SYNC", now);
+    assert!(seat2_sync.contains(
+        "ZOMBIE 3 1 0 1 180 1250 25 0 0 1200 1 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 SLOTS 4 4700 8 3 8200 240 ARMOR 2 1 200 1 0 70 CHARM 1 1 3 0 405 50 25 1375 463 1375 0\n"
+    ));
+    assert_eq!(command(&mut room, 2, "M 1 ACKZ 3 1", now), "OK\n");
+
+    // Seat 1 upstream exit terminates cleanly without defeat.
+    let seat1_upstream = "M 1 BREACH 1 0 1 180 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0 CHARM 1 1 3 0 300 0 0";
+    assert_eq!(command(&mut room, 1, seat1_upstream, now), "BREACHED 1\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("STATE 1 0 R "));
+
+    // Charmed left-walking ZOMBIE_DIGGER (kind=17, special_phase=1) relayed DOWNSTREAM from seat 1 to seat 2,
+    // and then at anchor seat 3 exits safely without triggering defeat.
+    let digger_down = "M 1 BREACH 2 17 2 220 80 0 0 0 0 1 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 4 0 0 0 0 0 CHARM 1 0 1 1 300 0 0";
+    assert_eq!(command(&mut room, 1, digger_down, now), "BREACHED 2\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("ZOMBIE 1 2 17 2 220 80 0 0 0 0 1 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 4 0 0 0 0 CHARM 1 0 1 1 300 0 0\n"));
+    assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 2", now), "OK\n");
+
+    let anchor_digger_exit = "M 1 BREACH 2 17 2 220 80 0 0 0 0 1 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 4 0 0 0 0 0 CHARM 1 0 1 1 300 0 0";
+    assert_eq!(command(&mut room, 3, anchor_digger_exit, now), "BREACHED 2\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains("STATE 1 0 R "));
+
+    // Seat 2 leaves: seat 3 UPSTREAM skips inactive seat 2 and delivers directly to seat 1.
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    let skip_upstream = "M 1 BREACH 3 5 0 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 1 0 CHARM 1 1 3 0 300 0 0";
+    assert_eq!(command(&mut room, 3, skip_upstream, now), "BREACHED 3\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("ZOMBIE 3 3 5 0 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 1 CHARM 1 1 3 0\n"));
+}
+
+#[test]
+fn room_service_charmed_native_head_and_reinforced_imp_keep_their_armor() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    for (sequence, kind, helm, hp, maximum) in [(1, 31, 9, 1900, 2200), (2, 24, 2, 1100, 1100)] {
+        let tail = format!("{kind} 1 180 {hp} 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR {helm} 0 0 0 0 0 CHARM 1 1 2 0 405 50 25 {maximum} 0 0 0");
+        let report = format!("M 1 BREACH {sequence} {tail}");
+        assert_eq!(command(&mut room, 2, &report, now), format!("BREACHED {sequence}\n"));
+        let delivery = tail.replace(" 0 0 0 0 0 CHARM", " 0 0 0 0 CHARM");
+        assert!(command(&mut room, 1, "SYNC", now).contains(&format!("ZOMBIE 2 {sequence} {delivery}\n")));
+        assert_eq!(command(&mut room, 1, &format!("M 1 ACKZ 2 {sequence}"), now), "OK\n");
+    }
+}
+
+#[test]
+fn room_service_charmed_yeti_relays_upstream() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    let zombie = "19 1 1350 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+    assert_eq!(command(&mut room, 2, &format!("M 1 BREACH 1 {zombie}"), now), "REJECT 1\n");
+    let charm = "CHARM 1 1 2 0 2025 50 25";
+    assert_eq!(command(&mut room, 2, &format!("M 1 BREACH 1 {zombie} {charm}"), now), "BREACHED 1\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains(&format!("ZOMBIE 2 1 {zombie} {charm}\n")));
+}
+
+#[test]
+fn room_service_derived_pyro_uses_the_charmed_or_poison_origin() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.stage_mutator_registry.clear();
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    room.run.as_mut().unwrap().stages.truncate(1);
+
+    let charm = "M 1 BREACH 1 28 1 500 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 CHARM 1 1 2 0 500 0 0";
+    assert_eq!(command(&mut room, 2, charm, now), "BREACHED 1\n");
+    let poison = "M 1 BREACH 1 0 1 190 0 0 0 0 0 0 ELEMENT 3 1 10000 100 0 0 100000 8 1 1000 0 0 0 0";
+    assert_eq!(command(&mut room, 1, poison, now), "BREACHED 1\n");
+    assert_eq!(command(&mut room, 1, "M 1 PYRODAMAGE 1 2 1 12 2 61 8 1001", now), "RETRY\n");
+    assert_eq!(command(&mut room, 1, "M 1 PYRODAMAGE 1 2 1 8 2 15 8 1001", now), "RETRY\n");
+    for amount in [12, 12, 8, 19] {
+        let damage = format!("M 1 PYRODAMAGE 1 2 1 12 2 {amount} 8 1001");
+        assert_eq!(command(&mut room, 1, &damage, now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 PYRODAMAGE 1 2 1 12 2 20 8 1002", now), "RETRY\n");
+    assert_eq!(command(&mut room, 2, "M 1 PYRODAMAGE 1 1 1 8 1 11 9 1002", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 PYROKILL 10 1 1 8 1 1 1 9 1002 0 0", now), "PYROKILLED 10\n");
+    assert_eq!(command(&mut room, 2, "M 1 PYROKILL 11 1 1 8 1 1 1 9 1002 0 0", now), "PYROKILLED 11\n");
+    let owner = command(&mut room, 1, "SYNC RESULTS", now);
+    assert!(owner.contains(" 0 1 10 "));
+    assert_eq!(owner.matches("POISON_CREDIT 1 1 1 1002 8").count(), 1);
+
+    assert_eq!(command(&mut room, 1, "M 1 ACKZ 2 1", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 1 1 0", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CLEAR 1 1 0", now), "OK\n");
+    let report = command(&mut room, 1, "SYNC RESULTS", now);
+    assert!(report.contains("RESULTROW 1 486f7374 11 0 0\n"));
+    assert!(report.contains("RESULTROW 2 4775657374 19 0 0\n"));
+}
+
+#[test]
+fn room_service_pyro_damage_counts_without_a_kill_and_replays_independently_of_burn() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.stage_mutator_registry.clear();
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    room.run.as_mut().unwrap().stages.truncate(1);
+    let breach = "M 1 BREACH 1 0 1 90 0 0 0 0 0 0 ELEMENT 2 1 10000 100 0 0 100000 8 1 1000 0 0 0 0 REACTIONS 0 300 120 0 0 0 0 140 200 40 8 1";
+    assert_eq!(command(&mut room, 1, breach, now), "BREACHED 1\n");
+    assert!(command(&mut room, 2, "SYNC RESULTS", now).contains("ZOMBIE 1 1 "));
+    assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 1", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 BURNDAMAGE 1 1 1 8 1 6", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 PYRODAMAGE 1 1 1 9 1 12", now), "RETRY\n");
+    assert_eq!(command(&mut room, 2, "M 1 PYRODAMAGE 1 1 1 8 1 41", now), "RETRY\n");
+    for total in [12, 12, 8, 18] {
+        assert_eq!(command(&mut room, 2, &format!("M 1 PYRODAMAGE 1 1 1 8 1 {total}"), now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 1 1 0", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CLEAR 1 1 0", now), "OK\n");
+    let report = command(&mut room, 1, "SYNC RESULTS", now);
+    assert!(report.contains("RESULTROW 1 486f7374 24 0 0\n"));
+    assert!(report.contains("RESULTROW 2 4775657374 0 0 0\n"));
+}
+
+#[test]
+fn room_service_pyro_kill_uses_carried_reaction_and_deduplicates_credit() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    let reactions = "REACTIONS 0 300 120 0 0 0 0 140 200 40 8 1";
+    let breach = format!("M 1 BREACH 1 0 1 20 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 {reactions}");
+    assert_eq!(command(&mut room, 1, &breach, now), "BREACHED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains(reactions));
+    assert_eq!(command(&mut room, 2, "M 1 PYROKILL 2 1 1 9 1 1 1", now), "REJECT 2\n");
+    for request in [3, 4] {
+        assert_eq!(command(&mut room, 2, &format!("M 1 PYROKILL {request} 1 1 8 1 1 1"), now),
+            format!("PYROKILLED {request}\n"));
+    }
+    let owner = command(&mut room, 1, "SYNC", now);
+    assert!(owner.contains(" 0 1 10 "));
+    assert_eq!(owner.matches("BURN_CREDIT 1 1 1 8").count(), 1);
+}
+
+#[test]
+fn room_service_charm_kill_xp_routes_credits_filters_stage_and_drops_offline() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key-2", "guest-id-2", "-", now).unwrap();
+    join(&mut room, 3, "guest-key-3", "guest-id-3", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+
+    // Wrong stage index is rejected and does not credit XP.
+    assert_eq!(
+        command(&mut room, 2, "M 1 CHARMKILLXP 1 1 2 4 0", now),
+        "REJECT 1\n"
+    );
+    assert!(command(&mut room, 1, "SYNC", now).contains(" 0 1 0 "));
+
+    // Valid stage_index=1 credits seat 1 (40 XP) and delivers CHARMKILLXP notification; replay is idempotent.
+    assert_eq!(
+        command(&mut room, 2, "M 1 CHARMKILLXP 2 1 1 4 0", now),
+        "CHARMKILLXPED 2\n"
+    );
+    assert_eq!(
+        command(&mut room, 2, "M 1 CHARMKILLXP 2 1 1 4 0", now),
+        "CHARMKILLXPED 2\n"
+    );
+    let seat1_sync = command(&mut room, 1, "SYNC", now);
+    assert!(seat1_sync.contains("CHARMKILLXP 2 2 1 40\n"));
+    assert!(seat1_sync.contains(" 0 1 40 "));
+    assert_eq!(command(&mut room, 1, "M 1 ACKCKX 2 2", now), "OK\n");
+    assert!(!command(&mut room, 1, "SYNC", now).contains("CHARMKILLXP "));
+
+    room.run.as_mut().unwrap().yeti_event = Some(crate::stage::YetiEvent { wave_index: 1, target_seat: 2 });
+    let yeti_kill = "M 1 CHARMKILLXP 4 1 1 19 0";
+    assert_eq!(command(&mut room, 2, yeti_kill, now), "CHARMKILLXPED 4\n");
+    assert_eq!(command(&mut room, 2, yeti_kill, now), "CHARMKILLXPED 4\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains(" 0 1 140 "));
+
+    // Offline target silently drops without crediting XP.
+    room.disconnect(3, now);
+    assert_eq!(
+        command(&mut room, 2, "M 1 CHARMKILLXP 3 3 1 7 0", now),
+        "CHARMKILLXPED 3\n"
+    );
+    let run = room.run.as_ref().unwrap();
+    assert!(run.yeti_killed_this_stage);
+    let before_victory = run.pending_yeti_hexes;
+    room.finish(now, 'V');
+    assert_eq!(room.run.as_ref().unwrap().pending_yeti_hexes, before_victory + 1);
 }

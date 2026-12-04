@@ -1,12 +1,14 @@
-use std::{env, fs, io, net::SocketAddr, time::Duration};
+use std::{env, fs, io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use ring::digest::{Digest, SHA256, digest};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
-use super::spectate::Limits;
+use super::{protocol::VersionManifest, spectate::Limits};
 
 const FILE_NAME: &str = "pvz-relay-server.json";
+const VERSION_FILE_NAME: &str = "version.json";
+const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -20,6 +22,7 @@ struct FileSettings {
     spectate_publish_bytes_per_sec: u64,
     spectate_publish_max_fps: u32,
     empty_room_ttl_seconds: u64,
+    version_file: Option<String>,
 }
 
 impl Default for FileSettings {
@@ -34,6 +37,7 @@ impl Default for FileSettings {
             spectate_publish_bytes_per_sec: 128 * 1024,
             spectate_publish_max_fps: 60,
             empty_room_ttl_seconds: 30,
+            version_file: None,
         }
     }
 }
@@ -43,14 +47,21 @@ pub(super) struct Settings {
     pub max_rooms: usize,
     pub empty_room_ttl: Duration,
     pub spectate: Option<Limits>,
+    pub version_path: Option<PathBuf>,
     password: Option<Digest>,
 }
 
 impl Settings {
     pub fn load() -> io::Result<Self> {
-        let path = env::current_exe()?.with_file_name(FILE_NAME);
-        let result = fs::read(&path).and_then(|contents| Self::parse(&contents));
-        result.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+        let exe = env::current_exe()?;
+        let path = exe.with_file_name(FILE_NAME);
+        let mut parsed = fs::read(&path)
+            .and_then(|contents| Self::parse(&contents))
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+        if parsed.version_path.is_none() {
+            parsed.version_path = Some(exe.with_file_name(VERSION_FILE_NAME));
+        }
+        Ok(parsed)
     }
 
     pub(super) fn parse(contents: &[u8]) -> io::Result<Self> {
@@ -102,10 +113,38 @@ impl Settings {
             max_rooms: settings.max_rooms,
             empty_room_ttl: Duration::from_secs(settings.empty_room_ttl_seconds),
             spectate: settings.spectate_enabled.then_some(limits),
+            version_path: settings.version_file.map(PathBuf::from),
             password: settings
                 .server_password
                 .map(|password| digest(&SHA256, password.as_bytes())),
         })
+    }
+
+    pub fn read_version_manifest(&self) -> io::Result<VersionManifest> {
+        let Some(path) = &self.version_path else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "version.json path is not configured",
+            ));
+        };
+        let contents = fs::read(path)?;
+        if contents.len() > MAX_VERSION_FILE_BYTES {
+            return Err(invalid("version.json exceeds size limit"));
+        }
+        let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&contents);
+        serde_json::from_slice(contents).map_err(|error| {
+            invalid(format!(
+                "invalid version.json at line {}, column {}",
+                error.line(),
+                error.column()
+            ))
+        })
+    }
+
+    pub fn min_protocol(&self) -> u32 {
+        self.read_version_manifest()
+            .map(|manifest| manifest.min_protocol)
+            .unwrap_or(0)
     }
 
     pub fn requires_password(&self) -> bool {

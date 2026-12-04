@@ -54,7 +54,7 @@ constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
 
 构建脚本支持 Visual Studio 2022 和 2026，使用对应的 MSVC x64、CMake 和 vcpkg。已有 `build/windows/CMakeCache.txt` 时沿用其中的生成器，新目录优先使用已安装的 VS2026。缓存来自当前不可用的生成器时，先将旧的 `build/windows/` 目录移到别处，再重新运行脚本。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
 
-从仓库根目录执行 `.\Tools\Scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[项目 README](../README.md)。
+从仓库根目录执行 `.\Tools\Scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[编译、环境搭建与发布指南](building.md#windows-编译与启动)。
 
 Release 同时构建独立公网服务端，Cargo 产物位于 `server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe`。需要部署或联调公网 Windows 与 Android 客户端时，使用[公网托管服务部署与验收](hosted-online-deployment.md)。
 

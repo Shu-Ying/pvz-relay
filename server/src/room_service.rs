@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
-    Difficulty, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
-    build_run_stages, generate_stage_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
+    Difficulty, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, StageMap, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
+    build_configured_run_stages, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
 #[path = "room_service_enemy_hex.rs"]
 mod enemy_hex;
@@ -36,7 +36,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "14";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "21";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -188,6 +188,7 @@ struct Member {
     has_absolute_zero: bool,
     has_glacial_epoch: bool,
     ice_casts: BTreeMap<BreachId, IceCast>,
+    charm_kill_xps: BTreeMap<BreachId, CharmKillXp>,
     claimed_level: usize,
     plant_picks: u8,
     notice: Option<RoomError>,
@@ -218,6 +219,14 @@ struct IceCast {
     flat_damage: u8,
     aftershock: bool,
     absolute_zero: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CharmKillXp {
+    target_seat: SeatId,
+    kind: u32,
+    stage_index: usize,
+    xp_amount: u32,
 }
 
 struct RunState {
@@ -292,6 +301,7 @@ pub(crate) struct HostedListing {
 }
 
 pub struct RoomState {
+    pub game_config: std::sync::Arc<crate::game_config::GameConfig>,
     id: String,
     host_deadline: Instant,
     settings: RoomSettings,
@@ -302,6 +312,7 @@ pub struct RoomState {
     stage_mutator_registry: Vec<StageMutatorEntry>,
     match_id: u64,
     ice_cast_receipts: BTreeMap<BreachId, IceCast>,
+    charm_kill_xp_receipts: BTreeMap<BreachId, CharmKillXp>,
     augment_tiers: [u8; 6],
     used_mower_rows: u8,
     mowing_seats: [Option<SeatId>; 7],
@@ -314,11 +325,16 @@ pub struct RoomState {
 
 impl RoomState {
     pub fn new(id: String, settings: RoomSettings, now: Instant) -> Self {
+        Self::with_game_config(id, settings, now, crate::game_config::GameConfig::empty())
+    }
+
+    pub fn with_game_config(id: String, settings: RoomSettings, now: Instant, game_config: std::sync::Arc<crate::game_config::GameConfig>) -> Self {
         let members = std::iter::repeat_with(|| None)
             .take(settings.capacity)
             .collect();
-        Self {
+        let mut room = Self {
             id,
+            game_config,
             host_deadline: now + WAITING_RESERVATION,
             settings,
             members,
@@ -328,31 +344,37 @@ impl RoomState {
             stage_mutator_registry: vec![StageMutatorEntry {
                 id: "portal".into(),
                 base_weight: 100.0,
-                min_stage: 2,
+                min_stage: 1,
                 enabled: true,
             }, StageMutatorEntry {
                 id: PROTECT_SUNFLOWER.into(),
                 base_weight: 100.0,
-                min_stage: 2,
+                min_stage: 1,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "acid_rain".into(),
                 base_weight: 100.0,
-                min_stage: 2,
+                min_stage: 1,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "random_projectiles".into(),
                 base_weight: 100.0,
-                min_stage: 2,
+                min_stage: 1,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "vase_drop".into(),
                 base_weight: 100.0,
-                min_stage: 2,
+                min_stage: 1,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: "blind_box".into(),
+                base_weight: 100.0,
+                min_stage: 1,
                 enabled: true,
             }],
             match_id: 0,
             ice_cast_receipts: BTreeMap::new(),
+            charm_kill_xp_receipts: BTreeMap::new(),
             augment_tiers: [0; 6],
             used_mower_rows: 0,
             mowing_seats: [None; 7],
@@ -361,10 +383,15 @@ impl RoomState {
             kicked_identities: BTreeSet::new(),
             kicked_keys: BTreeMap::new(),
             kicked_connections: BTreeSet::new(),
+        };
+        for entry in &mut room.stage_mutator_registry {
+            entry.enabled = room.game_config.boolean(&["stage_mutators", &entry.id, "enabled"], entry.enabled);
+            entry.base_weight = room.game_config.float(&["stage_mutators", &entry.id, "weight"], entry.base_weight, 0.0, 1_000_000.0);
+            entry.min_stage = room.game_config.int(&["stage_mutators", &entry.id, "minStage"], entry.min_stage as i32, 1, 100) as u32;
         }
+        room
     }
 
-    /// Configures the registry for future runs while the room is waiting.
     pub fn set_stage_mutator_registry(
         &mut self,
         entries: Vec<StageMutatorEntry>,
@@ -797,26 +824,34 @@ impl RoomState {
                     }
                     return Ok(format!("KILLED {sequence}\n"));
                 }
-                if let [action @ ("BURNKILL" | "POISONKILL"), request, from, sequence, tail @ ..] = combat {
+                if let [action @ ("BURNKILL" | "POISONKILL" | "PYROKILL"), request, from, sequence, tail @ ..] = combat {
                     let request: u64 = request.parse().map_err(|_| "INVALID")?;
                     let parent = BreachId {
                         seat: from.parse().map_err(|_| "INVALID")?,
                         sequence: sequence.parse().map_err(|_| "INVALID")?,
                     };
-                    let (child, source, owner, experience, star, response) = match (*action, tail) {
-                        ("BURNKILL", [source, owner, experience @ ("0" | "1"), star @ ("0" | "1")]) => {
-                            (None, source, owner, experience, star, "BURNKILLED")
+                    let (child, pyro_reaction, source, owner, experience, star, response) = match (*action, tail) {
+                        (action @ ("BURNKILL" | "PYROKILL"), [source, owner, experience @ ("0" | "1"), star @ ("0" | "1")]) => {
+                            let response = if action == "PYROKILL" { "PYROKILLED" } else { "BURNKILLED" };
+                            (None, None, source, owner, experience, star, response)
+                        }
+                        ("PYROKILL", [source, owner, experience @ ("0" | "1"), star @ ("0" | "1"), reaction, target, kind, bonus]) => {
+                            let target = target.parse().map_err(|_| "INVALID")?;
+                            let kind = kind.parse().map_err(|_| "INVALID")?;
+                            let bonus = bonus.parse().map_err(|_| "INVALID")?;
+                            let reaction = reaction.parse().map_err(|_| "INVALID")?;
+                            (Some((target, kind, bonus)), Some(reaction), source, owner, experience, star, "PYROKILLED")
                         }
                         ("POISONKILL", [child, kind, source, owner, experience @ ("0" | "1"), star @ ("0" | "1"), bonus @ ..]) => {
                             let child = child.parse().map_err(|_| "INVALID")?;
                             let kind = kind.parse().map_err(|_| "INVALID")?;
-                            (Some((child, kind, parse_armor_experience(bonus)?)), source, owner, experience, star, "POISONKILLED")
+                            (Some((child, kind, parse_armor_experience(bonus)?)), None, source, owner, experience, star, "POISONKILLED")
                         }
                         _ => return Err("COMMAND"),
                     };
                     let source = source.parse().map_err(|_| "INVALID")?;
                     let owner = owner.parse().map_err(|_| "INVALID")?;
-                    let report = ElementKill { parent, child, source, owner, experience: *experience == "1", star: *star == "1" };
+                    let report = ElementKill { parent, child, pyro: *action == "PYROKILL", pyro_reaction, source, owner, experience: *experience == "1", star: *star == "1" };
                     let Ok((kind, amount, experience, star)) = self.combat.as_mut().expect("active match")
                         .record_remote_element_kill(seat, report) else {
                             return Ok(format!("REJECT {request}\n"));
@@ -880,6 +915,63 @@ impl RoomState {
                         sequence: sequence.parse().map_err(|_| "INVALID")?,
                     };
                     self.member_mut(seat).ice_casts.remove(&id);
+                    return Ok("OK\n".into());
+                }
+                if let ["CHARMKILLXP", sequence, target_seat, stage_index, kind, armor_xp] = combat {
+                    let sequence: u64 = sequence.parse().map_err(|_| "INVALID")?;
+                    let target_seat: SeatId = target_seat.parse().map_err(|_| "INVALID")?;
+                    let stage_index: usize = stage_index.parse().map_err(|_| "INVALID")?;
+                    let kind = kind.parse().map_err(|_| "INVALID")?;
+                    let armor_xp = armor_xp.parse().map_err(|_| "INVALID")?;
+                    let xp_amount = crate::stage::kill_experience_with_armor(kind, armor_xp).ok_or("INVALID")?;
+                    if sequence == 0
+                        || target_seat == 0
+                        || target_seat > self.settings.capacity
+                        || target_seat == seat
+                        || stage_index == 0
+                        || xp_amount == 0
+                    {
+                        return Err("INVALID");
+                    }
+                    let id = BreachId { seat, sequence };
+                    let payload = CharmKillXp {
+                        target_seat,
+                        kind,
+                        stage_index,
+                        xp_amount,
+                    };
+                    if let Some(previous) = self.charm_kill_xp_receipts.get(&id) {
+                        return Ok(if *previous == payload {
+                            format!("CHARMKILLXPED {sequence}\n")
+                        } else {
+                            format!("REJECT {sequence}\n")
+                        });
+                    }
+                    let current_stage = self.run.as_ref().map_or(1, |run| run.stage_index + 1);
+                    if self.phase != Phase::Playing || stage_index != current_stage {
+                        return Ok(format!("REJECT {sequence}\n"));
+                    }
+                    self.charm_kill_xp_receipts.insert(id, payload);
+                    if kind == ZOMBIE_YETI && let Some(run) = &mut self.run && run.yeti_event.is_some() {
+                        run.yeti_killed_this_stage = true;
+                    }
+                    let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+                    if let Some(member) = self.members.get_mut(target_seat - 1).and_then(Option::as_mut)
+                        && member.online()
+                    {
+                        if let Some(progress) = &mut member.progress {
+                            progress.add_kill_experience(xp_amount, difficulty);
+                        }
+                        member.charm_kill_xps.insert(id, payload);
+                    }
+                    return Ok(format!("CHARMKILLXPED {sequence}\n"));
+                }
+                if let ["ACKCKX", from, sequence] = combat {
+                    let id = BreachId {
+                        seat: from.parse().map_err(|_| "INVALID")?,
+                        sequence: sequence.parse().map_err(|_| "INVALID")?,
+                    };
+                    self.member_mut(seat).charm_kill_xps.remove(&id);
                     return Ok("OK\n".into());
                 }
                 if let ["COLONYSUN", sequence] = combat {
@@ -979,7 +1071,7 @@ impl RoomState {
         }
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-        let stages = build_run_stages(difficulty, &mut rng);
+        let stages = build_configured_run_stages(difficulty, &mut rng, &self.game_config);
         self.swaps.clear();
         self.kicked_identities.clear();
         if self.settings.port.is_some() {
@@ -1041,12 +1133,18 @@ impl RoomState {
             run.results.prepare_stage();
             let stage_cfg = run.current_stage();
             let progress = stage_progress(&run.stages, run.stage_index);
-            run.waves = generate_stage_waves(&stage_cfg, difficulty.config(), progress, &mut rng);
+            let stage_key = if stage_cfg.map == StageMap::Lightning {
+                "lightning".to_owned()
+            } else {
+                run.stages[..=run.stage_index].iter().filter(|stage| stage.map != StageMap::Lightning).count().to_string()
+            };
+            run.waves = generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, &mut rng, &self.game_config);
             run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
             run.enemy_hex_vote = None;
             if run.active_enemy_hexes.contains(&"steel_reinforcement") {
                 crate::stage::reinforce_stage_waves(&mut run.waves, &mut rng);
             }
+            crate::stage::limit_wave_payloads(&mut run.waves);
             let yeti_event = roll_yeti_event(
                 &stage_cfg,
                 run.stage_index,
@@ -1079,7 +1177,7 @@ impl RoomState {
         let _ = yeti_event;
         let rows = stage_cfg.map.rows();
         let layout = vec![rows; self.members.len()];
-        let mut combat = Room::new(&layout).expect("valid stage rows");
+        let mut combat = Room::with_game_config(&layout, self.game_config.clone()).expect("valid stage rows");
         let stage_clear_tiers: Vec<u8> = if is_first_stage {
             Vec::new()
         } else {
@@ -1102,6 +1200,7 @@ impl RoomState {
                 member.augments.clear();
                 member.enemy_hex_ready = false;
                 member.ice_casts.clear();
+                member.charm_kill_xps.clear();
                 if is_first_stage {
                     member.has_colony_resonance = false;
                     member.has_absolute_zero = false;
@@ -1158,6 +1257,7 @@ impl RoomState {
         }
         self.match_id += 1;
         self.ice_cast_receipts.clear();
+        self.charm_kill_xp_receipts.clear();
         self.mowing_seats.fill(None);
         self.combat = Some(combat);
         self.phase = Phase::Loading(now + LOAD_TIMEOUT);
@@ -1190,6 +1290,7 @@ impl RoomState {
                     member.has_absolute_zero = false;
                     member.has_glacial_epoch = false;
                     member.ice_casts.clear();
+                member.charm_kill_xps.clear();
                     member.claimed_level = 1;
                     member.plant_picks = 0;
                     member.progress = None;
@@ -1199,6 +1300,7 @@ impl RoomState {
         self.swaps.clear();
         self.combat = None;
         self.ice_cast_receipts.clear();
+        self.charm_kill_xp_receipts.clear();
         self.run = None;
         self.augment_tiers = [0; 6];
         self.used_mower_rows = 0;
@@ -1695,6 +1797,7 @@ fn prepare_member(
         has_absolute_zero: false,
         has_glacial_epoch: false,
         ice_casts: BTreeMap::new(),
+        charm_kill_xps: BTreeMap::new(),
         claimed_level: 1,
         plant_picks: 0,
         notice: None,

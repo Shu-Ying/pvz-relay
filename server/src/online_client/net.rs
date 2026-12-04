@@ -30,7 +30,7 @@ use url::{Host, Position, Url};
 use super::settings::{normalize_address, private_ip};
 use crate::stage::Difficulty;
 
-const VERSION: u32 = 10;
+pub(super) const VERSION: u32 = 17;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
@@ -46,7 +46,7 @@ pub(super) const TIMEOUT: &str = "TIMEOUT";
 pub(super) const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
 const INVALID_SERVER: &str = "INVALID_SERVER";
 pub(super) type Code = &'static str;
-type Socket = MaybeTlsStream<TcpStream>;
+pub(super) type Socket = MaybeTlsStream<TcpStream>;
 pub(super) type ServerSocket = WebSocketStream<Socket>;
 
 #[derive(Serialize)]
@@ -101,6 +101,7 @@ pub(super) enum Reply {
     Joined {
         room_id: String,
         resume_token: String,
+        config_hash: String,
     },
     Command {
         text: String,
@@ -187,7 +188,7 @@ fn tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
-async fn connect(address: &Url) -> Result<Socket, Code> {
+pub(super) async fn connect(address: &Url) -> Result<Socket, Code> {
     let host = address.host_str().ok_or(INVALID_SERVER)?;
     let host = host
         .strip_prefix('[')
@@ -282,6 +283,7 @@ fn hello_error(code: &str) -> Code {
     match code {
         "SERVER_PASSWORD" => "SERVER_PASSWORD",
         "VERSION" => "VERSION",
+        "VERSION_OUTDATED" => "VERSION_OUTDATED",
         _ => INVALID_RESPONSE,
     }
 }
@@ -686,4 +688,9 @@ pub unsafe extern "C" fn pvz_online_query_poll(
     let written = text.len() as isize;
     query.ready = None;
     written
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pvz_online_protocol_version() -> u32 {
+    VERSION
 }

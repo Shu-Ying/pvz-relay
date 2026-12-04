@@ -231,7 +231,7 @@ impl RoomState {
             fields,
             ["CLEAR", _, _, _] | ["CLEAR", _, _, _, _]
                 | [
-                    "DAMAGE" | "DMGREBUILD" | "DAMAGEDONE" | "BURNDAMAGE" | "ICEDAMAGE",
+                    "DAMAGE" | "DMGREBUILD" | "DAMAGEDONE" | "BURNDAMAGE" | "PYRODAMAGE" | "ICEDAMAGE",
                     ..
                 ]
         ) {
@@ -321,13 +321,14 @@ impl RoomState {
                 "OK\n".into()
             }
             [
-                "BURNDAMAGE",
+                action @ ("BURNDAMAGE" | "PYRODAMAGE"),
                 generation,
                 from,
                 sequence,
                 source,
                 owner,
                 cumulative,
+                ref tail @ ..,
             ] if valid_epoch(generation) => {
                 let id = BreachId {
                     seat: from.parse().ok()?,
@@ -337,17 +338,18 @@ impl RoomState {
                 if !results.rows.contains_key(&owner) {
                     return None;
                 }
-                let delta = self
-                    .combat
-                    .as_mut()?
-                    .record_remote_burn_damage(
-                        seat,
-                        id,
-                        source.parse().ok()?,
-                        owner,
-                        cumulative.parse().ok()?,
-                    )
-                    .ok()?;
+                let combat = self.combat.as_mut()?;
+                let source = source.parse().ok()?;
+                let cumulative = cumulative.parse().ok()?;
+                let delta = match (action, tail) {
+                    ("PYRODAMAGE", []) => combat.record_remote_pyro_damage(seat, id, source, owner, cumulative, None),
+                    ("PYRODAMAGE", [reaction, target]) => {
+                        let derived = Some((reaction.parse().ok()?, target.parse().ok()?));
+                        combat.record_remote_pyro_damage(seat, id, source, owner, cumulative, derived)
+                    }
+                    ("BURNDAMAGE", []) => combat.record_remote_burn_damage(seat, id, source, owner, cumulative),
+                    _ => return None,
+                }.ok()?;
                 results.attribute_remote_damage(owner, delta)?;
                 "OK\n".into()
             }
