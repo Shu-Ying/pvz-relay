@@ -11,7 +11,7 @@
 
 ### 获取与启动
 
-- **Windows**：从 Releases 下载并解压压缩包后双击 `pvz-portable.exe`（本地一键发布包已内置简体中文资源；GitHub Actions 公开构建需自备 Steam 年度版资源并通过 `-resdir` 指定路径）。
+- **Windows**：从项目服务器下载完整 ZIP，解压后双击 `pvz-portable.exe`。正式更新清单提供 Windows 与 Android 的下载地址。 [官方下载清单](https://pvz.diuse.work/version.json)
 - **Android**：安装 arm64 APK。本地一键发布包首次启动会自动解包内置资源；GitHub Actions 公开构建需在首次启动时导入按[汉化资源生成说明](docs/i18n_plan.md#4-steam-年度版中文资源生成)准备的中文资源 ZIP。
 
 ### 进入联机

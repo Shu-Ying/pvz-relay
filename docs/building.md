@@ -93,4 +93,4 @@ keyPassword=密钥密码
 | `植物大战僵尸联机版.apk` | 内置简体中文游戏资源的已签名 Android arm64 Release APK。安装后打开游戏，首次启动自动解包。 |
 | `pvz-relay-server-windows-x64-<版本>.exe` | Windows x64 公网托管服务端，独立部署。 |
 
-Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。GitHub Actions 的公开构建由玩家自行导入游戏资源，构建流程见[CI 与发布](ci-release-plan.md)。
+Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。完整包的上传命名、候选清单生成和双端验收见[版本分发与主服切换](update-design.md)。GitHub Actions 的常规公开构建由玩家自行导入游戏资源，构建流程见[CI 与发布](ci-release-plan.md)。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。

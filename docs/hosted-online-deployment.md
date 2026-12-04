@@ -38,7 +38,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 
 | 配置项 | 含义 |
 | --- | --- |
-| `version_file` | 项目主服应填正式更新清单的绝对路径，例如 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
+| `version_file` | 项目主服应填正式更新清单的绝对路径，例如 Windows 上的 `D:/pvz-relay-server/version.json` 或 Linux 上的 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
@@ -66,6 +66,15 @@ relay-test.example.com {
 ```
 
 将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
+
+如果项目镜像由同一台 Windows Server 上的 Caddy 提供，在正式站点块添加以下路由。根目录对应 `DEPLOY_RELEASES_DIR`，Caddy 服务账号需要读取该目录。 [完整包分发与推广](update-design.md)
+
+```caddyfile
+handle_path /releases/* {
+    root * D:/pvz-web/releases
+    file_server
+}
+```
 
 没有域名的局域网私服可把 JSON 的 `bind` 改为本机私有 IPv4，例如 `192.168.1.25:8766`。Windows Server 可按可信网段放行 TCP 端口，玩家在服务器列表填 `http://192.168.1.25:8766`。公网上的明文地址还需玩家对该条目显式允许 HTTP/WS，明文连接中的口令可被链路观察者读取。
 

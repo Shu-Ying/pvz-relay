@@ -38,9 +38,9 @@ jobs:
           printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   android:
-    name: Android arm64 APK
+    name: Android arm64 APK and tagged client mirror
     if: github.event_name == 'push' && !github.event.deleted
-    needs: release-version
+    needs: [release-version, windows, rust]
     runs-on: ubuntu-latest
     env:
       ANDROID_PLATFORM: '37.0'
@@ -48,6 +48,7 @@ jobs:
       ANDROID_NDK_VERSION: '30.0.16248370'
       ANDROID_CMAKE_VERSION: '4.1.2'
       VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -122,6 +123,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vcpkg-android-cache"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 
+      - name: Fetch private Chinese game resources
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash Tools/Scripts/Transfer-Release-Mirror.sh fetch-resources
+
       - name: Assemble and verify the signed APK
         working-directory: client/android
         shell: bash
@@ -129,6 +141,7 @@ jobs:
           VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-android-cache,readwrite
           APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || 'debug' }}
           PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
+          BUILD_FULL_APK: ${{ github.ref_type == 'tag' }}
           PVZP_KEYSTORE_BASE64: ${{ secrets.PVZP_KEYSTORE_BASE64 }}
           PVZP_KEYSTORE_PASSWORD: ${{ secrets.PVZP_KEYSTORE_PASSWORD }}
           PVZP_KEY_ALIAS: ${{ secrets.PVZP_KEY_ALIAS }}
@@ -152,6 +165,12 @@ jobs:
           jq -e --arg version "$PVZ_RELAY_RELEASE_VERSION" \
             '[.elements[].versionName] == [$version]' "${apk%/*}/output-metadata.json" > /dev/null
           cp "$apk" "$RUNNER_TEMP/pvz-relay-android-arm64-v8a-$APK_VARIANT.apk"
+          if [[ "$BUILD_FULL_APK" == 'true' ]]; then
+            ./gradlew :app:assembleRelease --no-daemon --no-build-cache --no-configuration-cache \
+              "-PpvzGameResources=$RUNNER_TEMP/pvz-game-resources"
+            mkdir -p "$GITHUB_WORKSPACE/mirror-assets"
+            cp "$apk" "$GITHUB_WORKSPACE/mirror-assets/pvz-relay-android-arm64-v8a-full.apk"
+          fi
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
@@ -160,6 +179,50 @@ jobs:
           archive: false
           if-no-files-found: error
           overwrite: true
+
+      - name: Download the exact Windows client and server builds
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: pvz-relay-*windows-x64.*
+          path: mirror-assets
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Download the Linux hosted relay server
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@v8
+        with:
+          name: pvz-relay-server-linux-x64
+          path: mirror-assets
+          skip-decompress: true
+
+      - name: Verify full packages and generate candidate manifest
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: bash Tools/Scripts/Prepare-Release-Mirror.sh
+
+      - name: Upload candidate manifest artifact
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: candidate-update-manifest
+          path: mirror-assets/version.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Transfer and stage on Windows Server
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
+          DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
+        run: bash Tools/Scripts/Transfer-Release-Mirror.sh stage
 
   windows:
     name: Windows x64 client and servers
@@ -299,7 +362,7 @@ jobs:
           overwrite: true
 
   release:
-    name: Stage tagged release
+    name: Publish tagged CI artifacts
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
     needs: [release-version, android, windows, rust]
     runs-on: ubuntu-latest
@@ -380,99 +443,21 @@ jobs:
             cd ..
           fi
 
-          # A release interrupted before mirror upload can reuse the verified tag assets.
+          # A rerun verifies the published CI assets without replacing them.
           patterns=()
           for file in "${assets[@]}" "$provenance"; do patterns+=(--pattern "$file"); done
-          gh release download "$RELEASE_TAG" --dir mirror-assets "${patterns[@]}"
+          gh release download "$RELEASE_TAG" --dir published-assets "${patterns[@]}"
           if ! jq -e --arg commit "$commit" --arg version "$RELEASE_VERSION" --argjson protocol "$protocol" \
               '.commit == $commit and .version == $version and .protocol == $protocol' \
-              "mirror-assets/$provenance" > /dev/null; then
+              "published-assets/$provenance" > /dev/null; then
             echo '::error::Existing GitHub release has missing or mismatched provenance.'
             exit 1
           fi
           for file in "${assets[@]}"; do
-            expected=$(jq -er --arg name "$file" '.assets[$name] | strings' "mirror-assets/$provenance")
-            actual=$(sha256sum < "mirror-assets/$file")
+            expected=$(jq -er --arg name "$file" '.assets[$name] | strings' "published-assets/$provenance")
+            actual=$(sha256sum < "published-assets/$file")
             if [[ "${actual%% *}" != "$expected" ]]; then
               echo "::error::Existing GitHub release digest mismatch: $file"
               exit 1
             fi
           done
-
-      - name: Generate candidate version manifest
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          provenance=mirror-assets/pvz-relay-provenance.json
-          protocol=$(jq -er '.protocol' "$provenance")
-          win=pvz-relay-windows-x64.zip
-          apk=pvz-relay-android-arm64-v8a-release.apk
-          win_sha256=$(jq -er --arg name "$win" '.assets[$name]' "$provenance")
-          apk_sha256=$(jq -er --arg name "$apk" '.assets[$name]' "$provenance")
-          base_url="https://pvz.diuse.work/releases/$RELEASE_VERSION"
-          gh release view "$RELEASE_TAG" --json body --jq '.body // ""' > "$RUNNER_TEMP/changelog"
-          jq -n \
-            --arg version "$RELEASE_VERSION" \
-            --argjson protocol "$protocol" \
-            --rawfile changelog "$RUNNER_TEMP/changelog" \
-            --arg win_url "$base_url/$win_sha256/$win" \
-            --arg win_sha256 "$win_sha256" \
-            --arg apk_url "$base_url/$apk_sha256/$apk" \
-            --arg apk_sha256 "$apk_sha256" \
-            '{
-              latest_version: $version,
-              min_protocol: $protocol,
-              changelog: $changelog[:8000],
-              windows: { url: $win_url, sha256: $win_sha256 },
-              android: { url: $apk_url, sha256: $apk_sha256 }
-            }' > mirror-assets/version.json
-
-      - name: Upload candidate manifest artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: candidate-update-manifest
-          path: mirror-assets/version.json
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Stage immutable mirror files
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
-          DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_USER" || -z "$DEPLOY_SSH_KEY" ]]; then
-            echo '::notice::Mirror staging skipped because deploy secrets are missing.'
-            exit 0
-          fi
-          port="${DEPLOY_PORT:-22}"
-          releases_dir="${DEPLOY_RELEASES_DIR:-/var/www/pvz/releases}"
-          version_path="${DEPLOY_VERSION_PATH:-/opt/pvz-relay-server/version.json}"
-
-          umask 077
-          key_file=$(mktemp "$RUNNER_TEMP/deploy-key.XXXXXX")
-          trap 'rm -f -- "$key_file"' EXIT
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
-
-          # Use POSIX single quoting because SSH starts the user's login shell.
-          remote="bash -c"
-          for argument in "$(<Tools/Scripts/Publish-Release-Mirror.sh)" -- \
-              stage "$RELEASE_VERSION" "$releases_dir" "$version_path"; do
-            remote+=" '${argument//\'/\'\\\'\'}'"
-          done
-          tar -cf - -C mirror-assets \
-            version.json pvz-relay-provenance.json pvz-relay-windows-x64.zip \
-            pvz-relay-android-arm64-v8a-release.apk pvz-relay-server-linux-x64 |
-            ssh -T -i "$key_file" -p "$port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
-              -- "$DEPLOY_USER@$DEPLOY_HOST" "$remote"

@@ -1,1 +1,1 @@
-Tools/Scripts/Publish-Release-Mirror.sh text eol=lf
+Tools/Scripts/*-Release-Mirror.sh text eol=lf
