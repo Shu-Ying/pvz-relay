@@ -118,10 +118,11 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     let health: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(
-        health,
-        json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false})
-    );
+    let mut expected_health = json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false});
+    if let Some(version) = option_env!("PVZ_RELAY_RELEASE_VERSION") {
+        expected_health["release_version"] = json!(version);
+    }
+    assert_eq!(health, expected_health);
 
     let request_config = |target: String, conditional: String| async move {
         let mut socket = TcpStream::connect(address).await.unwrap();
@@ -408,8 +409,13 @@ async fn version_json_hot_reloads_and_rejects_outdated_clients() {
     });
     std::fs::write(&temp, serde_json::to_vec(&manifest_v1).unwrap()).unwrap();
 
-    let mut settings = Settings::parse(br#"{"server_password":"server-secret","spectate_enabled":true}"#).unwrap();
-    settings.version_path = Some(temp.clone());
+    assert!(Settings::parse(b"{}").unwrap().version_path.is_none());
+    assert!(Settings::parse(br#"{"version_file":"version.json"}"#).is_err());
+    let settings = Settings::parse(&serde_json::to_vec(&json!({
+        "server_password": "server-secret",
+        "spectate_enabled": true,
+        "version_file": temp,
+    })).unwrap()).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -425,11 +431,14 @@ async fn version_json_hot_reloads_and_rejects_outdated_clients() {
             .await
             .unwrap()
             .unwrap();
+        response
+    };
+    let read_manifest = |response: String| {
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
     };
 
-    assert_eq!(fetch_version().await, manifest_v1);
+    assert_eq!(read_manifest(fetch_version().await), manifest_v1);
 
     // Hot-update version.json on disk without restarting server
     let manifest_v2 = json!({
@@ -440,7 +449,7 @@ async fn version_json_hot_reloads_and_rejects_outdated_clients() {
         "android": { "url": "https://example.com/app2.apk", "sha256": "d".repeat(64) }
     });
     std::fs::write(&temp, serde_json::to_vec(&manifest_v2).unwrap()).unwrap();
-    assert_eq!(fetch_version().await, manifest_v2);
+    assert_eq!(read_manifest(fetch_version().await), manifest_v2);
 
     let mut outdated_game = Peer::connect(&format!("ws://{address}/game")).await;
     assert_eq!(
@@ -456,6 +465,18 @@ async fn version_json_hot_reloads_and_rejects_outdated_clients() {
             .request(json!({"type":"bind", "ticket":"0-0", "protocol_version":14}))
             .await["code"],
         "VERSION_OUTDATED"
+    );
+
+    let mut future_manifest = manifest_v2;
+    future_manifest["min_protocol"] = json!(VERSION + 1);
+    std::fs::write(&temp, serde_json::to_vec(&future_manifest).unwrap()).unwrap();
+    assert!(fetch_version().await.starts_with("HTTP/1.1 404 Not Found"));
+    let mut current_game = Peer::connect(&format!("ws://{address}/game")).await;
+    assert_eq!(
+        current_game
+            .request(json!({"type":"hello", "protocol_version":VERSION, "server_password":"server-secret"}))
+            .await["type"],
+        "hello"
     );
 
     task.abort();

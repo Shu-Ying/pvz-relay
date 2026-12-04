@@ -127,6 +127,11 @@ async fn fetch(
         socket.write_all(request.as_bytes()).await.map_err(|_| UNAVAILABLE)?;
         let mut reader = BufReader::new(socket);
         let HttpHead { status, length, chunked, config_hash, gzip, .. } = read_http_head(&mut reader).await?;
+        match status {
+            408 | 504 => return Err(TIMEOUT),
+            429 | 500 | 502 | 503 => return Err(UNAVAILABLE),
+            _ => {}
+        }
         let hash = config_hash.filter(|hash| valid_hash(hash)).ok_or(INVALID_RESPONSE)?;
         if status == 304 && cached.is_some_and(|config| config.hash() == hash) {
             return Ok(None);

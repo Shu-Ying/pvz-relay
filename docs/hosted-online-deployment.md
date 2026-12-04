@@ -38,6 +38,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 
 | 配置项 | 含义 |
 | --- | --- |
+| `version_file` | 项目主服应填正式更新清单的绝对路径，例如 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
@@ -77,7 +78,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 把 [基线配置](../server/game_config.example.json) 复制到服务端可执行文件旁并命名为 `game_config.json`，也可以通过 `PVZ_GAME_CONFIG` 指定路径。可从 `{}` 开始，只填写需要覆盖的字段。文件缺失时使用内置默认值，读取或解析失败时继续使用内存中上一份有效快照。部署时先写临时文件，再替换正式文件，服务无需重启。
 
-`GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。在线协议版本 16 与客户端一起更新。
+`GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。在线协议版本 17 与客户端一起更新。
 
 植物和僵尸的生命值用 `SeedType` 和 `ZombieType` 数字 ID，头盔与正面护盾分别用 `HelmType` 和 `ShieldType`，见 [枚举定义](../client/src/ConstEnums.h)。星级用图鉴存档中的植物键和 1–3 档。修改门槛时保留三档严格递增。海克斯按词条 ID 配置，`enabled: false` 或权重为零时跳过。波次按难度和原有顺序编号，雷雨关用 `lightning`，每关支持 1–6 面旗。变种按基线编号覆盖，可配置概率门槛、波次、装备、花费和权重。字段缺失、类型错误或超出各读取点的接受范围时，使用相应内置值。
 
@@ -88,7 +89,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 3. 用最新 Hash 请求 `GET /config?hash=<config_hash>`，再单独发送 `If-None-Match`。两次均应得到 304 和空响应体。写入非法 JSON 后再次拉取，新建房间应仍使用上一份有效快照，服务端日志应记录解析错误。
 4. 两个客户端用 [Play-Lobby-Dual.bat](../Tools/Play-Lobby-Dual.bat) 走局域网创建和加入流程，预期联网功能可用且两端数值一致。关闭房间、断开公网后启动单机，预期启动和游玩不受配置下载影响。
 
-## 公网协议 v16
+## 公网协议 v17
 
 在 `ws://127.0.0.1:8766/game` 上收发 JSON 文本消息。每个请求得到一条响应。连接的第一条应用消息必须是 `hello`，错误口令或版本不匹配会返回错误并关闭连接。通过后，列表、房间操作和对局命令使用同一条连接。观战快照使用独立的 `/spectate` 连接。
 
@@ -174,6 +175,4 @@ Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次
 
 ## 主服切换与回退
 
-1. **发布端**先从同一版本构建或下载 Windows ZIP、Android APK 和目标平台的公网服务端。确认 Windows ZIP 含 `pvz-portable.exe` 与 `pvz-relay-prototype.exe`，并能单独运行下载的 `pvz-relay-server`。在测试子域名或临时端口完成以上双端与观战验收，Windows 再断开公网复测 LAN。
-2. **部署端**备份现有代理配置和旧服务启动配置。在预定维护窗口启动已验收的 `pvz-relay-server`，并把 `pvz.diuse.work` 的 `/health`、`/game`、`/spectate` 路由指向新服务。用 HTTPS 检查健康信息，用本批 Windows 与 Android 包的默认服务器条目互相建房、开局和观战。社区私服保持各自地址，客户端可继续在本地列表切换。
-3. **部署端**确认主服正常后，停止旧服务、移除旧代理路径，并关闭专用于旧服务且未被其他服务使用的端口和防火墙规则。客户端需要更新到本批版本才能连接新主服，旧对局无法迁移。如果切换失败，恢复原代理与旧服务启动配置，并用对应旧客户端复核原入口。
+**部署端**先在测试子域名或临时端口完成本页的双端与观战验收，并由 **Windows** 断开公网复测 LAN。公网切换、正式更新清单推广和成对回退按发布文档的顺序执行。 [PVZ 版本分发与主服切换](update-design.md)

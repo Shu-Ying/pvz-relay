@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$releaseVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
 & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1')
 $source = Join-Path $root 'client'
 $build = Join-Path $root 'build\windows'
@@ -58,7 +59,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt') -PathType 
 
 Write-Host "Using $generator ($vs)"
 & $cmake -S $source -B $build -G $generator -A x64 `
-    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
+    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF' `
+    '-DPVZ_RELAY_RELEASE_VERSION:STRING='
 if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"
 }
@@ -84,8 +86,10 @@ Copy-Item -LiteralPath (Join-Path $relayTarget 'release\pvz-relay-prototype.exe'
 if ($Configuration -eq 'Release') {
     $windowsTarget = 'x86_64-pc-windows-msvc'
     $previousRustFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+    $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
     try {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+        $env:PVZ_RELAY_RELEASE_VERSION = $releaseVersion
         & $cargo build --locked --release --features online-server --bin pvz-relay-server `
             --manifest-path $manifest --target $windowsTarget --target-dir $relayTarget
         if ($LASTEXITCODE -ne 0) {
@@ -93,6 +97,7 @@ if ($Configuration -eq 'Release') {
         }
     } finally {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousRustFlags
+        $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
     }
     Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force
 }

@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$releaseVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
 $resourceDir = Join-Path $root 'local\zh-CN'
 & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir
 $requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
@@ -58,15 +59,18 @@ if ($rustTargets -notcontains 'aarch64-linux-android') {
 }
 
 $previousVcpkg = $env:VCPKG_ROOT
+$previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
 Push-Location -LiteralPath $android
 try {
     $env:VCPKG_ROOT = $androidVcpkg
+    $env:PVZ_RELAY_RELEASE_VERSION = $releaseVersion
     & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
     if ($LASTEXITCODE -ne 0) {
         throw "Android build failed with exit code $LASTEXITCODE."
     }
 } finally {
     $env:VCPKG_ROOT = $previousVcpkg
+    $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
     Pop-Location
 }
 

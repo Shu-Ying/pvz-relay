@@ -24,7 +24,7 @@ use url::{Position, Url};
 
 use super::{
     net::{Code, INVALID_RESPONSE, Socket, TIMEOUT, UNAVAILABLE, connect, error_line, runtime},
-    settings::{DEFAULT_SERVER, normalize_address},
+    settings::DEFAULT_SERVER,
 };
 
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,8 +78,11 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
             .read_until(b'\n', &mut head)
             .await
             .map_err(|_| UNAVAILABLE)?;
-        if head.len() == start || head.len() > MAX_VERSION_HEADERS {
+        if head.len() > MAX_VERSION_HEADERS {
             return Err(INVALID_RESPONSE);
+        }
+        if head.len() == start || !head.ends_with(b"\n") {
+            return Err(UNAVAILABLE);
         }
         if &head[start..] == b"\r\n" {
             break;
@@ -146,6 +149,9 @@ pub(super) async fn read_body_limited(
             if line.len() > 128 {
                 return Err(INVALID_RESPONSE);
             }
+            if !line.ends_with(b"\n") {
+                return Err(UNAVAILABLE);
+            }
             let Ok(httparse::Status::Complete((_, size))) = httparse::parse_chunk_size(&line)
             else {
                 return Err(INVALID_RESPONSE);
@@ -161,7 +167,13 @@ pub(super) async fn read_body_limited(
                         .read_until(b'\n', &mut line)
                         .await
                         .map_err(|_| UNAVAILABLE)?;
-                    if line.len() > remaining || !line.ends_with(b"\r\n") {
+                    if line.len() > remaining {
+                        return Err(INVALID_RESPONSE);
+                    }
+                    if !line.ends_with(b"\n") {
+                        return Err(UNAVAILABLE);
+                    }
+                    if !line.ends_with(b"\r\n") {
                         return Err(INVALID_RESPONSE);
                     }
                     if line == b"\r\n" {
@@ -229,6 +241,7 @@ async fn fetch_version_manifest(address: &Url) -> Result<String, Code> {
     let body = read_body_limited(&mut reader, length, chunked, MAX_VERSION_BODY).await?;
     let manifest: VersionManifest = serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE)?;
     if manifest.latest_version.trim().is_empty()
+        || !Url::parse(&manifest.android.url).is_ok_and(|url| update_url_allowed(&url))
         || !valid_sha256(&manifest.windows.sha256)
         || !valid_sha256(&manifest.android.sha256)
     {
@@ -291,27 +304,10 @@ impl Drop for UpdateCheck {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pvz_online_update_check_open(
-    address: *const c_char,
-    allow_insecure: bool,
-) -> *mut UpdateCheck {
-    let check = (|| {
-        let raw = if address.is_null() {
-            DEFAULT_SERVER
-        } else {
-            let text = unsafe { CStr::from_ptr(address) }
-                .to_str()
-                .map_err(|_| "INVALID_SERVER")?
-                .trim();
-            if text.is_empty() {
-                DEFAULT_SERVER
-            } else {
-                text
-            }
-        };
-        let url = normalize_address(raw, allow_insecure)?;
-        UpdateCheck::start(url)
-    })();
+pub extern "C" fn pvz_online_update_check_open() -> *mut UpdateCheck {
+    let check = Url::parse(DEFAULT_SERVER)
+        .map_err(|_| UNAVAILABLE)
+        .and_then(UpdateCheck::start);
     Box::into_raw(Box::new(check.unwrap_or_else(UpdateCheck::failure)))
 }
 
@@ -448,6 +444,10 @@ async fn stream_to_file(
     }
 }
 
+fn update_url_allowed(url: &Url) -> bool {
+    url.scheme() == "https" && url.host().is_some() && url.username().is_empty() && url.password().is_none()
+}
+
 async fn download_and_verify(
     mut url: Url,
     dest: PathBuf,
@@ -467,7 +467,7 @@ async fn download_and_verify(
         let mut reader = None;
         let mut meta = None;
         for _ in 0..=MAX_REDIRECTS {
-            if !matches!(url.scheme(), "http" | "https") {
+            if !update_url_allowed(&url) {
                 return Err("INVALID_URL");
             }
             let mut socket = connect(&url).await?;
@@ -622,7 +622,7 @@ pub unsafe extern "C" fn pvz_online_update_download_open(
             return Err("SHA256_MISMATCH");
         }
         let parsed_url = Url::parse(url_str).map_err(|_| "INVALID_URL")?;
-        if !matches!(parsed_url.scheme(), "http" | "https") || parsed_url.host().is_none() {
+        if !update_url_allowed(&parsed_url) {
             return Err("INVALID_URL");
         }
         UpdateDownload::start(parsed_url, PathBuf::from(dest_str), sha_str.to_ascii_lowercase())

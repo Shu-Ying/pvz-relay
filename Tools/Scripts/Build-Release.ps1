@@ -4,8 +4,8 @@ param()
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
-if ($version -cnotmatch '\A[0-9][0-9A-Za-z.+-]*\z') {
-    throw 'VERSION must contain a single version, for example 1.0.2.'
+if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') {
+    throw 'VERSION must contain a single release version, for example 1.0.2 or 1.0.2-rc.1.'
 }
 
 $resourceDir = Join-Path $root 'local\zh-CN'
@@ -78,15 +78,18 @@ $windows = Join-Path $root 'build\windows\Release'
 $cargoTarget = Join-Path $root 'server\target'
 
 $windowsVcpkg = $env:VCPKG_ROOT
+$previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
 Push-Location -LiteralPath $android
 try {
     $env:VCPKG_ROOT = $androidVcpkg
+    $env:PVZ_RELAY_RELEASE_VERSION = $version
     & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
     if ($LASTEXITCODE -ne 0) {
         throw "Android build failed with exit code $LASTEXITCODE."
     }
 } finally {
     $env:VCPKG_ROOT = $windowsVcpkg
+    $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
     Pop-Location
 }
 

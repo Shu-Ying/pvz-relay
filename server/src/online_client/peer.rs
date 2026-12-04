@@ -11,20 +11,24 @@ use futures_util::StreamExt;
 use tokio::{
     sync::{Notify, Semaphore, mpsc, oneshot},
     task::{JoinHandle, JoinSet},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use url::Url;
 
+use crate::game_config::GameConfig;
+
+use super::game_config::Cache;
 use super::net::{
     Code, INVALID_RESPONSE, Reply, Request, ServerSocket, TIMEOUT, UNAVAILABLE, address_from_c,
     error_line, open_game, parse_reply, password_from_c, read_frame, receive, runtime, send,
     valid_token,
 };
-use super::game_config::Cache;
 use super::spectate::{Spectate, TicketRequest, side_error};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const CONFIG_RETRY_WINDOW: Duration = Duration::from_secs(8);
+const CONFIG_RETRY_DELAY: Duration = Duration::from_millis(350);
 const COMMAND_SPACING: Duration = Duration::from_millis(8);
 const MAX_PENDING: usize = 64;
 const MAX_COMMAND: usize = 1024;
@@ -228,14 +232,23 @@ async fn admit(
             && expected_room.is_none_or(|expected| room_id == expected)
             && expected_token.is_none_or(|expected| resume_token == expected) =>
         {
-            let config = match cache.room(address, &room_id, &config_hash).await {
+            let config = if resuming {
+                resumed_room_config(ws, cache, address, &room_id, &config_hash).await
+            } else {
+                cache.room(address, &room_id, &config_hash).await
+            };
+            let config = match config {
                 Ok(config) => config,
                 Err(UNAVAILABLE | TIMEOUT) if resuming => return Err(UNAVAILABLE),
                 Err(_) if resuming => return Err(INVALID_RESPONSE),
                 Err(_) => {
                     // Admission already succeeded. Release the allocated seat on failure.
-                    let _ = timeout(COMMAND_TIMEOUT, send(ws, Request::Command { line: if create { "CLOSE" } else { "LEAVE" } })).await;
-                    return Err("INVALID_RESPONSE");
+                    let _ = timeout(COMMAND_TIMEOUT, async {
+                        send(ws, Request::Command { line: "LEAVE" }).await?;
+                        receive(ws).await
+                    })
+                    .await;
+                    return Err(INVALID_RESPONSE);
                 }
             };
             connection.push_reply(&format!("{}JOINED {room_id} {resume_token}\n", config.wire()))?;
@@ -247,6 +260,34 @@ async fn admit(
         }
         _ => Err(ambiguous(INVALID_RESPONSE)),
     }
+}
+
+async fn resumed_room_config(
+    ws: &mut ServerSocket,
+    cache: &Cache,
+    address: &Url,
+    room_id: &str,
+    hash: &str,
+) -> Result<GameConfig, Code> {
+    timeout(CONFIG_RETRY_WINDOW, async {
+        loop {
+            match cache.room(address, room_id, hash).await {
+                Err(UNAVAILABLE | TIMEOUT) => {}
+                result => return result,
+            }
+            sleep(CONFIG_RETRY_DELAY).await;
+            // Renew the admitted seat before another HTTP attempt and consume the
+            // reply here so it cannot interfere with the command queue.
+            send(ws, Request::Command { line: "PING" }).await?;
+            match receive(ws).await? {
+                Reply::Command { text } if text == "PONG\n" => {}
+                Reply::Command { text } if text == "ERR SESSION\n" => return Err(UNAVAILABLE),
+                _ => return Err(INVALID_RESPONSE),
+            }
+        }
+    })
+    .await
+    .map_err(|_| TIMEOUT)?
 }
 
 #[unsafe(no_mangle)]
@@ -522,6 +563,68 @@ pub unsafe extern "C" fn pvz_online_peer_capacity(peer: *mut Peer) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resumes_same_socket_after_temporary_config_errors() {
+        use futures_util::SinkExt;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let config = GameConfig::empty();
+        let cache = Cache::new(None, &address);
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut game = accept_async(socket).await.unwrap();
+            let chunked = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-Config-Hash: {}\r\n\r\n2\r\n{{}}\r\n",
+                config.hash(),
+            );
+            let responses = [
+                ("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_owned(), true),
+                ("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".to_owned(), true),
+                (chunked.clone(), true),
+                (format!("{chunked}0\r\n"), true),
+                (format!("{chunked}0\r\n\r\n"), false),
+            ];
+            for (response, retry) in responses {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut http = BufReader::new(socket);
+                let mut line = String::new();
+                http.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "GET /config?room=room HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    assert!(http.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                http.get_mut().write_all(response.as_bytes()).await.unwrap();
+                http.get_mut().shutdown().await.unwrap();
+                if retry {
+                    let message = game.next().await.unwrap().unwrap().into_text().unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&message).unwrap();
+                    assert_eq!(request, serde_json::json!({"type": "command", "line": "PING"}));
+                    game.send(Message::Text(r#"{"type":"command","text":"PONG\n"}"#.into()))
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let client = async {
+            let mut game = super::super::net::open_websocket(&address, "/game", 4096).await.unwrap();
+            resumed_room_config(&mut game, &cache, &address, "room", config.hash()).await
+        };
+        let ((), fetched) = timeout(Duration::from_secs(10), async { tokio::join!(server, client) })
+            .await
+            .unwrap();
+        assert_eq!(fetched.unwrap().hash(), config.hash());
+    }
 
     #[test]
     fn full_create_fields_fit_admission_queue() {

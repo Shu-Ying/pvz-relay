@@ -71,6 +71,8 @@ pub(super) enum Reply {
 pub(super) struct Health {
     pub status: &'static str,
     pub protocol_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_version: Option<&'static str>,
     pub requires_password: bool,
     pub spectate_enabled: bool,
 }

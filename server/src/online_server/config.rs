@@ -7,7 +7,6 @@ use subtle::ConstantTimeEq;
 use super::{protocol::VersionManifest, spectate::Limits};
 
 const FILE_NAME: &str = "pvz-relay-server.json";
-const VERSION_FILE_NAME: &str = "version.json";
 const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -55,13 +54,9 @@ impl Settings {
     pub fn load() -> io::Result<Self> {
         let exe = env::current_exe()?;
         let path = exe.with_file_name(FILE_NAME);
-        let mut parsed = fs::read(&path)
+        fs::read(&path)
             .and_then(|contents| Self::parse(&contents))
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
-        if parsed.version_path.is_none() {
-            parsed.version_path = Some(exe.with_file_name(VERSION_FILE_NAME));
-        }
-        Ok(parsed)
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     }
 
     pub(super) fn parse(contents: &[u8]) -> io::Result<Self> {
@@ -108,12 +103,16 @@ impl Settings {
                 "server_password must contain 1–128 UTF-8 bytes and no control characters",
             ));
         }
+        let version_path = settings.version_file.map(PathBuf::from);
+        if version_path.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(invalid("version_file must be an absolute path"));
+        }
         Ok(Self {
             bind: settings.bind,
             max_rooms: settings.max_rooms,
             empty_room_ttl: Duration::from_secs(settings.empty_room_ttl_seconds),
             spectate: settings.spectate_enabled.then_some(limits),
-            version_path: settings.version_file.map(PathBuf::from),
+            version_path,
             password: settings
                 .server_password
                 .map(|password| digest(&SHA256, password.as_bytes())),
@@ -132,13 +131,20 @@ impl Settings {
             return Err(invalid("version.json exceeds size limit"));
         }
         let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&contents);
-        serde_json::from_slice(contents).map_err(|error| {
+        let manifest: VersionManifest = serde_json::from_slice(contents).map_err(|error| {
             invalid(format!(
                 "invalid version.json at line {}, column {}",
                 error.line(),
                 error.column()
             ))
-        })
+        })?;
+        if manifest.min_protocol > super::protocol::VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "version.json requires a newer protocol than this server supports",
+            ));
+        }
+        Ok(manifest)
     }
 
     pub fn min_protocol(&self) -> u32 {

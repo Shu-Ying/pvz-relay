@@ -144,6 +144,7 @@ async fn accept<'a>(
             let body = serde_json::to_vec(&Health {
                 status: "ok",
                 protocol_version: VERSION,
+                release_version: option_env!("PVZ_RELAY_RELEASE_VERSION"),
                 requires_password: settings.requires_password(),
                 spectate_enabled: settings.spectate.is_some(),
             })?;
