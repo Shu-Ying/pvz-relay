@@ -30,7 +30,7 @@ use url::{Host, Position, Url};
 use super::settings::{normalize_address, private_ip};
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 17;
+pub(super) const VERSION: u32 = 18;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;

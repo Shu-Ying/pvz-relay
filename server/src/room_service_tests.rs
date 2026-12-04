@@ -259,7 +259,7 @@ fn mixed_clients_follow_legacy_finish_without_partial_stats() {
     start(&mut room, now, &[2]);
     room.run.as_mut().unwrap().stages.truncate(1);
     let legacy = command(&mut room, 2, "SYNC", now);
-    assert!(legacy.contains(" 0 RESULTS ANIM MOWER 0\n"));
+    assert!(legacy.contains(" 0 RESULTS ANIM MOWER 0 CARDHEX 0\n"));
     assert!(!legacy.contains("RESULTCAP "));
     assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 12", now), "OK\n");
     assert_eq!(command(&mut room, 2, "M 1 CLEAR 0", now), "OK\n");
@@ -973,10 +973,10 @@ fn room_service_keeps_used_mower_rows_across_successive_defender_departures() {
         assert_eq!(command(&mut room, 3, "M 1 MOWERS 36", now), "OK\n");
     }
     assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 36 1 0 0 RESULTS ANIM MOWER 36\n"));
+    assert!(command(&mut room, 2, "SYNC", now).contains("room-id - R 36 1 0 0 RESULTS ANIM MOWER 36 CARDHEX 0\n"));
     assert_eq!(command(&mut room, 2, "M 1 MOWERS 72", now), "OK\n");
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 108 1 0 0 RESULTS ANIM MOWER 108\n"));
+    assert!(command(&mut room, 1, "SYNC", now).contains("room-id - R 108 1 0 0 RESULTS ANIM MOWER 108 CARDHEX 0\n"));
 
     room.run.as_mut().unwrap().stages.truncate(1);
     assert_eq!(command(&mut room, 1, "M 1 CLEAR 0", now), "OK\n");
@@ -997,23 +997,23 @@ fn room_service_advances_mowers_one_board_at_a_time() {
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
 
     assert_eq!(command(&mut room, 4, "M 1 MOWERS 3", now), "OK\n");
-    assert!(command(&mut room, 4, "SYNC", now).contains(" MOWER 3\n"));
+    assert!(command(&mut room, 4, "SYNC", now).contains(" MOWER 3 CARDHEX 0\n"));
     assert_eq!(command(&mut room, 3, "M 1 MOWER_EXIT 1", now), "OK\n");
-    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 0\n"));
+    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 0 CARDHEX 0\n"));
 
     for _ in 0..2 {
         assert_eq!(command(&mut room, 4, "M 1 MOWER_EXIT 1", now), "OK\n");
     }
-    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 1\n"));
-    assert!(command(&mut room, 4, "SYNC", now).contains(" MOWER 2\n"));
+    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 1 CARDHEX 0\n"));
+    assert!(command(&mut room, 4, "SYNC", now).contains(" MOWER 2 CARDHEX 0\n"));
     assert_eq!(command(&mut room, 3, "M 1 MOWER_EXIT 1", now), "OK\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains(" MOWER 1\n"));
+    assert!(command(&mut room, 1, "SYNC", now).contains(" MOWER 1 CARDHEX 0\n"));
 
     assert_eq!(command(&mut room, 1, "M 1 MOWER_EXIT 1", now), "OK\n");
     assert_eq!(command(&mut room, 4, "M 1 MOWERS 3", now), "OK\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains(" MOWER 0\n"));
+    assert!(command(&mut room, 1, "SYNC", now).contains(" MOWER 0 CARDHEX 0\n"));
     assert_eq!(command(&mut room, 4, "LEAVE", now), "LEFT\n");
-    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 2\n"));
+    assert!(command(&mut room, 3, "SYNC", now).contains(" MOWER 2 CARDHEX 0\n"));
 }
 
 #[test]
@@ -1362,15 +1362,15 @@ fn room_service_waiting_reservation_keeps_the_trailing_seat_until_expiration() {
 }
 
 #[test]
-fn room_service_rejects_old_handshake_version_and_accepts_version_19() {
+fn room_service_rejects_previous_handshake_version_and_accepts_current_version() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "21");
+    let previous_version = (ROOM_HANDSHAKE_VERSION.parse::<u32>().unwrap() - 1).to_string();
     assert_eq!(
         room.handshake_v4(
             2,
             false,
             "host-secret",
-            &["JOIN", "18", "room-id", "guest-key", "guest-id", "1", "4775657374", "-"],
+            &["JOIN", &previous_version, "room-id", "guest-key", "guest-id", "1", "4775657374", "-"],
             now
         ),
         Err("VERSION")

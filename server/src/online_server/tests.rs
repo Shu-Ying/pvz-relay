@@ -158,7 +158,8 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
             .await["code"],
         "VERSION"
     );
-    assert_eq!(VERSION, 17);
+    #[cfg(feature = "online-client")]
+    assert_eq!(crate::online_client::pvz_online_protocol_version(), VERSION);
     let mut wrong = Peer::connect(&url).await;
     assert_eq!(
         wrong
