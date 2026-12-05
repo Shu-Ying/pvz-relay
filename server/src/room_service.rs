@@ -5,7 +5,7 @@ use crate::game_config::GameConfig;
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
-    Difficulty, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, StageMap, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
+    Difficulty, FULL_POOL, SNOW_SKATING, LIGHTNING_NIGHT, StageMap, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
     build_configured_run_stages, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
 #[path = "room_service_enemy_hex.rs"]
@@ -37,7 +37,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "22";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "28";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -192,6 +192,7 @@ struct Member {
     loaded: bool,
     picked: bool,
     loadout_preview: Option<String>,
+    plant_preview: Option<(u8, Vec<u8>)>,
     augments: Vec<AugmentSlot>,
     earned_augments: Vec<(u8, String)>,
     enemy_hex_ready: bool,
@@ -264,17 +265,24 @@ struct RunState {
     yeti_killed_this_stage: bool,
     stage_participants: usize,
     lightning_seq: u32,
+    snow_ticks: u32,
+    snow_columns: u16,
+    snow_transfers: BTreeMap<(u32, SeatId, u8), SnowTransfer>,
     lightning_remaining: Duration,
     last_lightning_tick: Option<Instant>,
     pending_yeti_hexes: u8,
-    pending_lightning_hex: bool,
+    pending_lightning_hex: Option<u8>,
     sunflower_survivors: u8,
     pending_sunflower_tier: Option<u8>,
 }
 
 impl RunState {
     fn current_stage(&self) -> StageConfig {
-        self.stages[self.stage_index]
+        let mut stage = self.stages[self.stage_index];
+        if self.mutators.active_mutator_id() == Some(FULL_POOL) {
+            stage.map = StageMap::Pool;
+        }
+        stage
     }
 }
 
@@ -314,6 +322,7 @@ pub(crate) struct HostedListing {
     room_id: String,
     name_hex: String,
     host_name_hex: String,
+    started: bool,
     capacity: usize,
     occupied: usize,
     difficulty: u8,
@@ -330,6 +339,7 @@ pub struct RoomState {
     combat: Option<Room>,
     run: Option<RunState>,
     stage_mutator_registry: Vec<StageMutatorEntry>,
+    lightning_night: LightningNightSettings,
     match_id: u64,
     ice_cast_receipts: BTreeMap<BreachId, IceCast>,
     charm_kill_xp_receipts: BTreeMap<BreachId, CharmKillXp>,
@@ -343,6 +353,62 @@ pub struct RoomState {
     kicked_connections: BTreeSet<u64>,
 }
 
+fn snow_interval(config: &GameConfig, difficulty: Difficulty) -> Duration {
+    let (min_default, max_default) = match difficulty {
+        Difficulty::Fast => (70, 75), Difficulty::Normal => (67, 72),
+        Difficulty::Hard => (63, 68), Difficulty::Extreme => (60, 65),
+    };
+    let key = difficulty.config_key();
+    let min = config.int(&["stage_mutators", SNOW_SKATING, "intervals", key, "minSeconds"], min_default, 31, 600);
+    let max = config.int(&["stage_mutators", SNOW_SKATING, "intervals", key, "maxSeconds"], max_default, min, 600);
+    Duration::from_secs(rand::random_range(min..=max) as u64)
+}
+
+fn snow_slide_columns(config: &GameConfig) -> u16 {
+    let count = config.int(&["stage_mutators", SNOW_SKATING, "slideColumns"], 3, 3, 3) as u32;
+    let mut mask = 0u16;
+    while mask.count_ones() < count {
+        mask |= 1 << rand::random_range(0..9);
+    }
+    mask
+}
+
+struct SnowTransfer {
+    target: SeatId,
+    stack: String,
+    acknowledged: bool,
+}
+
+struct LightningNightSettings {
+    max_per_run: u32,
+    min_interval_ms: u32,
+    max_interval_ms: u32,
+    flash_ms: u32,
+    local_flash_ms: u32,
+    reward_tier: Option<u8>,
+}
+
+impl LightningNightSettings {
+    fn from_config(config: &GameConfig) -> Self {
+        let int = |key, default, min, max| config.int(&["stage_mutators", LIGHTNING_NIGHT, key], default, min, max);
+        let min_interval_ms = int("minIntervalMs", 8_000, 1_000, 120_000);
+        let max_interval_ms = int("maxIntervalMs", 12_000, min_interval_ms, 120_000);
+        Self {
+            max_per_run: int("maxPerRun", 1, 0, 1) as u32,
+            min_interval_ms: min_interval_ms as u32,
+            max_interval_ms: max_interval_ms as u32,
+            flash_ms: int("flashMs", 1_500, 10, 10_000) as u32,
+            local_flash_ms: int("localFlashMs", 500, 10, 10_000) as u32,
+            reward_tier: config.boolean(&["stage_mutators", LIGHTNING_NIGHT, "rewardEnabled"], true)
+                .then(|| int("rewardTier", 3, 1, 3) as u8),
+        }
+    }
+
+    fn next_interval(&self) -> Duration {
+        Duration::from_millis(u64::from(rand::random_range(self.min_interval_ms..=self.max_interval_ms)))
+    }
+}
+
 impl RoomState {
     pub fn new(id: String, settings: RoomSettings, now: Instant) -> Self {
         Self::with_game_config(id, settings, now, crate::game_config::GameConfig::empty())
@@ -354,6 +420,7 @@ impl RoomState {
             .collect();
         let mut room = Self {
             id,
+            lightning_night: LightningNightSettings::from_config(&game_config),
             game_config,
             host_deadline: now + WAITING_RESERVATION,
             settings,
@@ -396,6 +463,24 @@ impl RoomState {
                 base_weight: 100.0,
                 min_stage: 2,
                 max_stage: 11,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: SNOW_SKATING.into(),
+                base_weight: 100.0,
+                min_stage: 1,
+                max_stage: 100,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: FULL_POOL.into(),
+                base_weight: 100.0,
+                min_stage: 1,
+                max_stage: 100,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: LIGHTNING_NIGHT.into(),
+                base_weight: 100.0,
+                min_stage: 1,
+                max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "blind_box".into(),
@@ -734,13 +819,41 @@ impl RoomState {
                 }
                 self.member_mut(seat).picked = false;
             }
+            RoomCommand::PlantPreview(id, round, seeds) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                let member = self.member_mut(seat);
+                let round = round.parse::<u8>().map_err(|_| "INVALID")?;
+                if round == 0 && seeds.is_empty() {
+                    member.plant_preview = None;
+                } else {
+                    if member.picked || member.loadout_preview.is_some()
+                        || round == 0 || round > member.plant_picks || !(1..=3).contains(&seeds.len())
+                    {
+                        return Err("INVALID");
+                    }
+                    let mut preview = Vec::with_capacity(seeds.len());
+                    for seed in seeds {
+                        let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
+                        if seed > 48 || preview.contains(&seed) {
+                            return Err("INVALID");
+                        }
+                        preview.push(seed);
+                    }
+                    member.plant_preview = Some((round, preview));
+                }
+            }
             RoomCommand::LoadoutPreview(id, slots, pool, picked) => {
                 self.require_match(id)?;
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
                 let preview = v4::validate_loadout_preview(slots, pool, picked).ok_or("INVALID")?;
-                self.member_mut(seat).loadout_preview = Some(preview);
+                let member = self.member_mut(seat);
+                member.plant_preview = None;
+                member.loadout_preview = Some(preview);
             }
             RoomCommand::TestHex(id, flags) => {
                 self.require_match(id)?;
@@ -812,6 +925,45 @@ impl RoomState {
                         }
                 ) {
                     return Err("STARTED");
+                }
+                if let ["SNOWSTACK", event, column, stack] = combat {
+                    let event: u32 = event.parse().map_err(|_| "INVALID")?;
+                    let column: u8 = column.parse().map_err(|_| "INVALID")?;
+                    // Forward the original plant record and its appended combat progress unchanged.
+                    if column >= 9 || stack.is_empty() || stack.len() > 900 ||
+                        !stack.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'-' | b',' | b';'))
+                    {
+                        return Err("INVALID");
+                    }
+                    let target = self.members.iter().enumerate().skip(seat)
+                        .find_map(|(index, member)| member.is_some().then_some(index + 1))
+                        .ok_or("SEAT")?;
+                    let run = self.run.as_mut().ok_or("STARTED")?;
+                    let key = (event, seat, column);
+                    if let Some(previous) = run.snow_transfers.get(&key) {
+                        return if previous.stack == *stack { Ok("OK\n".into()) } else { Err("INVALID") };
+                    }
+                    if self.phase != Phase::Playing || run.mutators.active_mutator_id() != Some(SNOW_SKATING) ||
+                        event == 0 || event != run.lightning_seq || run.snow_ticks != 0 ||
+                        run.snow_columns & (1 << column) == 0
+                    {
+                        return Err("INVALID");
+                    }
+                    run.snow_transfers.insert(key, SnowTransfer {
+                        target, stack: stack.to_string(), acknowledged: false,
+                    });
+                    return Ok("OK\n".into());
+                }
+                if let ["ACKSNOW", event, source, column] = combat {
+                    let key = (event.parse().map_err(|_| "INVALID")?, source.parse().map_err(|_| "INVALID")?,
+                        column.parse().map_err(|_| "INVALID")?);
+                    if let Some(transfer) = self.run.as_mut().and_then(|run| run.snow_transfers.get_mut(&key)) {
+                        if transfer.target != seat {
+                            return Err("SEAT");
+                        }
+                        transfer.acknowledged = true;
+                    }
+                    return Ok("OK\n".into());
                 }
                 if let ["MOWERS", rows] = combat {
                     if self.members.iter().rposition(Option::is_some) != Some(seat - 1) {
@@ -1000,7 +1152,6 @@ impl RoomState {
                     }
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
                     if let Some(member) = self.members.get_mut(target_seat - 1).and_then(Option::as_mut)
-                        && member.online()
                     {
                         if let Some(progress) = &mut member.progress {
                             progress.add_kill_experience(xp_amount, difficulty);
@@ -1136,7 +1287,7 @@ impl RoomState {
         }
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-        let stages = build_configured_run_stages(difficulty, &mut rng, &self.game_config);
+        let stages = build_configured_run_stages(difficulty, &self.game_config);
         self.swaps.clear();
         self.kicked_identities.clear();
         if self.settings.port.is_some() {
@@ -1172,10 +1323,13 @@ impl RoomState {
             yeti_killed_this_stage: false,
             stage_participants: 0,
             lightning_seq: 0,
-            lightning_remaining: Duration::from_secs(10),
+            snow_ticks: 0,
+            snow_columns: 0,
+            snow_transfers: BTreeMap::new(),
+            lightning_remaining: Duration::ZERO,
             last_lightning_tick: None,
             pending_yeti_hexes: 0,
-            pending_lightning_hex: false,
+            pending_lightning_hex: None,
             sunflower_survivors: 0,
             pending_sunflower_tier: None,
         });
@@ -1196,28 +1350,34 @@ impl RoomState {
         let (stage_cfg, yeti_event, pending_yeti, pending_lightning, pending_sunflower) = {
             let run = self.run.as_mut().expect("active run");
             run.results.prepare_stage();
-            let stage_cfg = run.current_stage();
+            let mut stage_cfg = run.stages[run.stage_index];
             let progress = stage_progress(&run.stages, run.stage_index);
-            let stage_key = if stage_cfg.map == StageMap::Lightning {
-                "lightning".to_owned()
-            } else {
-                run.stages[..=run.stage_index].iter().filter(|stage| stage.map != StageMap::Lightning).count().to_string()
-            };
+            let stage_key = (run.stage_index + 1).to_string();
             run.mutators.prepare_stage(
                 &self.stage_mutator_registry,
                 (run.stage_index + 1) as u32,
                 run.stages.len() as u32,
+                stage_cfg.map,
+                self.lightning_night.max_per_run,
+                self.game_config.boolean(&["stage_mutators", SNOW_SKATING, "allowFog"], false),
                 &mut rng,
             );
             let giant_toss_arena = run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA);
-            run.waves = generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, &mut rng, &self.game_config);
+            let full_pool = run.mutators.active_mutator_id() == Some(FULL_POOL);
+            if full_pool {
+                stage_cfg.map = StageMap::Pool;
+            }
+            run.waves = generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool, run.mutators.active_mutator_id() == Some(SNOW_SKATING), &mut rng, &self.game_config);
             run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
             run.enemy_hex_vote = None;
             if run.active_enemy_hexes.contains(&"steel_reinforcement") {
                 crate::stage::reinforce_stage_waves(&mut run.waves, &mut rng);
             }
+            if full_pool {
+                crate::stage::enforce_full_pool_waves(&mut run.waves);
+            }
             crate::stage::limit_wave_payloads(&mut run.waves);
-            let yeti_event = (!giant_toss_arena).then(|| roll_yeti_event(
+            let yeti_event = (!giant_toss_arena && !full_pool).then(|| roll_yeti_event(
                 &stage_cfg,
                 run.stage_index,
                 run.stages.len(),
@@ -1233,7 +1393,12 @@ impl RoomState {
             run.stage_participants = stage_participants;
             run.sunflower_survivors = 0;
             run.lightning_seq = 0;
-            run.lightning_remaining = Duration::from_millis(rand::random_range(8_000..=12_000));
+            run.snow_ticks = 0;
+            run.snow_columns = 0;
+            run.snow_transfers.clear();
+            run.lightning_remaining = if run.mutators.active_mutator_id() == Some(SNOW_SKATING) {
+                snow_interval(&self.game_config, difficulty)
+            } else { self.lightning_night.next_interval() };
             run.last_lightning_tick = None;
             let pending_yeti = std::mem::take(&mut run.pending_yeti_hexes);
             let pending_lightning = std::mem::take(&mut run.pending_lightning_hex);
@@ -1259,6 +1424,7 @@ impl RoomState {
                 member.loaded = false;
                 member.picked = false;
                 member.loadout_preview = None;
+                member.plant_preview = None;
                 member.notice = None;
                 let progress = member.progress.as_mut().expect("active progress");
                 progress.last_kill_sequence = 0;
@@ -1311,9 +1477,9 @@ impl RoomState {
                             draft: AugmentDraft::default(),
                         });
                     }
-                    if pending_lightning {
+                    if let Some(tier) = pending_lightning {
                         member.augments.push(AugmentSlot {
-                            tier: 3, // Prismatic
+                            tier,
                             draft: AugmentDraft::default(),
                         });
                     }
@@ -1469,8 +1635,8 @@ impl RoomState {
                 if run.yeti_killed_this_stage {
                     run.pending_yeti_hexes = run.pending_yeti_hexes.saturating_add(1);
                 }
-                if run.current_stage().map.is_lightning() {
-                    run.pending_lightning_hex = true;
+                if run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT) {
+                    run.pending_lightning_hex = self.lightning_night.reward_tier;
                 }
                 if run.mutators.active_mutator_id() == Some(PROTECT_SUNFLOWER) {
                     let survivors = (run.sunflower_survivors & active_mask).count_ones() as usize;
@@ -1516,7 +1682,7 @@ impl RoomState {
         };
     }
 
-    fn tick_lightning(&mut self, now: Instant) {
+    fn tick_stage_weather(&mut self, now: Instant) {
         if self.phase != Phase::Playing {
             return;
         }
@@ -1525,7 +1691,8 @@ impl RoomState {
         let Some(run) = &mut self.run else {
             return;
         };
-        if !run.current_stage().map.is_lightning() {
+        let snow = run.mutators.active_mutator_id() == Some(SNOW_SKATING);
+        if !snow && run.mutators.active_mutator_id() != Some(LIGHTNING_NIGHT) {
             return;
         }
         let prev = run.last_lightning_tick.replace(now);
@@ -1535,10 +1702,39 @@ impl RoomState {
         let Some(prev) = prev else {
             return;
         };
+        if snow && run.snow_ticks == 0 && run.lightning_seq > 0 {
+            let live_seats: Vec<_> = self.members.iter().enumerate()
+                .filter_map(|(i, member)| member.is_some().then_some(i + 1)).collect();
+            let event = run.lightning_seq;
+            let pending = live_seats.windows(2).any(|pair| (0..9u8).any(|column| {
+                run.snow_columns & (1 << column) != 0 &&
+                    run.snow_transfers.get(&(event, pair[0], column))
+                        .is_none_or(|transfer| !transfer.acknowledged && transfer.target == pair[1])
+            }));
+            if pending {
+                return;
+            }
+            run.snow_transfers.retain(|&(sequence, _, _), _| sequence == event);
+        }
         let elapsed = now.saturating_duration_since(prev);
         if elapsed >= run.lightning_remaining {
-            run.lightning_seq = run.lightning_seq.saturating_add(1);
-            run.lightning_remaining = Duration::from_millis(rand::random_range(8_000..=12_000));
+            if snow {
+                if run.snow_ticks == 0 {
+                    let duration = self.game_config.int(&["stage_mutators", SNOW_SKATING, "durationSeconds"], 5, 1, 30);
+                    run.snow_ticks = duration as u32 * 100;
+                    run.lightning_seq = run.lightning_seq.saturating_add(1);
+                    run.lightning_remaining = Duration::from_secs(duration as u64);
+                } else {
+                    run.snow_ticks = 0;
+                    run.snow_columns = snow_slide_columns(&self.game_config);
+                    let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+                    run.lightning_remaining = snow_interval(&self.game_config, difficulty)
+                        .saturating_sub(Duration::from_secs(self.game_config.int(&["stage_mutators", SNOW_SKATING, "durationSeconds"], 5, 1, 30) as u64));
+                }
+            } else {
+                run.lightning_seq = run.lightning_seq.saturating_add(1);
+                run.lightning_remaining = self.lightning_night.next_interval();
+            }
         } else {
             run.lightning_remaining -= elapsed;
         }
@@ -1561,7 +1757,7 @@ impl RoomState {
             }
         }
         self.tick_enemy_hex(now);
-        self.tick_lightning(now);
+        self.tick_stage_weather(now);
         self.update_defeat_report(now);
         if self.settings.port.is_none() {
             self.tick_hosted(now);
@@ -1684,17 +1880,15 @@ impl RoomState {
 
     #[cfg(feature = "online-server")]
     pub(crate) fn listing(&self) -> Option<HostedListing> {
-        if self.phase != Phase::Waiting {
+        if self.phase == Phase::Closed {
             return None;
         }
         let host = self.member(self.host_seat()?);
-        if !host.online() {
-            return None;
-        }
         Some(HostedListing {
             room_id: self.id.clone(),
             name_hex: self.settings.name.clone(),
             host_name_hex: host.name.clone(),
+            started: self.phase != Phase::Waiting,
             capacity: self.settings.capacity,
             occupied: self.members.iter().flatten().count(),
             difficulty: self.settings.difficulty,
@@ -1865,6 +2059,7 @@ fn prepare_member(
         loaded: false,
         picked: false,
         loadout_preview: None,
+        plant_preview: None,
         augments: Vec::new(),
         earned_augments: Vec::new(),
         enemy_hex_ready: false,

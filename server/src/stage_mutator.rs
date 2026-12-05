@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use rand::Rng;
 use rand::distr::{Distribution, weighted::WeightedIndex};
 
-use crate::stage::Difficulty;
+use crate::stage::{Difficulty, StageMap, LIGHTNING_NIGHT};
 
 #[derive(Clone, Debug)]
 pub struct StageMutatorEntry {
@@ -32,6 +32,7 @@ pub(crate) struct StageMutators {
     guarantees_first_mutator: bool,
     has_triggered: bool,
     active_mutator_id: Option<String>,
+    lightning_nights: u32,
 }
 
 impl StageMutators {
@@ -53,6 +54,7 @@ impl StageMutators {
             guarantees_first_mutator: matches!(difficulty, Difficulty::Fast | Difficulty::Normal),
             has_triggered: false,
             active_mutator_id: None,
+            lightning_nights: 0,
         }
     }
 
@@ -79,6 +81,9 @@ impl StageMutators {
         registry: &[StageMutatorEntry],
         stage: u32,
         max_stages: u32,
+        map: StageMap,
+        lightning_limit: u32,
+        snow_allow_fog: bool,
         rng: &mut impl Rng,
     ) {
         let probability = self.trigger_probability(stage, max_stages);
@@ -95,6 +100,8 @@ impl StageMutators {
         let candidates: Vec<_> = registry
             .iter()
             .filter(|entry| entry.enabled && (entry.min_stage..=entry.max_stage).contains(&stage))
+            .filter(|entry| entry.id != LIGHTNING_NIGHT || (map != StageMap::Fog && self.lightning_nights < lightning_limit))
+            .filter(|entry| entry.id != crate::stage::SNOW_SKATING || crate::stage::snow_skating_map_allowed(map, snow_allow_fog))
             .filter_map(|entry| {
                 let weight = *self.mutator_weights.get(&entry.id)?;
                 (weight.is_finite() && weight > 0.0).then_some((&entry.id, weight))
@@ -108,6 +115,7 @@ impl StageMutators {
         let (id, weight) = candidates[distribution.sample(rng)];
         self.mutator_weights
             .insert(id.clone(), (weight * 0.25).max(10.0));
+        self.lightning_nights += u32::from(id == LIGHTNING_NIGHT);
         self.active_mutator_id = Some(id.clone());
         self.mutator_miss_streak = 0;
         self.last_stage_had_mutator = true;
@@ -119,6 +127,28 @@ impl StageMutators {
 mod tests {
     use super::*;
     use rand::{SeedableRng, rngs::StdRng};
+
+    #[test]
+    fn lightning_night_skips_fog_and_obeys_the_run_cap() {
+        let registry = [StageMutatorEntry {
+            id: LIGHTNING_NIGHT.into(),
+            base_weight: 100.0,
+            min_stage: 1,
+            max_stage: 100,
+            enabled: true,
+        }];
+        let mut rng = StdRng::seed_from_u64(8);
+        let mut mutators = StageMutators::new(&registry, Difficulty::Normal);
+        mutators.mutator_miss_streak = 10;
+        mutators.prepare_stage(&registry, 1, 7, StageMap::Fog, 1, false, &mut rng);
+        assert_eq!(mutators.active_mutator_id(), None);
+        mutators.prepare_stage(&registry, 2, 7, StageMap::Pool, 1, false, &mut rng);
+        assert_eq!(mutators.active_mutator_id(), Some(LIGHTNING_NIGHT));
+        mutators.last_stage_had_mutator = false;
+        mutators.mutator_miss_streak = 10;
+        mutators.prepare_stage(&registry, 3, 7, StageMap::Roof, 1, false, &mut rng);
+        assert_eq!(mutators.active_mutator_id(), None);
+    }
 
     #[test]
     fn eligible_draws_keep_the_weight_floor_and_empty_draws_keep_pity() {
@@ -143,19 +173,19 @@ mod tests {
         assert_eq!(mutators.trigger_probability(1, 5), 0.50);
 
         mutators.mutator_miss_streak = 9;
-        mutators.prepare_stage(&registry, 2, 5, &mut rng);
+        mutators.prepare_stage(&registry, 2, 5, StageMap::Day, 1, false, &mut rng);
         assert_eq!(mutators.active_mutator_id(), None);
         assert_eq!(mutators.mutator_miss_streak, 9);
         assert!(!mutators.last_stage_had_mutator);
 
-        mutators.prepare_stage(&registry, 3, 5, &mut rng);
+        mutators.prepare_stage(&registry, 3, 5, StageMap::Day, 1, false, &mut rng);
         assert_eq!(mutators.active_mutator_id(), Some("late"));
         assert_eq!(mutators.trigger_probability(4, 5), 0.05);
         assert_eq!(mutators.mutator_weights["late"], 25.0);
 
         mutators.last_stage_had_mutator = false;
         mutators.mutator_miss_streak = 9;
-        mutators.prepare_stage(&registry, 4, 5, &mut rng);
+        mutators.prepare_stage(&registry, 4, 5, StageMap::Day, 1, false, &mut rng);
         assert_eq!(mutators.active_mutator_id(), Some("late"));
         assert_eq!(mutators.mutator_weights["late"], 10.0);
     }
@@ -184,14 +214,14 @@ mod tests {
             assert_eq!(mutators.trigger_probability(3, 5), after_two_misses);
             mutators.mutator_miss_streak = u32::MAX;
             assert_eq!(mutators.trigger_probability(3, 5), 1.0);
-            mutators.prepare_stage(&registry, 1, 5, &mut rng);
+            mutators.prepare_stage(&registry, 1, 5, StageMap::Day, 1, false, &mut rng);
             assert_eq!(mutators.active_mutator_id(), Some("portal"));
             assert_eq!(mutators.mutator_miss_streak, 0);
             assert_eq!(mutators.trigger_probability(2, 5), 0.05);
 
             mutators.last_stage_had_mutator = false;
             mutators.mutator_miss_streak = 9;
-            mutators.prepare_stage(&registry, 5, 5, &mut rng);
+            mutators.prepare_stage(&registry, 5, 5, StageMap::Day, 1, false, &mut rng);
             assert_eq!(mutators.active_mutator_id(), None);
             assert_eq!(mutators.mutator_weights["portal"], 25.0);
         }
@@ -214,10 +244,10 @@ mod tests {
         ] {
             let mut mutators = StageMutators::new(&registry, difficulty);
             assert!(mutators.trigger_probability(total - 2, total) < 1.0);
-            mutators.prepare_stage(&registry, total - 1, total, &mut rng);
+            mutators.prepare_stage(&registry, total - 1, total, StageMap::Day, 1, false, &mut rng);
             assert_eq!(mutators.active_mutator_id(), Some("portal"));
             assert_eq!(mutators.trigger_probability(total - 1, total), 0.05);
-            mutators.prepare_stage(&registry, total, total, &mut rng);
+            mutators.prepare_stage(&registry, total, total, StageMap::Day, 1, false, &mut rng);
             assert_eq!(mutators.active_mutator_id(), None);
         }
     }

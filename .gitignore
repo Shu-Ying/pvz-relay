@@ -12,6 +12,7 @@ __pycache__/
 /main.pak
 /properties/
 /server/target/
+*.rlib
 *.apk
 *.aab
 relay-servers.json

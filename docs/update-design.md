@@ -11,13 +11,14 @@
    ```
 
 2. **发布端**将资源 ZIP 上传至部署账号家目录下的 `release-inputs/zh-CN-1.0.4.zip`。配置仓库 Actions secrets，再推送带发布说明的附注标签，例如 `v1.0.4`。标签说明会成为更新清单里的更新日志。标签需要指向包含新工作流和新客户端子模块指针的提交。
-3. **GitHub Actions** 从私有 SFTP 目录读取资源 ZIP，核对资源内的中文文案与标签一致，生成 `pvz-relay-windows-x64-full.zip` 和 `pvz-relay-android-arm64-v8a-full.apk`。完整 APK 的签名、包名和版本与同次构建的公开 APK 核对。完整包由同一个 runner 经 SFTP 推送，GitHub Release 发布公开构建和两个公网服务端。
+3. **GitHub Actions** 在公开客户端、Rust 检查和两个服务端构建成功后，并行发布 GitHub Release 和准备镜像。镜像任务从私有 SFTP 目录下载资源 ZIP，生成完整 Windows ZIP 和 Android APK，再与同次发布的公开 APK 核对签名、包名和版本。完整包经 SFTP 直接传到镜像服务器。
 4. **发布端**在 Actions 确认 **Transfer and stage on Windows Server** 成功，下载 `candidate-update-manifest`，分别访问 `windows.url` 和 `android.url`。镜像 URL 采用 `/releases/<版本>/<SHA-256>/<文件名>`。服务器校验文件后公开两个安装包，并在正式清单父目录下的 `releases/stable/<版本>/` 或 `releases/rc/<版本>/` 保存候选清单、来源记录、Windows 与 Linux 公网服务端以及 Windows 服务端的 `server.sha256`。
 5. **Windows 与 Android 验收端**分别用镜像地址下载。Windows 解压到新目录后双击 `pvz-portable.exe`，Android 干净安装后打开游戏，应自动解包。另在 Android 验证同签名覆盖安装和存档，验收前备份存档。
 
 ## Windows Server 部署前置条件
 
 - Windows OpenSSH 需启用 SFTP 和远程命令，部署账号需能写自己的用户目录、镜像目录及正式清单父目录。SFTP 和远程命令均从该账号用户目录开始。CI 将脚本、部署参数和文件传到该账号的独立临时目录，再用短命令启动 Windows PowerShell 5.1。可使用 OpenSSH 默认的 `cmd.exe`。
+- 上传日志显示每个文件的已传字节数和百分比。连续 15 分钟无进展时，当前文件重新建立连接并续传，每个文件最多尝试三次。失败后保留上传目录，同一次运行重新执行且文件 SHA-256 全部一致时可复用。暂存成功后自动清理该目录。
 - 在主仓库 **Settings → Secrets and variables → Actions** 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS`、`DEPLOY_RELEASES_DIR` 和 `DEPLOY_VERSION_PATH`，以及可选的 `DEPLOY_PORT`（默认 `22`）。`DEPLOY_KNOWN_HOSTS` 填已核对的 SSH 主机公钥条目，非 22 端口使用 `[主机名]:端口` 格式。先确认 GitHub 托管 runner 能连接 SSH 端口，部署账号可读 `release-inputs/`。镜像目录和正式清单填实际的绝对 Windows 路径，例如 `D:\pvz-web\releases` 和 `D:\pvz-relay-server\version.json`。Android 签名继续使用仓库原有的四项签名 secrets。 [Android 发布签名](building.md#android-发布签名)
 - 反向代理将 `https://pvz.diuse.work/releases/*` 映射到镜像目录，将 `/health`、`/game`、`/spectate`、`/config` 和 `/version.json` 交给房间服务。镜像目录用于按哈希分发公开文件，候选状态目录和 SSH 用户目录留在代理公开目录之外。服务端配置的 `version_file` 指向正式清单，JSON 中的 Windows 路径可写为 `"D:/pvz-relay-server/version.json"`。 [公网部署与 Caddy 路由](hosted-online-deployment.md)
 

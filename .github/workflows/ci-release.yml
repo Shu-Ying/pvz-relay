@@ -38,191 +38,31 @@ jobs:
           printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   android:
-    name: Android arm64 APK and tagged client mirror
+    name: Build public Android APK
     if: github.event_name == 'push' && !github.event.deleted
-    needs: [release-version, windows, rust]
-    runs-on: ubuntu-latest
-    env:
-      ANDROID_PLATFORM: '37.0'
-      ANDROID_BUILD_TOOLS: '36.0.0'
-      ANDROID_NDK_VERSION: '30.0.16248370'
-      ANDROID_CMAKE_VERSION: '4.1.2'
-      VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
-      RELEASE_TAG: ${{ github.ref_name }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-          fetch-depth: 0
-          persist-credentials: false
+    needs: release-version
+    uses: ./.github/workflows/build-android.yml
+    with:
+      version: ${{ needs.release-version.outputs.version }}
+    permissions:
+      actions: read
+      contents: read
+    secrets: inherit
 
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - name: Set up Rust stable for Android arm64
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --target aarch64-linux-android
-          rustup default stable
-
-      - name: Set up Gradle with caching
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
-
-      - name: Install Android SDK components
-        shell: bash
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install \
-            "platforms;android-${ANDROID_PLATFORM}" \
-            "build-tools;${ANDROID_BUILD_TOOLS}" \
-            "ndk;${ANDROID_NDK_VERSION}" \
-            "cmake;${ANDROID_CMAKE_VERSION}" < <(yes)
-          ndk="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          test -f "$ndk/source.properties"
-          test -f "$ANDROID_HOME/platforms/android-$ANDROID_PLATFORM/android.jar"
-          test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/aapt2"
-          test -x "$ANDROID_HOME/cmake/$ANDROID_CMAKE_VERSION/bin/cmake"
-          printf 'ANDROID_NDK=%s\nANDROID_NDK_HOME=%s\n' "$ndk" "$ndk" >> "$GITHUB_ENV"
-          printf 'sdk.dir=%s\ncmake.dir=%s/cmake/%s\n' \
-            "$ANDROID_HOME" "$ANDROID_HOME" "$ANDROID_CMAKE_VERSION" > client/android/local.properties
-
-      - name: Read vcpkg baseline
-        id: vcpkg-baseline
-        shell: bash
-        run: |
-          baseline=$(jq -er '."default-registry".baseline' client/vcpkg-configuration.json)
-          [[ "$baseline" =~ ^[a-f0-9]{40}$ ]]
-          printf 'sha=%s\n' "$baseline" >> "$GITHUB_OUTPUT"
-
-      - name: Check out the full vcpkg repository
-        uses: actions/checkout@v6
-        with:
-          repository: microsoft/vcpkg
-          path: .ci-vcpkg
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Cache vcpkg Android binaries
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/vcpkg-android-cache
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-arm64-android-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json', 'client/CMake/triplets/arm64-android.cmake') }}
-          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-arm64-android-ndk-${{ env.ANDROID_NDK_VERSION }}-
-
-      - name: Validate and bootstrap vcpkg
-        shell: bash
-        env:
-          VCPKG_BASELINE: ${{ steps.vcpkg-baseline.outputs.sha }}
-        run: |
-          # The configured baseline may be an annotated tag object.
-          git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_BASELINE^{commit}"
-          git -C "$VCPKG_ROOT" show "$VCPKG_BASELINE:ports/sdl3/vcpkg.json" > /dev/null
-          mkdir -p "$RUNNER_TEMP/vcpkg-android-cache"
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-
-      - name: Fetch private Chinese game resources
-        if: github.ref_type == 'tag'
-        shell: bash
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: bash Tools/Scripts/Transfer-Release-Mirror.sh fetch-resources
-
-      - name: Assemble and verify the signed APK
-        working-directory: client/android
-        shell: bash
-        env:
-          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-android-cache,readwrite
-          APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || 'debug' }}
-          PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
-          BUILD_FULL_APK: ${{ github.ref_type == 'tag' }}
-          PVZP_KEYSTORE_BASE64: ${{ secrets.PVZP_KEYSTORE_BASE64 }}
-          PVZP_KEYSTORE_PASSWORD: ${{ secrets.PVZP_KEYSTORE_PASSWORD }}
-          PVZP_KEY_ALIAS: ${{ secrets.PVZP_KEY_ALIAS }}
-          PVZP_KEY_PASSWORD: ${{ secrets.PVZP_KEY_PASSWORD }}
-        run: |
-          for variable in PVZP_KEYSTORE_BASE64 PVZP_KEYSTORE_PASSWORD PVZP_KEY_ALIAS PVZP_KEY_PASSWORD; do
-            if [[ -z "${!variable}" ]]; then
-              echo "::error::Missing Android signing secret: $variable"
-              exit 1
-            fi
-          done
-          umask 077
-          PVZP_KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/pvz-release.XXXXXX")
-          trap 'rm -f -- "$PVZP_KEYSTORE_FILE"' EXIT
-          printf '%s' "$PVZP_KEYSTORE_BASE64" | base64 --decode > "$PVZP_KEYSTORE_FILE"
-          unset PVZP_KEYSTORE_BASE64
-          export PVZP_KEYSTORE_FILE
-          ./gradlew ":app:assemble${APK_VARIANT^}" --no-daemon --build-cache --no-configuration-cache
-          apk="app/build/outputs/apk/$APK_VARIANT/app-$APK_VARIANT.apk"
-          "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$apk"
-          jq -e --arg version "$PVZ_RELAY_RELEASE_VERSION" \
-            '[.elements[].versionName] == [$version]' "${apk%/*}/output-metadata.json" > /dev/null
-          cp "$apk" "$RUNNER_TEMP/pvz-relay-android-arm64-v8a-$APK_VARIANT.apk"
-          if [[ "$BUILD_FULL_APK" == 'true' ]]; then
-            ./gradlew :app:assembleRelease --no-daemon --no-build-cache --no-configuration-cache \
-              "-PpvzGameResources=$RUNNER_TEMP/pvz-game-resources"
-            mkdir -p "$GITHUB_WORKSPACE/mirror-assets"
-            cp "$apk" "$GITHUB_WORKSPACE/mirror-assets/pvz-relay-android-arm64-v8a-full.apk"
-          fi
-
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/pvz-relay-android-arm64-v8a-*.apk
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Download the exact Windows client and server builds
-        if: github.ref_type == 'tag'
-        uses: actions/download-artifact@v8
-        with:
-          pattern: pvz-relay-*windows-x64.*
-          path: mirror-assets
-          merge-multiple: true
-          skip-decompress: true
-
-      - name: Download the Linux hosted relay server
-        if: github.ref_type == 'tag'
-        uses: actions/download-artifact@v8
-        with:
-          name: pvz-relay-server-linux-x64
-          path: mirror-assets
-          skip-decompress: true
-
-      - name: Verify full packages and generate candidate manifest
-        if: github.ref_type == 'tag'
-        shell: bash
-        run: bash Tools/Scripts/Prepare-Release-Mirror.sh
-
-      - name: Upload candidate manifest artifact
-        if: github.ref_type == 'tag'
-        uses: actions/upload-artifact@v7
-        with:
-          name: candidate-update-manifest
-          path: mirror-assets/version.json
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Transfer and stage on Windows Server
-        if: github.ref_type == 'tag'
-        shell: bash
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
-          DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
-        run: bash Tools/Scripts/Transfer-Release-Mirror.sh stage
+  mirror:
+    name: Stage tagged release on the mirror
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    needs: [release-version, android, windows, rust]
+    uses: ./.github/workflows/build-android.yml
+    with:
+      version: ${{ needs.release-version.outputs.version }}
+      mirror: true
+    permissions:
+      actions: read
+      contents: read
+    secrets: inherit
+    concurrency:
+      group: mirror-${{ github.ref }}
 
   windows:
     name: Windows x64 client and servers
@@ -285,6 +125,9 @@ jobs:
           if (Test-Path -LiteralPath mod_assets -PathType Container) {
             Copy-Item -LiteralPath mod_assets -Destination $assets -Recurse
           }
+          $images = Join-Path $assets 'images'
+          New-Item -ItemType Directory -Force -Path $images | Out-Null
+          Copy-Item -Path 'client/assets/mod_assets/images/*.png' -Destination $images
           $locales = Join-Path $assets 'locales'
           New-Item -ItemType Directory -Path $locales -Force | Out-Null
           $chineseLocale = Join-Path $locales 'zh-CN.json'

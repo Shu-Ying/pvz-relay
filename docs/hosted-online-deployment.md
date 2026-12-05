@@ -50,7 +50,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 .\pvz-relay-server.exe
 ```
 
-切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=18`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=24`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
 ## Caddy、HTTPS 与防火墙
 
@@ -104,7 +104,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 | `type` | 字段和响应 |
 | --- | --- |
-| `hello` | `protocol_version: 18`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
+| `hello` | `protocol_version: 24`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
 | `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
 | `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
 | `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
@@ -129,7 +129,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
 
 ```json
-{"type":"hello","protocol_version":18,"server_password":"replace-this-password"}
+{"type":"hello","protocol_version":24,"server_password":"replace-this-password"}
 {"type":"create","capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
 {"type":"join","room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
 {"type":"command","line":"SYNC"}

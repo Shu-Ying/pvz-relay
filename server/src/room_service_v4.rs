@@ -83,6 +83,7 @@ pub(super) enum RoomCommand<'a> {
     Load(&'a str),
     Pick(&'a str),
     Unpick(&'a str),
+    PlantPreview(&'a str, &'a str, &'a [&'a str]),
     LoadoutPreview(&'a str, &'a str, &'a str, &'a str),
     TestHex(&'a str, &'a str),
     Augment(&'a str, &'a [&'a str]),
@@ -119,6 +120,7 @@ impl<'a> RoomCommand<'a> {
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
             ["UNPICK", id] => Self::Unpick(id),
+            ["PLANT_PREVIEW", id, round, seeds @ ..] => Self::PlantPreview(id, round, seeds),
             ["LOADOUT_PREVIEW", id, slots, pool, picked] => Self::LoadoutPreview(id, slots, pool, picked),
             ["TESTHEX", id, flags] => Self::TestHex(id, flags),
             ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
@@ -194,12 +196,12 @@ impl RoomState {
     }
 
     pub(super) fn discovery(&self) -> Option<String> {
-        if self.phase != Phase::Waiting {
+        if self.phase == Phase::Closed {
             return None;
         }
         let host = self.member(self.host_seat()?);
         Some(format!(
-            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {}",
+            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {}{}",
             self.id,
             self.settings.port?,
             self.settings.capacity,
@@ -207,7 +209,8 @@ impl RoomState {
             self.settings.difficulty,
             self.settings.locked(),
             self.settings.name,
-            host.name
+            host.name,
+            if self.phase == Phase::Waiting { "" } else { " 1" }
         ))
     }
 
@@ -235,6 +238,12 @@ impl RoomState {
         let refreshes = refreshes.parse::<u64>().map_err(|_| "INVALID")?;
         let status = status.parse::<u8>().map_err(|_| "INVALID")?;
         let config = self.game_config.clone();
+        let member = self.member(seat);
+        let reserve_before_round: i32 = member.earned_augments.iter()
+            .filter(|(_, id)| id == "reserve").map(|(tier, _)| config.reserve_initial_sun(*tier))
+            .chain(member.augments.iter().take(round.saturating_sub(1)).flat_map(|slot| slot.earned())
+                .filter(|(_, id)| id == "reserve").map(|(tier, _)| config.reserve_initial_sun(tier)))
+            .sum();
         let Some(slot) = round
             .checked_sub(1)
             .and_then(|idx| self.member_mut(seat).augments.get_mut(idx))
@@ -245,9 +254,14 @@ impl RoomState {
             !id.is_empty()
                 && id.len() <= 64
                 && id != "-"
-                && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+                && (id != "reserve" || reserve_before_round < config.reserve_sun_cap())
                 && config.boolean(&["perks", id, "enabled"], true)
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
+        };
+        let valid_quality = |id: &str, quality: u8| {
+            id != "double_magazine"
+                || i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3)
         };
         let (candidates, encoded_rewards) =
             options.split_at(options.iter().position(|option| option.contains(':')).unwrap_or(options.len()));
@@ -255,7 +269,7 @@ impl RoomState {
         for encoded in encoded_rewards {
             let (quality, id) = encoded.split_once(':').ok_or("INVALID")?;
             let quality = quality.parse::<u8>().map_err(|_| "INVALID")?;
-            if !valid_id(id) || id == "transmutation" || !(1..=3).contains(&quality)
+            if !valid_id(id) || !valid_quality(id, quality) || id == "transmutation" || !(1..=3).contains(&quality)
                 || rewards.len() >= 2 || rewards.iter().any(|(_, previous)| previous.as_str() == id)
             {
                 return Err("INVALID");
@@ -277,7 +291,7 @@ impl RoomState {
             || candidates.len() > 3
             || !valid_rewards
             || candidates.iter().enumerate().any(|(index, id)| {
-                !valid_id(id) || candidates[..index].contains(id)
+                !valid_id(id) || !valid_quality(id, slot.tier) || candidates[..index].contains(id)
             })
             || match status {
                 0 | 2 => candidates.is_empty() || *selected != "-",
@@ -432,6 +446,8 @@ impl RoomState {
             }
         }
         if let Some(run) = &self.run {
+            let opening_sun = self.game_config.seat_opening_sun(seat.saturating_sub(1));
+            writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
             let stage = run.current_stage();
             let (yeti_wave, yeti_seat) = run
                 .yeti_event
@@ -440,13 +456,13 @@ impl RoomState {
             let augment_rounds = self.member(seat).augments.len();
             writeln!(
                 reply,
-                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 self.match_id,
                 run.stage_index + 1,
                 run.stages.len(),
                 stage.map as u8,
                 stage.map.rows(),
-                u8::from(stage.map.is_lightning()),
+                u8::from(run.mutators.active_mutator_id() == Some(super::LIGHTNING_NIGHT)),
                 run.stage_participants,
                 run.waves.len(),
                 yeti_wave,
@@ -456,6 +472,12 @@ impl RoomState {
                 augment_rounds,
                 run.mutators.active_mutator_id().unwrap_or("-"),
                 crate::stage::stage_progress(&run.stages, run.stage_index),
+                self.lightning_night.min_interval_ms,
+                self.lightning_night.max_interval_ms,
+                self.lightning_night.flash_ms,
+                self.lightning_night.local_flash_ms,
+                if run.snow_ticks != 0 { run.lightning_remaining.as_millis().div_ceil(10) } else { 0 },
+                run.snow_columns,
             )
             .expect("string writer");
             if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
@@ -465,6 +487,14 @@ impl RoomState {
         self.append_enemy_hexes(seat, now, &mut reply);
         if self.phase == Phase::Choosing {
             for member in self.members.iter().flatten() {
+                if let Some((round, seeds)) = &member.plant_preview {
+                    write!(reply, "PLANT_PREVIEW {} {} {} {}", self.match_id, member.id, round, member.plant_picks)
+                        .expect("string writer");
+                    for seed in seeds {
+                        write!(reply, " {seed}").expect("string writer");
+                    }
+                    reply.push('\n');
+                }
                 write!(reply, "HELD_AUGMENTS {} {}", self.match_id, member.id).expect("string writer");
                 for (quality, id) in member.earned_augments.iter().cloned().chain(member.augments.iter().flat_map(|slot| slot.earned())) {
                     write!(reply, " {quality}:{id}").expect("string writer");
@@ -487,6 +517,25 @@ impl RoomState {
             }
         }
         if self.phase == Phase::Playing {
+            if self.run.as_ref().is_some_and(|run| run.mutators.active_mutator_id() == Some(super::SNOW_SKATING)) {
+                for member in self.members.iter().flatten() {
+                    write!(reply, "HELD_AUGMENTS {} {}", self.match_id, member.id).expect("string writer");
+                    for (quality, id) in member.earned_augments.iter().cloned().chain(member.augments.iter().flat_map(|slot| slot.earned())) {
+                        write!(reply, " {quality}:{id}").expect("string writer");
+                    }
+                    reply.push('\n');
+                }
+            }
+            if let Some(run) = &self.run {
+                for (&(event, source, column), transfer) in run.snow_transfers.iter().rev() {
+                    if source == seat {
+                        writeln!(reply, "SNOWSENT {event} {column}").expect("string writer");
+                    }
+                    if transfer.target == seat && !transfer.acknowledged {
+                        writeln!(reply, "SNOWSTACK {event} {source} {column} {}", transfer.stack).expect("string writer");
+                    }
+                }
+            }
             for (id, cast) in self.member(seat).ice_casts.iter().take(32) {
                 writeln!(reply, "ICEFIELDS {} {} {} {} {} {}", id.seat, id.sequence, cast.damage_bonus,
                     cast.flat_damage, u8::from(cast.aftershock), u8::from(cast.absolute_zero)).expect("string writer");

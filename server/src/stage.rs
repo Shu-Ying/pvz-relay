@@ -146,23 +146,18 @@ pub enum StageMap {
     Pool = 2,
     Fog = 3,
     Roof = 4,
-    Lightning = 5,
 }
 
 impl StageMap {
     pub fn rows(self) -> u8 {
         match self {
             Self::Pool | Self::Fog => 6,
-            Self::Day | Self::Night | Self::Roof | Self::Lightning => 5,
+            Self::Day | Self::Night | Self::Roof => 5,
         }
     }
 
     pub fn is_six_row(self) -> bool {
         self.rows() == 6
-    }
-
-    pub fn is_lightning(self) -> bool {
-        matches!(self, Self::Lightning)
     }
 }
 
@@ -322,7 +317,6 @@ const FAST_NIGHT_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAI
 const FAST_POOL_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED];
 const FAST_FOG_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_POGO, ZOMBIE_DIGGER];
 const FAST_ROOF_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_GARGANTUAR, ZOMBIE_REDEYE_GARGANTUAR];
-const LIGHTNING_POOL: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_PAIL, ZOMBIE_POLEVAULTER, ZOMBIE_DANCER, ZOMBIE_FOOTBALL, ZOMBIE_BALLOON, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_GARGANTUAR, ZOMBIE_REDEYE_GARGANTUAR];
 
 const NORMAL_POOL_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_DUCKY_TUBE, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER];
 const NORMAL_ROOF_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR];
@@ -337,13 +331,17 @@ const HARD_ROOF_1: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, Z
 const HARD_ROOF_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR, ZOMBIE_REDEYE_GARGANTUAR];
 const HARD_ROOF_3: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_REDEYE_GARGANTUAR];
 
-pub const LIGHTNING_STAGE: StageConfig = StageConfig {
-    map: StageMap::Lightning,
-    flags: 2,
-    base: 3.5,
-    step: 1.15,
-    zombie_pool: LIGHTNING_POOL,
-};
+pub const SNOW_SKATING: &str = "snow_skating";
+
+pub(crate) fn snow_skating_map_allowed(map: StageMap, allow_fog: bool) -> bool {
+    matches!(map, StageMap::Day | StageMap::Night | StageMap::Pool) ||
+        (map == StageMap::Fog && allow_fog)
+}
+
+pub const FULL_POOL: &str = "full_pool";
+const FULL_POOL_ZOMBIES: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DUCKY_TUBE, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_BALLOON];
+
+pub const LIGHTNING_NIGHT: &str = "lightning_night";
 
 pub const FAST_STAGES: &[StageConfig] = &[
     StageConfig { map: StageMap::Day, flags: 1, base: 2.5, step: 1.50, zombie_pool: FAST_DAY_POOL },
@@ -386,27 +384,18 @@ pub fn stages_for_difficulty(difficulty: Difficulty) -> &'static [StageConfig] {
     }
 }
 
-pub fn build_run_stages(difficulty: Difficulty, rng: &mut impl Rng) -> Vec<StageConfig> {
-    build_configured_run_stages(difficulty, rng, &GameConfig::empty())
+pub fn build_run_stages(difficulty: Difficulty, _rng: &mut impl Rng) -> Vec<StageConfig> {
+    build_configured_run_stages(difficulty, &GameConfig::empty())
 }
 
 pub(crate) fn build_configured_run_stages(
-    difficulty: Difficulty, rng: &mut impl Rng, config: &GameConfig,
+    difficulty: Difficulty, config: &GameConfig,
 ) -> Vec<StageConfig> {
-    let base = stages_for_difficulty(difficulty);
-    let chance = config.int(&["waves", "lightningChancePercent"], 12, 0, 100);
-    let trigger_lightning = rng.random_range(0..100) < chance;
-    let mut stages = Vec::with_capacity(base.len() + usize::from(trigger_lightning));
-    let last_fog = base.iter().rposition(|s| s.map == StageMap::Fog);
-    let difficulty = difficulty.config_key();
-    for (index, &stage) in base.iter().enumerate() {
-        let index_key = (index + 1).to_string();
-        stages.push(configured_stage(stage, config, difficulty, &index_key));
-        if trigger_lightning && Some(index) == last_fog {
-            stages.push(configured_stage(LIGHTNING_STAGE, config, difficulty, "lightning"));
-        }
-    }
-    stages
+    stages_for_difficulty(difficulty)
+        .iter()
+        .enumerate()
+        .map(|(index, &stage)| configured_stage(stage, config, difficulty.config_key(), &(index + 1).to_string()))
+        .collect()
 }
 
 fn configured_stage(mut stage: StageConfig, config: &GameConfig, difficulty: &str, index: &str) -> StageConfig {
@@ -423,13 +412,7 @@ pub struct YetiEvent {
 }
 
 pub fn stage_progress(stages: &[StageConfig], index: usize) -> f32 {
-    if stages[index].map.is_lightning() {
-        return 0.85;
-    }
-    let regular = |stage: &&StageConfig| !stage.map.is_lightning();
-    let elapsed = stages[..index].iter().filter(regular).count();
-    let total = stages.iter().filter(regular).count();
-    elapsed as f32 / total.saturating_sub(1).max(1) as f32
+    index as f32 / stages.len().saturating_sub(1).max(1) as f32
 }
 
 // Armor values match the client HelmType and ShieldType enums.
@@ -585,7 +568,7 @@ pub fn generate_stage_waves(
 }
 
 pub(crate) fn generate_room_waves(
-    stage_cfg: &StageConfig, stage_key: &str, difficulty: Difficulty, progress: f32, giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig,
+    stage_cfg: &StageConfig, stage_key: &str, difficulty: Difficulty, progress: f32, giant_toss_arena: bool, full_pool: bool, snow_skating: bool, rng: &mut impl Rng, config: &GameConfig,
 ) -> Vec<Vec<ZombieSpawn>> {
     let mut diff = difficulty.config();
     let key = difficulty.config_key();
@@ -595,8 +578,19 @@ pub(crate) fn generate_room_waves(
     diff.elite_weight_multiplier = config.float(&["waves", "difficulty", key, "eliteWeightMultiplier"], diff.elite_weight_multiplier, 0.0, 100.0);
     diff.giga_weight_multiplier = config.float(&["waves", "difficulty", key, "gigaWeightMultiplier"], diff.giga_weight_multiplier, 0.0, 100.0);
     let flag_multiplier = config.float(&["waves", "flagBudgetMultiplier"], DEFAULT_FLAG_BUDGET_MULTIPLIER, 0.0, 100.0);
+    if full_pool {
+        return generate_configured_stage_waves(stage_cfg, FULL_POOL_ZOMBIES, diff, progress, flag_multiplier, false, rng, config);
+    }
     if giant_toss_arena {
         return generate_configured_stage_waves(stage_cfg, GIANT_TOSS_POOL, diff, progress, flag_multiplier, true, rng, config);
+    }
+    if snow_skating {
+        let mut pool = stage_cfg.zombie_pool.to_vec();
+        pool.retain(|id| !matches!(*id, ZOMBIE_DUCKY_TUBE | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER));
+        if !pool.contains(&ZOMBIE_BOBSLED) {
+            pool.push(ZOMBIE_BOBSLED);
+        }
+        return generate_stage_waves_with_snow(stage_cfg, &pool, diff, progress, flag_multiplier, false, rng, config, true);
     }
     let pool = config.value(&["waves", "stages", key, stage_key, "zombiePool"])
         .and_then(serde_json::Value::as_array)
@@ -620,10 +614,27 @@ fn generate_configured_stage_waves(
     stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
     giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig,
 ) -> Vec<Vec<ZombieSpawn>> {
+    generate_stage_waves_with_snow(stage_cfg, pool, diff_cfg, progress, flag_multiplier, giant_toss_arena, rng, config, false)
+}
+
+fn generate_stage_waves_with_snow(
+    stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
+    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, snow_skating: bool,
+) -> Vec<Vec<ZombieSpawn>> {
     let total_waves = stage_cfg.total_waves();
     let mut waves = Vec::with_capacity(total_waves as usize);
     let mut bobsled_unlock_wave: Option<u32> = None;
     let mut stage_pool = stage_candidates(stage_cfg, pool, diff_cfg, progress, config);
+    if snow_skating {
+        stage_pool.retain(|(z, _)| z.row_type != RowConstraint::WaterOnly);
+        for (z, weight) in &mut stage_pool {
+            if z.id == ZOMBIE_BOBSLED {
+                z.requires_ice_trail = false;
+                z.min_wave = z.min_wave.min(3);
+                *weight = (*weight as f32 * config.float(&["stage_mutators", SNOW_SKATING, "bobsledWeightMultiplier"], 4.0, 1.0, 20.0)) as u64;
+            }
+        }
+    }
     let arena_setting = |key| ["stage_mutators", GIANT_TOSS_ARENA, key];
     let arena_warmup = config.int(&arena_setting("warmupWaves"), 2, 1, 5) as u32;
     let arena_percent = config.int(&arena_setting("giantBudgetPercent"), 50, 40, 55) as u32;
@@ -771,6 +782,24 @@ fn pick_weighted_spawn(
     None
 }
 
+pub(crate) fn enforce_full_pool_waves(waves: &mut [Vec<ZombieSpawn>]) {
+    for wave in waves {
+        for spawn in wave {
+            if matches!(spawn.kind, ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER | ZOMBIE_BALLOON) {
+                continue;
+            }
+            let base_helm = match spawn.kind {
+                ZOMBIE_TRAFFIC_CONE => Some(CONE),
+                ZOMBIE_PAIL => Some(BUCKET),
+                _ => None,
+            };
+            spawn.kind = ZOMBIE_DUCKY_TUBE;
+            spawn.armor.helm_type = spawn.armor.helm_type.or(base_helm);
+            spawn.armor.shield_type = None;
+        }
+    }
+}
+
 pub(crate) fn limit_wave_payloads(waves: &mut [Vec<ZombieSpawn>]) {
     // Leave room for the WAVE header and respect the 64 KiB online response limit.
     const MAX_WAVE_PAYLOAD: usize = 1000;
@@ -835,9 +864,7 @@ pub fn roll_yeti_event(
     }
     // Guarantee at least 1 Yeti per run on the penultimate stage (so the team can claim the reward on the final stage).
     let must_spawn = yeti_spawned == 0 && total_stages >= 2 && stage_index + 2 == total_stages;
-    let chance_percent = if stage_cfg.map.is_lightning() {
-        28
-    } else if stage_index == 0 {
+    let chance_percent = if stage_index == 0 {
         0
     } else {
         12
@@ -903,7 +930,7 @@ mod progression_tests {
         let mut rng = StdRng::seed_from_u64(67);
         for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
             for stage in stages_for_difficulty(difficulty) {
-                let mut waves = generate_room_waves(stage, "2", difficulty, 0.75, true, &mut rng, &GameConfig::empty());
+                let mut waves = generate_room_waves(stage, "2", difficulty, 0.75, true, false, false, &mut rng, &GameConfig::empty());
                 reinforce_stage_waves(&mut waves, &mut rng);
                 limit_wave_payloads(&mut waves);
                 for (index, wave) in waves.iter().enumerate() {
@@ -1015,13 +1042,35 @@ mod progression_tests {
     }
 
     #[test]
-    fn inserted_lightning_keeps_regular_progress_and_waves_fit() {
+    fn snow_skating_map_filter_excludes_roof_even_with_fog_enabled() {
+        for map in [StageMap::Day, StageMap::Night, StageMap::Pool] {
+            assert!(snow_skating_map_allowed(map, false));
+        }
+        assert!(!snow_skating_map_allowed(StageMap::Fog, false));
+        assert!(snow_skating_map_allowed(StageMap::Fog, true));
+        assert!(!snow_skating_map_allowed(StageMap::Roof, true));
+    }
+
+    #[test]
+    fn full_pool_converts_flag_waves_and_preserves_duck_armor() {
+        let mut rng = StdRng::seed_from_u64(41);
+        let stage = StageConfig { map: StageMap::Pool, ..HARD_STAGES[0] };
+        let mut waves = generate_room_waves(&stage, "1", Difficulty::Hard, 0.5, false, true, false, &mut rng, &GameConfig::empty());
+        let armored = SpawnArmor { helm_type: Some(BUCKET), extra_helm_type: Some(CONE), shield_type: None };
+        waves[0].push(ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: armored });
+        enforce_full_pool_waves(&mut waves);
+        assert_eq!(waves.len(), stage.total_waves() as usize);
+        assert!(waves.iter().flatten().all(|spawn| matches!(spawn.kind, ZOMBIE_DUCKY_TUBE | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER | ZOMBIE_BALLOON)));
+        assert_eq!(waves[0].last().unwrap().armor, armored);
+    }
+
+    #[test]
+    fn regular_run_keeps_stage_progress_and_waves_fit() {
         let mut rng = StdRng::seed_from_u64(17);
         for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
-            let mut stages = stages_for_difficulty(difficulty).to_vec();
-            stages.insert(2, LIGHTNING_STAGE);
-            assert_eq!(stage_progress(&stages, 2), 0.85);
-            assert_eq!(stage_progress(&stages, 3), 2.0 / (stages.len() - 2) as f32);
+            let stages = build_run_stages(difficulty, &mut rng);
+            assert_eq!(stages.len(), stages_for_difficulty(difficulty).len());
+            assert_eq!(stage_progress(&stages, 3), 3.0 / (stages.len() - 1) as f32);
             assert_eq!(stage_progress(&stages, stages.len() - 1), 1.0);
             for (index, stage) in stages.iter().enumerate() {
                 for _ in 0..16 {

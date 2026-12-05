@@ -33,16 +33,10 @@ const POOLS: [&[&str]; 3] = [
 
 pub(super) fn tier_at(
     difficulty: Difficulty,
-    stages: &[StageConfig],
+    _stages: &[StageConfig],
     index: usize,
 ) -> Option<usize> {
-    if stages[index].map.is_lightning() {
-        return None;
-    }
-    let regular = stages[..=index]
-        .iter()
-        .filter(|stage| !stage.map.is_lightning())
-        .count();
+    let regular = index + 1;
     let nodes: &[(usize, usize)] = match difficulty {
         Difficulty::Fast => &[(3, 1), (5, 2)],
         Difficulty::Normal => &[(3, 1), (5, 2), (7, 3)],

@@ -154,8 +154,19 @@ $appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').I
 $androidName = "$appName.apk"
 $serverName = "pvz-relay-server-windows-x64-$version.exe"
 
+function Assert-ModImages($archive, $prefix) {
+    foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
+        $path = "${prefix}mod_assets/images/$name"
+        $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
+        if ($null -eq $entry -or $entry.Length -eq 0) {
+            throw "Missing mod image in package: $path"
+        }
+    }
+}
+
 $androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
+    Assert-ModImages $androidPackage 'assets/'
     $bundledResources = $androidPackage.GetEntry('assets/pvz-game-resources.zip')
     if ($null -eq $bundledResources -or $bundledResources.Length -eq 0) {
         throw 'The Android APK is missing its bundled game resources.'
@@ -177,10 +188,11 @@ try {
 
 $temporaryZip = Join-Path (Join-Path $root 'build') ("release-" + [Guid]::NewGuid().ToString('N') + '.zip')
 try {
-    Compress-Archive -LiteralPath ($windowsFiles + $windowsResources) -DestinationPath $temporaryZip
+    Compress-Archive -LiteralPath ($windowsFiles + $windowsResources + @(Join-Path $windows 'mod_assets')) -DestinationPath $temporaryZip
     $windowsPackage = [IO.Compression.ZipFile]::OpenRead($temporaryZip)
     try {
         Assert-BundledResources $windowsPackage $windowsName
+        Assert-ModImages $windowsPackage ''
     } finally {
         $windowsPackage.Dispose()
     }

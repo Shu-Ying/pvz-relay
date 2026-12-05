@@ -12,13 +12,13 @@
 | `PORT 4 room_id` | `PORT port` 或 `ERR CLOSED`。房主在重新连接时查询已生效的端口。 |
 | `QUIT` | 释放监听并退出。已连接客户端在退出前的短时间内可收到关闭错误。此命令没有标准输出。 |
 
-大厅向 UDP `27016` 广播 `PVZ_RELAY_DISCOVER 4`。服务端仅在等待室有房主时单播回复 `PVZ_RELAY_ROOM 4 room_id port capacity occupied difficulty locked name_hex host_hex`。离线保留座位计入 `occupied`，`locked` 为 `0` 或 `1`。
+大厅向 UDP `27016` 广播 `PVZ_RELAY_DISCOVER 4`。有房主且尚未关闭的房间会单播回复 `PVZ_RELAY_ROOM 4 room_id port capacity occupied difficulty locked name_hex host_hex [started]`。已开局时末尾附加 `1`，等待开局时省略该字段。离线保留座位计入 `occupied`，`locked` 为 `0` 或 `1`。
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 22 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 22 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 22 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 28 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 28 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 28 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功先发送 `GAMECFG sha256 json_length`，随后的 `GAMECFG_DATA hex` 每行最多携带 480 字节原始 JSON，最后发送 `JOINED room_id`。各端校验房主在建房时提交的快照。握手失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -55,7 +55,7 @@
 
 ### 敌方全局词条
 
-下表以常规关序计数。隐藏闪电关沿用已生效词条并跳过新投票。雪人、保卫向日葵和闪电关提供的玩家侧奖励仍走原流程。
+下表按关序计数。雪人、保卫向日葵和闪电夜的奖励与关间海克斯投票分别结算。
 
 | 难度 | 白银 | 黄金 | 彩色 |
 | --- | --- | --- | --- |
@@ -83,11 +83,15 @@
 
 选卡阶段在 `ROOM` 和 `STATE` 之间向当前对局成员返回所有参战座位的 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...] [quality:reward_id...]`。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项。选中质变时，在候选之后附上实际获得的品质和词条 ID。白银附一个金色结果，金色附一个彩色结果，彩色附两个不同词条的结果。已上报植物配卡的成员在 `MEMBER` 行末附带 `LOADOUT slots pool picked ready`，其中 `ready` 为服务端是否已确认该成员的 `PICK`（`0` 或 `1`）。配卡预览每关重新上报，与局域网和托管房间共用同一格式。
 
+服务端在有当前关卡时向每个座位发送 `OPENING_SUN match_id base_sun`。该值只含座位基础阳光，客户端再加上受上限约束的「储备」初始阳光。
+
 选卡阶段还会按成员返回 `HELD_AUGMENTS match_id member_id [quality:perk_id...]`，用于查看队友本趟已获得的海克斯。列表按获得顺序包含此前关卡及本关已确认的选择，重复获得会重复列出。质变列出实际奖励。
+
+植物三选一期间，客户端用 `PLANT_PREVIEW match_id round seed [seed...]` 上报当前候选，刷新后覆盖该轮快照，结束时用 `PLANT_PREVIEW match_id 0` 清除。房间同步用 `PLANT_PREVIEW match_id member_id round total seed [seed...]` 返回每名队友当前的候选，仅用于观战显示。
 
 `KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部回执后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算。下一条上报的僵尸编号或防具经验无效时，服务端推进序号并返回 `KILLSKIPPED sequence`，该条不计经验。遇到跳号时返回 `KILLRESYNC sequence expected`，客户端按期望序号重排未确认的队列。序号为 `0` 时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
-对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–5 依次对应 Day、Night、Pool、Fog、Roof、Lightning。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，常规关按去除闪电关后的关序归一化，闪电关固定为 0.85。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
+对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress lightning_min_ms lightning_max_ms lightning_flash_ms lightning_local_flash_ms snow_ticks_left snow_slide_columns`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–4 依次对应 Day、Night、Pool、Fog、Roof。`is_lightning` 在 `active_mutator_id=lightning_night` 时为 1。闪电的四项参数为闪电间隔下限、间隔上限、全队闪光时长和本地闪光时长，单位为毫秒。下雪溜冰使用天气事件序号、剩余雪刻和滑坡位掩码。每次雪停，服务端固定从第 1–9 列选出三个不同列。上家通过 `M match SNOWSTACK event column payload` 上报每列底行的整格植物状态，空格为 `-`。服务端按天气事件、来源座位和列去重，向下家同步 `SNOWSTACK event source column payload`。植物记录在原字段后追加战斗进度，Rust 服务端原样中转。下家整格落地或因无可落脚格、墓碑等原因销毁后回传 `M match ACKSNOW event source column`，上家通过 `SNOWSENT event column` 停止重发。`full_pool` 固定下发 `map_id=2` 和 `rows=6`，客户端将六行全部布置成水路。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，按关序归一化。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
 
 `giant_toss_arena` 表示巨人军团。热更配置的 `minStage` 与 `maxStage` 对应房间下发的关卡序号，仍受通用词条的末关排除规则约束。混编波的每组随从紧跟一只巨人，客户端将整组放在同一陆地行；剩余普通僵尸排在所有混编组之后。选卡预览复用 `LOADOUT`，最后一个植物条目是锁定植物，观察端将它显示在最末槽。三叶草可向上家传送本关投出的普通、路障和铁桶僵尸，沿用原有的吹飞列号。
 
@@ -139,7 +143,7 @@
 
 快照分片最多 28 个，每个有效载荷最多 1177 字节。上行含令牌、帧号和分片索引。房主转发添加源席位和订阅代次，并按源席位重写帧号。缺片时保留上一张完整画面。房间进程核对对局和座位身份，按订阅转发并限制总出站。
 
-当前观战快照载荷版本为 17，版本字节后附带客户端源码提交 ID，长度占 1 字节。观看端核对载荷版本和提交 ID 后才解码画面。每帧包含植物实例标识、格位、层和状态数值。植物状态记录在显示坐标后、效果数量前写入 2 字节小端暴击率，范围为 0–10000，单位为 0.01 个百分点。观看端用本地资源显示说明。设置迷雾标志时，在雾墙偏移、起始列和动画相位后，从起始列到最后一列依次写入每列 7 个雾浓度字节及 6 个雾纹形状字节。完整帧独立压缩与分片，房主无需解析载荷。各链路的采样上限、发布与转发预算见[观战限速](../docs/teammate-spectating.md#当前链路限速)。
+当前观战快照载荷版本为 21，版本字节后附带客户端源码提交 ID，长度占 1 字节。观看端核对载荷版本和提交 ID 后才解码画面。每帧包含植物实例标识、格位、层和状态数值。植物状态记录在显示坐标后、效果数量前写入 2 字节小端暴击率，范围为 0–10000，单位为 0.01 个百分点。卡槽记录发送实际阳光价格，卡槽效果位 2 标记 777。植物状态的老虎机条目发送该植物获赠的实际伤害加成百分比。观看端用本地资源显示说明。设置迷雾标志时，在雾墙偏移、起始列和动画相位后，从起始列到最后一列依次写入每列 7 个雾浓度字节及 6 个雾纹形状字节。完整帧独立压缩与分片，房主无需解析载荷。各链路的采样上限、发布与转发预算见[观战限速](../docs/teammate-spectating.md#当前链路限速)。
 
 V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIFTED` 扣款入账后应用退款，再发 `M match_id ACKR id`。退款回包和确认均支持幂等重放。
 

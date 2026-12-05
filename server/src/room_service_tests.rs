@@ -4,7 +4,7 @@ use super::{ROOM_HANDSHAKE_VERSION, RoomSettings, RoomState};
 
 #[test]
 fn enemy_hex_nodes_follow_regular_stage_order() {
-    use crate::stage::{Difficulty, StageMap, stages_for_difficulty};
+    use crate::stage::{Difficulty, stages_for_difficulty};
     use super::enemy_hex::tier_at;
     let schedules: &[(Difficulty, &[(usize, usize)])] = &[
         (Difficulty::Fast, &[(3, 1), (5, 2)]),
@@ -13,16 +13,12 @@ fn enemy_hex_nodes_follow_regular_stage_order() {
         (Difficulty::Extreme, &[(3, 1), (5, 2), (8, 2), (10, 3), (12, 3)]),
     ];
     for &(difficulty, expected) in schedules {
-        let mut stages = stages_for_difficulty(difficulty).to_vec();
-        let mut lightning = stages[0];
-        lightning.map = StageMap::Lightning;
-        stages.insert(1, lightning);
+        let stages = stages_for_difficulty(difficulty);
         let nodes = (0..stages.len()).filter_map(|index| {
-            let regular = index + 1 - usize::from(index >= 1);
-            tier_at(difficulty, &stages, index).map(|tier| (regular, tier))
+            tier_at(difficulty, stages, index).map(|tier| (index + 1, tier))
         }).collect::<Vec<_>>();
         assert_eq!(nodes, expected);
-        assert_eq!(tier_at(difficulty, &stages, 1), None);
+        assert_eq!(tier_at(difficulty, stages, 1), None);
     }
 }
 
@@ -100,6 +96,36 @@ fn enemy_hex_vote_excludes_multiplayer_hexes_and_times_out_without_votes() {
     assert_eq!(run.active_enemy_hexes.len(), 1);
     assert!(fields[4..6].contains(&run.active_enemy_hexes[0]));
     assert!(snapshot.contains("ENEMY_HEX_VOTE_RESULT"));
+}
+
+#[test]
+fn snow_stack_routes_to_next_seat_and_deduplicates_retries() {
+    let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
+    room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
+        id: crate::stage::SNOW_SKATING.into(), base_weight: 100.0, min_stage: 2, max_stage: 100, enabled: true,
+    }]).unwrap();
+    join(&mut room, 2, "snow-two", "snow-id-two", "-", now).unwrap();
+    join(&mut room, 3, "snow-three", "snow-id-three", "-", now).unwrap();
+    start(&mut room, now, &[2, 3]);
+    room.run.as_mut().unwrap().mutators.mutator_miss_streak = 9;
+    room.advance_to_next_stage(now);
+    room.phase = super::Phase::Playing;
+    let run = room.run.as_mut().unwrap();
+    assert_eq!(run.mutators.active_mutator_id(), Some(crate::stage::SNOW_SKATING));
+    run.lightning_seq = 1;
+    run.snow_columns = (1 << 0) | (1 << 4) | (1 << 8);
+
+    let match_id = room.match_id;
+    let payload = "0,-1,1,2,0,50,100;1,-1,1,0,0,75,125,2,0,-10000";
+    let send = format!("M {match_id} SNOWSTACK 1 8 {payload}");
+    assert_eq!(command(&mut room, 1, &send, now), "OK\n");
+    assert_eq!(command(&mut room, 1, &send, now), "OK\n");
+    assert_eq!(command(&mut room, 2, "SYNC", now).matches(&format!("SNOWSTACK 1 1 8 {payload}\n")).count(), 1);
+    assert!(!command(&mut room, 3, "SYNC", now).contains("SNOWSTACK 1 1 8"));
+    let ack = format!("M {match_id} ACKSNOW 1 1 8");
+    assert_eq!(command(&mut room, 2, &ack, now), "OK\n");
+    assert!(!command(&mut room, 2, "SYNC", now).contains("SNOWSTACK 1 1 8"));
+    assert!(command(&mut room, 1, "SYNC", now).contains("SNOWSENT 1 8"));
 }
 
 #[test]
@@ -1576,4 +1602,27 @@ fn room_service_charm_kill_xp_routes_credits_filters_stage_and_drops_offline() {
     let before_victory = run.pending_yeti_hexes;
     room.finish(now, 'V');
     assert_eq!(room.run.as_ref().unwrap().pending_yeti_hexes, before_victory + 1);
+}
+
+#[test]
+fn reserve_augment_respects_opening_sun_cap_across_stages() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    for id in [1, 2] {
+        assert_eq!(command(&mut room, id, "LOAD 1", now), "OK\n");
+    }
+    let seat = 0;
+    room.member_mut(seat).earned_augments.push((3, "reserve".to_string()));
+    room.member_mut(seat).augments[0].tier = 3;
+    room.member_mut(seat).augments.push(super::AugmentSlot {
+        tier: 3,
+        draft: Default::default(),
+    });
+    // Round 1 has 150 from earned_augments (< 300 cap), so reserve is allowed.
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 3 1 0 1 reserve reserve", now), "OK\n");
+    // Round 2 has 150 (earned) + 150 (round 1) = 300 == cap, so reserve is rejected.
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 3 1 0 0 - reserve", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 3 1 0 0 - damage", now), "OK\n");
 }

@@ -93,6 +93,22 @@ impl GameConfig {
         self.value(path).and_then(Value::as_bool).unwrap_or(default)
     }
 
+    pub fn seat_opening_sun(&self, seat_index: usize) -> i32 {
+        let base = self.int(&["openingSun", "base"], 50, 0, 1000);
+        let step = self.int(&["openingSun", "seatStep"], 25, 0, 1000);
+        base + seat_index.min(3) as i32 * step
+    }
+
+    pub fn reserve_sun_cap(&self) -> i32 {
+        self.int(&["openingSun", "hexCap"], 300, 0, 5000)
+    }
+
+    pub fn reserve_initial_sun(&self, tier: u8) -> i32 {
+        let tier = tier.clamp(1, 3);
+        self.int(&["perks", "reserve", "qualityPercents", &tier.to_string()],
+            i32::from(tier) * 50, 0, 1000)
+    }
+
     pub fn blind_box_health(&self) -> i32 {
         self.int(&["blind_box", "shell_health"], 75, 1, 100_000)
     }

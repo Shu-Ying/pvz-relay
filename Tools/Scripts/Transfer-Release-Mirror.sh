@@ -22,6 +22,7 @@ trap 'rm -rf -- "$work"' EXIT
 printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/key"
 printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
 ssh_options=(-i "$work/key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4
     -o "UserKnownHostsFile=$work/known_hosts" -o StrictHostKeyChecking=yes)
 target="$DEPLOY_USER@$DEPLOY_HOST"
 port=${DEPLOY_PORT:-22}
@@ -33,7 +34,6 @@ if [[ "$mode" == 'fetch-resources' ]]; then
     exit 0
 fi
 
-remote_dir="pvz-incoming-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${work##*.}"
 files=(
     version.json mirror-provenance.json pvz-relay-windows-x64-full.zip
     pvz-relay-android-arm64-v8a-full.apk pvz-relay-server-windows-x64.exe pvz-relay-server-linux-x64
@@ -42,23 +42,84 @@ jq -n --arg version "${RELEASE_TAG#v}" --arg releases_dir "$DEPLOY_RELEASES_DIR"
     --arg version_path "$DEPLOY_VERSION_PATH" \
     '{version: $version, releases_dir: $releases_dir, version_path: $version_path}' > "$work/deploy.json"
 
+# Resume only byte-identical files, including on reruns of this workflow.
+fingerprint=$(sha256sum "$work/deploy.json" Tools/Scripts/Publish-Release-Mirror.ps1 \
+    "${files[@]/#/mirror-assets/}" | awk '{print $1}' | sha256sum | cut -d' ' -f1)
+remote_dir="pvz-incoming-$GITHUB_RUN_ID-$fingerprint"
+sftp_batch() {
+    sftp -P "$port" "${ssh_options[@]}" -b - -- "$target"
+}
+
+remote_size() {
+    local listing
+    listing=$(timeout 45s sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" \
+        <<< "ls -ln $remote_dir/$1" 2>&1) || return
+    awk '$1 ~ /^-/ && $5 ~ /^[0-9]+$/ { print $5; exit }' <<< "$listing"
+}
+
+upload_pid=
+trap 'if [[ -n "$upload_pid" ]]; then kill "$upload_pid" 2>/dev/null || true; fi; rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+upload() {
+    local source=$1 name=${1##*/} total attempt started advanced previous bytes result
+    total=$(wc -c < "$source")
+    for attempt in 1 2 3; do
+        printf 'Uploading %s (%s bytes), attempt %s/3\n' "$name" "$total" "$attempt"
+        started=$SECONDS
+        advanced=$SECONDS
+        previous=$(remote_size "$name") || previous=
+        if [[ -n "$previous" ]] && ((previous == total)); then
+            printf 'Already transferred %s (%s bytes); SHA-256 will be checked during staging.\n' "$name" "$total"
+            return
+        fi
+        previous=${previous:--1}
+        sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" \
+            <<< "put -a \"$source\" $remote_dir/$name" &
+        upload_pid=$!
+        sleep 2
+        while kill -0 "$upload_pid" 2>/dev/null; do
+            if bytes=$(remote_size "$name"); then
+                if [[ -n "$bytes" ]]; then
+                    printf '%s: %s/%s bytes (%s%%) after %ss\n' \
+                        "$name" "$bytes" "$total" "$((bytes * 100 / total))" "$((SECONDS - started))"
+                    if ((bytes > previous)); then
+                        previous=$bytes
+                        advanced=$SECONDS
+                    fi
+                fi
+            fi
+            if ((SECONDS - advanced >= 900)); then
+                echo "::warning::$name showed no upload progress for 15 minutes; reconnecting."
+                kill "$upload_pid" 2>/dev/null || true
+                break
+            fi
+            sleep 30
+        done
+        result=0
+        wait "$upload_pid" || result=$?
+        upload_pid=
+        if ((result == 0)); then
+            printf 'Uploaded %s (%s bytes)\n' "$name" "$total"
+            return
+        fi
+    done
+    echo "::error::Upload failed for $name after three attempts. Partial files are retained for an identical rerun."
+    return 1
+}
+
 # SFTP and cmd.exe both start in the deployment account's home directory.
-{
-    printf 'put "%s" %s/deploy.json\n' "$work/deploy.json" "$remote_dir"
-    printf 'put Tools/Scripts/Publish-Release-Mirror.ps1 %s/Publish-Release-Mirror.ps1\n' "$remote_dir"
-    for file in "${files[@]}"; do printf 'put mirror-assets/%s %s/%s\n' "$file" "$remote_dir" "$file"; done
-} > "$work/upload"
 {
     for file in "${files[@]}" deploy.json Publish-Release-Mirror.ps1; do printf -- '-rm %s/%s\n' "$remote_dir" "$file"; done
     printf 'rmdir %s\n' "$remote_dir"
 } > "$work/cleanup"
 
-sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" <<< "mkdir $remote_dir"
-trap '
-    sftp -P "$port" "${ssh_options[@]}" -b "$work/cleanup" -- "$target" ||
-        echo "::warning::Could not remove incoming SFTP directory $remote_dir."
-    rm -rf -- "$work"
-' EXIT
-sftp -P "$port" "${ssh_options[@]}" -b "$work/upload" -- "$target"
+sftp_batch <<< "-mkdir $remote_dir"
+upload "$work/deploy.json"
+upload Tools/Scripts/Publish-Release-Mirror.ps1
+for file in "${files[@]}"; do upload "mirror-assets/$file"; done
+echo 'Uploads complete. Verifying and staging the mirror release.'
 ssh -T -p "$port" "${ssh_options[@]}" -- "$target" \
     "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./$remote_dir/Publish-Release-Mirror.ps1 -Stage"
+sftp_batch < "$work/cleanup" || echo "::warning::Could not remove incoming SFTP directory $remote_dir."

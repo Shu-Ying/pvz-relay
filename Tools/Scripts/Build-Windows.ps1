@@ -82,6 +82,11 @@ if ($LASTEXITCODE -ne 0) {
     throw "Rust LAN room service build failed with exit code $LASTEXITCODE"
 }
 Copy-Item -LiteralPath (Join-Path $relayTarget 'release\pvz-relay-prototype.exe') -Destination $outputDir -Force
+$modImages = Join-Path $outputDir 'mod_assets\images'
+New-Item -ItemType Directory -Path $modImages -Force | Out-Null
+foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
+    Copy-Item -LiteralPath (Join-Path $root "client\assets\mod_assets\images\$name") -Destination $modImages -Force
+}
 
 if ($Configuration -eq 'Release') {
     $windowsTarget = 'x86_64-pc-windows-msvc'

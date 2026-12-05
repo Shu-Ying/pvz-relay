@@ -70,7 +70,7 @@
 * **经验、卡槽与海克斯系统**：
   * 击杀僵尸获取经验，等级上限 `MAX_LEVEL = 6`。初始可装备 **6 个卡槽**，每升 1 级立即 **+1 空卡槽（上限 10 个，下一次配卡时可装备）**。
   * 开局选 1 个初始海克斯；每次升级在**下一关开始时**获得 **1 次海克斯三选一 + 1 次植物三选一**；**第 6 级（满级）固定获得 1 次彩色海克斯三选一**。
-  * `Yeti`（雪人僵尸）按**整趟配额（1–3 只）**低概率触发（隐藏闪电关概率略微提高），每次事件仅随机指定 **1 个在战座位**刷出；击杀后**全队共享获得 1 次海克斯三选一**（本关通关且有下一关时领取）。
+  * `Yeti`（雪人僵尸）按**整趟配额（1–3 只）**低概率触发，每次事件仅随机指定 **1 个在战座位**刷出；击杀后**全队共享获得 1 次海克斯三选一**（本关通关且有下一关时领取）。
 
 ### 1.3 队友互动冷却
 * **赠送阳光**：`3.0s` 冷却。
@@ -108,7 +108,7 @@
 
 ---
 
-## 2. 模式编排与隐藏闪电关 (Modes & Stages)
+## 2. 模式编排与闪电夜 (Modes & Stages)
 
 ### 2.1 预设难度与地图顺序
 地图大顺序固定遵循 `Day -> Night -> Pool -> Fog -> Roof`：
@@ -117,14 +117,12 @@
 * **困难模式 (`Hard`)**：12 关（`2 Day, 2 Night, 3 Pool, 2 Fog, 3 Roof`）
 * **极难模式 (`Extreme`)**：12 关（同困难地图编排，启用最高点数与精英倍率）
 
-### 2.2 隐藏加赛：闪电关 (`LightningStage`)
-* **触发条件**：全难度通用，在 `Fog`（浓雾）结束、`Roof`（屋顶）开始前判定，触发概率 `10%–15%`。
-* **地图底板**：采用 **5 行黑夜极黑变体**（与无水路怪的闪电关僵尸池一致，并直接复用 5 行小推车槽位映射）。
-* **环境机制**：极黑背景；服务端全局同步下发闪电事件（间隔 `8–12s`，每次照亮全场 `1.5s`）。闪电计时器严格绑定有效战斗时间，战斗暂停（含掉线全队暂停）时必须冻结，恢复后继续计时。
-* **关卡规模**：2 旗（20 波），单人目标总数 `120–150` 只，主打高辨识度音效/高威胁怪；`Yeti` 触发概率略微提高。
-* **通关奖励**：除常规过关三选一外，全队额外获得 **1 次彩色海克斯三选一**（突破常规 5 级上限）。
-* **关间多奖励领取队列顺序**：当多项奖励同时待领时，按固定顺序依次结算，将彩色海克斯压轴发放：
-  `常规过关植物三选一 -> 常规过关海克斯三选一 -> 升级奖励（海克斯 + 植物） -> 雪人海克斯奖励 -> 闪电关彩色海克斯奖励`。
+### 2.2 特殊玩法「闪电夜」
+
+- 闪电夜参与常规关卡玩法的加权抽取，每趟闯关最多出现 1 次。浓雾关和末关跳过此玩法。地图、行数、波次、预算和出怪池沿用该关原有设置。
+- 选卡时末槽锁定路灯花，临时提供的路灯花只在本关可用。
+- 草坪平时全黑。全队每隔 8–12 秒同步闪电，照亮草坪约 1.5 秒，暂停时冻结计时。路灯花持续照亮周围约 3×3 格。樱桃炸弹、火爆辣椒、毁灭菇爆炸和僵尸触发感电时，只照亮当前草坪约 0.5 秒。卡槽、顶栏、阳光、金币和种植预览始终可见。
+- 通关后全队额外获得一次彩色海克斯三选一，排在常规、升级和雪人奖励之后。`stage_mutators.lightning_night` 可热更抽取权重、开关、单局上限、闪电参数和奖励。
 
 ---
 
@@ -273,7 +271,7 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave
 3. **无冰道降级替换**：若全场均无有效冰道（如冰车被秒杀或辣椒融冰），禁止空刷或强刷，直接 1 对 1 降级替换为同点数（`cost = 6`）的陆路精英 `Football`（橄榄球僵尸）并在原目标陆地行刷出，保证波次清场判定与单波实体数稳定。
 
 ### 4.4 `Yeti`（雪人）整趟事件调度与防翻倍规则
-- **整趟配额**：每趟闯关限定产出 **1–3 只** `Yeti`，由服务端在整趟状态中统一计数；普通关卡触发概率很低，隐藏闪电关（`LightningStage`）触发概率略微提高；单关最多触发 1 次。
+- **整趟配额**：每趟闯关限定产出 **1–3 只** `Yeti`，由服务端在整趟状态中统一计数；普通关卡触发概率很低；单关最多触发 1 次。
 - **单座位定向刷出**：触发雪人事件时，服务端从当前在战座位中随机指定 **1 个目标座位**（`target_seat`）及中后期波次（如第 2 旗附近），仅该座位刷出 1 只 `Yeti`，避免多人同表各刷一只导致奖励翻倍。
 - **全队共享奖励**：该 `Yeti` 在逃跑前被击杀后，服务端为全队记入 **1 次额外海克斯三选一**（通关且有后续关卡时按顺序领取；若本关失败或雪人逃跑则不产生奖励）。
 
@@ -281,7 +279,7 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave
 
 ## 5. 全难度关卡配置表
 
-### 5.1 快速模式（`Fast`，5 关 + 闪电关）
+### 5.1 快速模式（`Fast`，5 关）
 系数：`budget_multiplier = 0.8`, `elite_weight_multiplier = 1.1`, `giga_weight_multiplier = 0.25`。
 
 | 关序 | 地图 | 旗数 (波数) | `base` | `step` | 目标单人总数 (模拟期望) | 僵尸池 (`zombie_pool`) | 定点事件 / 压迫点 |
@@ -291,7 +289,6 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave
 | **3** | Pool | 2 (20) | 3.0 | 1.15 | 130–160 (~145) | Basic, Conehead, Buckethead, Snorkel, **DolphinRider**, **Zomboni**, **BobsledTeam** | 无水路保护；冰车铺道后解锁雪橇 |
 | **4** | Fog | 2 (20) | 3.5 | 1.30 | 140–170 (~153) | Basic, Conehead, Buckethead, **DolphinRider**, **Balloon**, **JackInTheBox**, **Pogo**, **Digger** | 水陆空地下全维度偷袭，气球无上限压迫防空 |
 | **5** | Roof | 3 (30) | 3.5 | 1.05 | 220–260 (~240) | Basic, Conehead, Buckethead, **Bungee**, **Catapult**, **Ladder**, **PoleVaulter**, **Balloon**, **Gargantuar**, **GigaGargantuar** | 开局左侧 3 列预置花盆（扩建与补种无保底）；第 10 波出巨人，第 15 波起低概率出红眼（`0.25x` 权重） |
-| **Bonus** | Lightning | 2 (20) | 3.5 | 1.15 | 120–150 (~135) | Basic, Buckethead, **PoleVaulter**, **Dancing**, **Football**, **Balloon**, **JackInTheBox**, **Gargantuar**, **GigaGargantuar** | 极黑 + 同步闪电；雪人触发概率略提高；第 15 波起低概率出红眼；通关全队奖 **彩色海克斯三选一** |
 
 ### 5.2 普通模式（`Normal`，7 关）
 结构：`1 Day → 1 Night → 2 Pool → 1 Fog → 2 Roof`（`budget_multiplier = 1.1`, `elite_weight_multiplier = 1.4`, `giga_weight_multiplier = 0.60`）。同大区多关按「基础机制引入 → 完整精英池」两段递增：
@@ -323,7 +320,7 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave
 | **6** | Pool-2 | 3 (30) | 3.0 | 1.05 | Pool-1 池 + Zomboni, BobsledTeam | — |
 | **7** | Pool-3 | 3 (30) | 3.5 | 1.15 | Pool-2 池 + PoleVaulter, Football, Gargantuar | 泳池巨人收底 |
 | **8** | Fog-1 | 2 (20) | 3.0 | 1.15 | Basic, Conehead, Buckethead, DolphinRider, Balloon, Pogo, Digger | — |
-| **9** | Fog-2 | 3 (30) | 3.5 | 1.20 | Fog-1 池 + JackInTheBox, Dancing, Zomboni, BobsledTeam | 结束后判定触发隐藏闪电关 |
+| **9** | Fog-2 | 3 (30) | 3.5 | 1.20 | Fog-1 池 + JackInTheBox, Dancing, Zomboni, BobsledTeam |  |
 | **10** | Roof-1 | 3 (30) | 3.0 | 1.05 | Basic, Conehead, Buckethead, Bungee, Catapult, Ladder, PoleVaulter | — |
 | **11** | Roof-2 | 3 (30) | 3.5 | 1.15 | Roof-1 池 + Balloon, Football, Gargantuar | 屋顶巨人压迫 |
 | **12** | Roof-3 | 4 (40) | 3.5 | 1.20 | Roof-2 池 + JackInTheBox, GigaGargantuar | 4 旗终局总攻 |

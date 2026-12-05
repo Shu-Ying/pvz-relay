@@ -30,7 +30,7 @@ use url::{Host, Position, Url};
 use super::settings::{normalize_address, private_ip};
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 18;
+pub(super) const VERSION: u32 = 24;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
@@ -123,6 +123,8 @@ pub(super) struct Listing {
     locked: bool,
     name_hex: String,
     host_name_hex: String,
+    #[serde(default)]
+    started: bool,
 }
 
 #[derive(Deserialize)]
@@ -543,14 +545,15 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
         }
         writeln!(
             result,
-            "{} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {}{}",
             room.room_id,
             room.capacity,
             room.occupied,
             room.difficulty,
             u8::from(room.locked),
             room.name_hex,
-            room.host_name_hex
+            room.host_name_hex,
+            if room.started { " 1" } else { "" }
         )
         .expect("string writer");
     }

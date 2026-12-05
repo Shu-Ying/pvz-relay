@@ -1209,7 +1209,9 @@
       "percentPerLevel": 0
     },
     "chosen-one": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 0, "bonusPercent": 33, "cooldownReducePercent": 15},
-    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 15, "2": 25, "3": 35}, "cooldownReducePercent": {"1": 20, "2": 30, "3": 50}, "sunRefundPercent": {"1": 30, "2": 45, "3": 60}},
+    "reserve": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 50, "qualityPercents": {"1": 50, "2": 100, "3": 150}, "flagSun": {"1": 50, "2": 100, "3": 150}},
+    "double_magazine": {"enabled": true, "weight": 1, "maxLevel": 1, "quality": 2, "max_charges": 2},
+    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 15, "2": 25, "3": 40}, "slotCount": {"1": 1, "2": 2, "3": 3}, "cooldownReducePercent": {"1": 20, "2": 35, "3": 50}, "sunDiscountPercent": {"1": 30, "2": 50, "3": 70}, "idleRerollSeconds": {"1": 8.0, "2": 8.0, "3": 8.0}, "purplePityPlantings": {"1": 0, "2": 4, "3": 3}, "jackpotPercent": {"1": 0, "2": 0, "3": 25}},
     "critical-rhythm": {"enabled": true, "weight": 1, "maxLevel": 1, "critRatePercent": 15, "speedPercentPerStack": 5, "maxStacks": 5, "durationTicks": 500},
     "slow-tempo": {"enabled": true, "weight": 1, "maxLevel": 1, "damagePercent": 20, "flightSlowPercent": 20},
     "transmutation": {
@@ -1219,15 +1221,16 @@
       "percentPerLevel": 0
     }
   },
+  "openingSun": {"base": 50, "seatStep": 25, "hexCap": 300},
   "waves": {
     "flagHealthBonus": {"hardPerFlag": 0.03, "extremePerFlag": 0.05},
+    "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.03},
     "timing": {
       "firstTicks": 2000,
       "flagTicks": 4500,
       "intervalTicks": 2500,
       "jitterTicks": 600
     },
-    "lightningChancePercent": 12,
     "flagBudgetMultiplier": 3.0,
     "seatBuffer": {
       "firstTickOffsetPerSeat": 200,
@@ -1348,22 +1351,6 @@
             23,
             32
           ]
-        },
-        "lightning": {
-          "flags": 2,
-          "base": 3.5,
-          "step": 1.15,
-          "zombiePool": [
-            0,
-            4,
-            3,
-            8,
-            7,
-            16,
-            15,
-            23,
-            32
-          ]
         }
       },
       "normal": {
@@ -1466,22 +1453,6 @@
             21,
             3,
             16,
-            23,
-            32
-          ]
-        },
-        "lightning": {
-          "flags": 2,
-          "base": 3.5,
-          "step": 1.15,
-          "zombiePool": [
-            0,
-            4,
-            3,
-            8,
-            7,
-            16,
-            15,
             23,
             32
           ]
@@ -1674,22 +1645,6 @@
             15,
             32
           ]
-        },
-        "lightning": {
-          "flags": 2,
-          "base": 3.5,
-          "step": 1.15,
-          "zombiePool": [
-            0,
-            4,
-            3,
-            8,
-            7,
-            16,
-            15,
-            23,
-            32
-          ]
         }
       },
       "extreme": {
@@ -1877,22 +1832,6 @@
             7,
             23,
             15,
-            32
-          ]
-        },
-        "lightning": {
-          "flags": 2,
-          "base": 3.5,
-          "step": 1.15,
-          "zombiePool": [
-            0,
-            4,
-            3,
-            8,
-            7,
-            16,
-            15,
-            23,
             32
           ]
         }
@@ -2235,6 +2174,48 @@
       "escortsPerGiant": 2,
       "impSpeedBonusPercent": 25,
       "healthThreshold": 0.7
+    },
+    "snow_skating": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1,
+      "allowFog": false,
+      "intervals": {
+        "fast": {"minSeconds": 70, "maxSeconds": 75},
+        "normal": {"minSeconds": 67, "maxSeconds": 72},
+        "hard": {"minSeconds": 63, "maxSeconds": 68},
+        "extreme": {"minSeconds": 60, "maxSeconds": 65}
+      },
+      "durationSeconds": 5,
+      "iceMoveBonusPercent": 35,
+      "bobsledWeightMultiplier": 4,
+      "slideColumns": 3,
+      "unsupportedIceDamagePercent": 18,
+      "destroyHostTopPlants": false
+    },
+    "full_pool": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1,
+      "startingLilypads": 15,
+      "driftMinSeconds": 35,
+      "driftMaxSeconds": 45,
+      "driftSpeedPixelsPerSecond": 22,
+      "aquaticRatePercent": 25,
+      "aquaticCooldownReducePercent": 30,
+      "shockExtraJumps": 1
+    },
+    "lightning_night": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1,
+      "maxPerRun": 1,
+      "minIntervalMs": 8000,
+      "maxIntervalMs": 12000,
+      "flashMs": 1500,
+      "localFlashMs": 500,
+      "rewardEnabled": true,
+      "rewardTier": 3
     },
     "blind_box": {
       "enabled": true,
