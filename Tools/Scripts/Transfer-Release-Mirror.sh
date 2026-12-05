@@ -63,7 +63,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 upload() {
-    local source=$1 name=${1##*/} total attempt started advanced previous bytes result
+    local source=$1 name=${1##*/} total attempt started advanced previous bytes result put_command
     total=$(wc -c < "$source")
     for attempt in 1 2 3; do
         printf 'Uploading %s (%s bytes), attempt %s/3\n' "$name" "$total" "$attempt"
@@ -74,9 +74,13 @@ upload() {
             printf 'Already transferred %s (%s bytes); SHA-256 will be checked during staging.\n' "$name" "$total"
             return
         fi
+        put_command=put
+        if [[ -n "$previous" ]] && ((previous > 0 && previous < total)); then
+            put_command='put -a'
+        fi
         previous=${previous:--1}
         sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" \
-            <<< "put -a \"$source\" $remote_dir/$name" &
+            <<< "$put_command \"$source\" $remote_dir/$name" &
         upload_pid=$!
         sleep 2
         while kill -0 "$upload_pid" 2>/dev/null; do
@@ -115,7 +119,10 @@ upload() {
     printf 'rmdir %s\n' "$remote_dir"
 } > "$work/cleanup"
 
-sftp_batch <<< "-mkdir $remote_dir"
+sftp_batch <<EOF
+-mkdir $remote_dir
+cd $remote_dir
+EOF
 upload "$work/deploy.json"
 upload Tools/Scripts/Publish-Release-Mirror.ps1
 for file in "${files[@]}"; do upload "mirror-assets/$file"; done

@@ -17,6 +17,8 @@
 
 ## Windows Server 部署前置条件
 
+如果旧标签的镜像暂存失败，而默认分支已有部署脚本修复，可在 **Actions → Retry release mirror → Run workflow** 选择默认分支，填写原标签和原 **CI and Release** 的运行 ID。以本次为例，填写 `v1.0.9` 和 `47577729357`。补跑会校验原运行与标签提交一致，复用原运行中仍可下载的公开 APK、Windows ZIP 和服务端产物，再从原标签重建完整 APK 并暂存镜像。
+
 - Windows OpenSSH 需启用 SFTP 和远程命令，部署账号需能写自己的用户目录、镜像目录及正式清单父目录。SFTP 和远程命令均从该账号用户目录开始。CI 将脚本、部署参数和文件传到该账号的独立临时目录，再用短命令启动 Windows PowerShell 5.1。可使用 OpenSSH 默认的 `cmd.exe`。
 - 上传日志显示每个文件的已传字节数和百分比。连续 15 分钟无进展时，当前文件重新建立连接并续传，每个文件最多尝试三次。失败后保留上传目录，同一次运行重新执行且文件 SHA-256 全部一致时可复用。暂存成功后自动清理该目录。
 - 在主仓库 **Settings → Secrets and variables → Actions** 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS`、`DEPLOY_RELEASES_DIR` 和 `DEPLOY_VERSION_PATH`，以及可选的 `DEPLOY_PORT`（默认 `22`）。`DEPLOY_KNOWN_HOSTS` 填已核对的 SSH 主机公钥条目，非 22 端口使用 `[主机名]:端口` 格式。先确认 GitHub 托管 runner 能连接 SSH 端口，部署账号可读 `release-inputs/`。镜像目录和正式清单填实际的绝对 Windows 路径，例如 `D:\pvz-web\releases` 和 `D:\pvz-relay-server\version.json`。Android 签名继续使用仓库原有的四项签名 secrets。 [Android 发布签名](building.md#android-发布签名)

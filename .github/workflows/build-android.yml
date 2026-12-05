@@ -9,6 +9,12 @@ on:
       mirror:
         type: boolean
         default: false
+      release_tag:
+        type: string
+        default: ''
+      source_run:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -24,13 +30,32 @@ jobs:
       ANDROID_NDK_VERSION: '30.0.16248370'
       ANDROID_CMAKE_VERSION: '4.1.2'
       VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.release_tag || github.ref }}
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify the original tag run
+        if: inputs.source_run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
+            jq -e --arg tag "$RELEASE_TAG" --arg sha "$(git rev-parse HEAD)" '
+              .event == "push" and .head_branch == $tag and .head_sha == $sha and
+              (.path | split("@")[0]) == ".github/workflows/ci-release.yml" and .status == "completed"
+            ' > /dev/null
+          # Keep the tagged build sources and use the dispatch commit's corrected transfer script.
+          git show "$GITHUB_SHA:Tools/Scripts/Transfer-Release-Mirror.sh" > Tools/Scripts/Transfer-Release-Mirror.sh
 
       - uses: actions/setup-java@v5
         with:
@@ -165,6 +190,8 @@ jobs:
         if: inputs.mirror
         uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
           name: pvz-relay-android-arm64-v8a-release.apk
           path: ${{ runner.temp }}
           skip-decompress: true
@@ -173,6 +200,8 @@ jobs:
         if: inputs.mirror
         uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
           pattern: pvz-relay-*windows-x64.*
           path: mirror-assets
           merge-multiple: true
@@ -182,6 +211,8 @@ jobs:
         if: inputs.mirror
         uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
           name: pvz-relay-server-linux-x64
           path: mirror-assets
           skip-decompress: true
