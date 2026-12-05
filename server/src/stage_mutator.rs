@@ -11,6 +11,7 @@ pub struct StageMutatorEntry {
     pub id: String,
     pub base_weight: f32,
     pub min_stage: u32,
+    pub max_stage: u32,
     pub enabled: bool,
 }
 
@@ -93,7 +94,7 @@ impl StageMutators {
 
         let candidates: Vec<_> = registry
             .iter()
-            .filter(|entry| entry.enabled && stage >= entry.min_stage)
+            .filter(|entry| entry.enabled && (entry.min_stage..=entry.max_stage).contains(&stage))
             .filter_map(|entry| {
                 let weight = *self.mutator_weights.get(&entry.id)?;
                 (weight.is_finite() && weight > 0.0).then_some((&entry.id, weight))
@@ -126,12 +127,14 @@ mod tests {
                 id: "disabled".into(),
                 base_weight: 100.0,
                 min_stage: 2,
+                max_stage: 100,
                 enabled: false,
             },
             StageMutatorEntry {
                 id: "late".into(),
                 base_weight: 100.0,
                 min_stage: 3,
+                max_stage: 100,
                 enabled: true,
             },
         ];
@@ -163,6 +166,7 @@ mod tests {
             id: "portal".into(),
             base_weight: 100.0,
             min_stage: 1,
+            max_stage: 100,
             enabled: true,
         }];
         let mut rng = StdRng::seed_from_u64(1);
@@ -199,6 +203,7 @@ mod tests {
             id: "portal".into(),
             base_weight: 100.0,
             min_stage: 2,
+            max_stage: 100,
             enabled: true,
         }];
         let mut rng = StdRng::seed_from_u64(1);

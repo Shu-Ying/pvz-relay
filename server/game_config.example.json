@@ -113,6 +113,11 @@
     },
     "balloon_health": 20
   },
+  "gargantuar_throw": {
+    "throw_fall_damage_ratio": 0.25,
+    "bounce_fall_damage_ratio": 0.50,
+    "tallnut_intercept_stun_ticks": 125
+  },
   "blind_box": {
     "shell_health": 75,
     "sunEggChancePercent": 4
@@ -1204,7 +1209,7 @@
     },
     "chosen-one": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 0, "bonusPercent": 33, "cooldownReducePercent": 15},
     "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 15, "2": 25, "3": 35}, "cooldownReducePercent": {"1": 20, "2": 30, "3": 50}, "sunRefundPercent": {"1": 30, "2": 45, "3": 60}},
-    "critical-rhythm": {"enabled": true, "weight": 1, "maxLevel": 1, "critRatePercent": 25, "speedPercentPerStack": 5, "maxStacks": 5, "durationTicks": 500},
+    "critical-rhythm": {"enabled": true, "weight": 1, "maxLevel": 1, "critRatePercent": 15, "speedPercentPerStack": 5, "maxStacks": 5, "durationTicks": 500},
     "slow-tempo": {"enabled": true, "weight": 1, "maxLevel": 1, "damagePercent": 20, "flightSlowPercent": 20},
     "transmutation": {
       "enabled": true,
@@ -1221,33 +1226,48 @@
       "jitterTicks": 600
     },
     "lightningChancePercent": 12,
-    "flagBudgetMultiplier": 2.5,
+    "flagBudgetMultiplier": 3.0,
+    "seatBuffer": {
+      "firstTickOffsetPerSeat": 200,
+      "earlyWaveCount": 5,
+      "earlyIntervalBonusPercentPerSeat": 8
+    },
+    "lateAssault": {
+      "minProgress": 0.55,
+      "heavyWeightMultiplier": 2.0,
+      "flagHeavyBudgetRatio": 0.45,
+      "intervalReduceMaxPercent": 20,
+      "armoredWeightDecay": 0.55,
+      "giantEarlyMinProgress": 0.75,
+      "gargantuarMinWave": 6,
+      "redeyeGargantuarMinWave": 9
+    },
     "difficulty": {
       "fast": {
         "budgetMultiplier": 0.8,
         "earlyBudgetMultiplier": 1.0,
-        "finalBudgetMultiplier": 1.0,
+        "finalBudgetMultiplier": 1.1,
         "eliteWeightMultiplier": 1.1,
         "gigaWeightMultiplier": 0.25
       },
       "normal": {
         "budgetMultiplier": 1.1,
         "earlyBudgetMultiplier": 0.75,
-        "finalBudgetMultiplier": 1.2,
+        "finalBudgetMultiplier": 1.35,
         "eliteWeightMultiplier": 1.4,
         "gigaWeightMultiplier": 0.6
       },
       "hard": {
         "budgetMultiplier": 1.6,
         "earlyBudgetMultiplier": 0.75,
-        "finalBudgetMultiplier": 1.2,
+        "finalBudgetMultiplier": 1.55,
         "eliteWeightMultiplier": 1.8,
         "gigaWeightMultiplier": 1.2
       },
       "extreme": {
         "budgetMultiplier": 2.3,
         "earlyBudgetMultiplier": 0.75,
-        "finalBudgetMultiplier": 1.2,
+        "finalBudgetMultiplier": 1.8,
         "eliteWeightMultiplier": 2.5,
         "gigaWeightMultiplier": 2.0
       }
@@ -1426,7 +1446,9 @@
             22,
             21,
             3,
-            16
+            16,
+            7,
+            23
           ]
         },
         "7": {
@@ -1573,7 +1595,8 @@
             14,
             16,
             18,
-            17
+            17,
+            7
           ]
         },
         "9": {
@@ -1592,7 +1615,9 @@
             15,
             8,
             12,
-            13
+            13,
+            7,
+            23
           ]
         },
         "10": {
@@ -1606,7 +1631,9 @@
             20,
             22,
             21,
-            3
+            3,
+            7,
+            23
           ]
         },
         "11": {
@@ -1623,7 +1650,8 @@
             3,
             16,
             7,
-            23
+            23,
+            32
           ]
         },
         "12": {
@@ -1772,7 +1800,8 @@
             14,
             16,
             18,
-            17
+            17,
+            7
           ]
         },
         "9": {
@@ -1791,7 +1820,9 @@
             15,
             8,
             12,
-            13
+            13,
+            7,
+            23
           ]
         },
         "10": {
@@ -1805,7 +1836,9 @@
             20,
             22,
             21,
-            3
+            3,
+            7,
+            23
           ]
         },
         "11": {
@@ -1822,7 +1855,8 @@
             3,
             16,
             7,
-            23
+            23,
+            32
           ]
         },
         "12": {
@@ -2187,6 +2221,18 @@
       "enabled": true,
       "weight": 100,
       "minStage": 1
+    },
+    "giant_toss_arena": {
+      "enabled": true,
+      "weight": 100.0,
+      "minStage": 2,
+      "maxStage": 11,
+      "warmupWaves": 2,
+      "redeyeMinWave": 6,
+      "giantBudgetPercent": 50,
+      "escortsPerGiant": 2,
+      "impSpeedBonusPercent": 25,
+      "healthThreshold": 0.7
     },
     "blind_box": {
       "enabled": true,

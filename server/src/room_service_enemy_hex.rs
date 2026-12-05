@@ -192,6 +192,7 @@ impl RoomState {
         run.active_enemy_hexes.push(id);
         if id == "steel_reinforcement" {
             crate::stage::reinforce_stage_waves(&mut run.waves, &mut rand::rng());
+            crate::stage::limit_wave_payloads(&mut run.waves);
         }
     }
 

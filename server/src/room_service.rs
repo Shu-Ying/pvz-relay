@@ -346,31 +346,43 @@ impl RoomState {
                 id: "portal".into(),
                 base_weight: 100.0,
                 min_stage: 1,
+                max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
                 id: PROTECT_SUNFLOWER.into(),
                 base_weight: 100.0,
                 min_stage: 1,
+                max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "acid_rain".into(),
                 base_weight: 50.0,
                 min_stage: 1,
+                max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "random_projectiles".into(),
                 base_weight: 100.0,
                 min_stage: 1,
+                max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "vase_drop".into(),
                 base_weight: 100.0,
                 min_stage: 1,
+                max_stage: 100,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: crate::stage::GIANT_TOSS_ARENA.into(),
+                base_weight: 100.0,
+                min_stage: 2,
+                max_stage: 11,
                 enabled: true,
             }, StageMutatorEntry {
                 id: "blind_box".into(),
                 base_weight: 100.0,
                 min_stage: 1,
+                max_stage: 100,
                 enabled: true,
             }],
             match_id: 0,
@@ -389,6 +401,7 @@ impl RoomState {
             entry.enabled = room.game_config.boolean(&["stage_mutators", &entry.id, "enabled"], entry.enabled);
             entry.base_weight = room.game_config.float(&["stage_mutators", &entry.id, "weight"], entry.base_weight, 0.0, 1_000_000.0);
             entry.min_stage = room.game_config.int(&["stage_mutators", &entry.id, "minStage"], entry.min_stage as i32, 1, 100) as u32;
+            entry.max_stage = room.game_config.int(&["stage_mutators", &entry.id, "maxStage"], entry.max_stage as i32, 1, 100) as u32;
         }
         room
     }
@@ -1168,31 +1181,32 @@ impl RoomState {
             } else {
                 run.stages[..=run.stage_index].iter().filter(|stage| stage.map != StageMap::Lightning).count().to_string()
             };
-            run.waves = generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, &mut rng, &self.game_config);
-            run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
-            run.enemy_hex_vote = None;
-            if run.active_enemy_hexes.contains(&"steel_reinforcement") {
-                crate::stage::reinforce_stage_waves(&mut run.waves, &mut rng);
-            }
-            crate::stage::limit_wave_payloads(&mut run.waves);
-            let yeti_event = roll_yeti_event(
-                &stage_cfg,
-                run.stage_index,
-                run.stages.len(),
-                run.yeti_spawned,
-                &active_seats,
-                &mut rng,
-            );
-            if yeti_event.is_some() {
-                run.yeti_spawned += 1;
-            }
-            run.yeti_event = yeti_event;
             run.mutators.prepare_stage(
                 &self.stage_mutator_registry,
                 (run.stage_index + 1) as u32,
                 run.stages.len() as u32,
                 &mut rng,
             );
+            let giant_toss_arena = run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA);
+            run.waves = generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, &mut rng, &self.game_config);
+            run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
+            run.enemy_hex_vote = None;
+            if run.active_enemy_hexes.contains(&"steel_reinforcement") {
+                crate::stage::reinforce_stage_waves(&mut run.waves, &mut rng);
+            }
+            crate::stage::limit_wave_payloads(&mut run.waves);
+            let yeti_event = (!giant_toss_arena).then(|| roll_yeti_event(
+                &stage_cfg,
+                run.stage_index,
+                run.stages.len(),
+                run.yeti_spawned,
+                &active_seats,
+                &mut rng,
+            )).flatten();
+            if yeti_event.is_some() {
+                run.yeti_spawned += 1;
+            }
+            run.yeti_event = yeti_event;
             run.yeti_killed_this_stage = false;
             run.stage_participants = stage_participants;
             run.sunflower_survivors = 0;

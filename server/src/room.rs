@@ -692,7 +692,6 @@ impl Room {
         });
         let valid_throw = zombie.thrown.column == zombie.thrown.source.column()
             && (!bounce || (zombie.thrown.bounced && !zombie.mind_controlled))
-            && (zombie.thrown.source != BounceSource::Blover || zombie.kind == crate::stage::ZOMBIE_IMP)
             && zombie.thrown.cooldown_ticks <= 6000
             && match zombie.kind {
                 crate::stage::ZOMBIE_GARGANTUAR => zombie.thrown.ally_throws <= 1 && zombie.thrown.cooldown_ticks == 0,

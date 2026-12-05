@@ -94,4 +94,6 @@ keyPassword=密钥密码
 | `pvz-relay-server-windows-x64-<版本>.exe` | Windows x64 公网托管服务端，独立部署。 |
 | `zh-CN-<版本>.zip` | 上传到服务器私有 `release-inputs/` 目录的 CI 打包资源。只生成资源 ZIP 时，运行 `./Tools/Scripts/Build-Release.ps1 -ResourcesOnly`。 |
 
+需要用当前工作区源码编译指定版本时，双击 [Build-Version.bat](../Tools/Build-Version.bat) 输入版本号，或运行 `./Tools/Build-Version.bat 1.0.4`。它使用相同的工具链、签名和中文资源，在隔离目录构建，保留当前源码的未提交改动。产物写入 `release/version-builds/<版本>/<构建编号>/`，其中 Android 包命名为 `pvz-android-arm64-<版本>.apk`。根目录 `VERSION`、常规构建目录和已有发布包保留原状。
+
 Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。完整包的上传命名、候选清单生成和双端验收见[版本分发与主服切换](update-design.md)。GitHub Actions 的常规公开构建由玩家自行导入游戏资源，构建流程见[CI 与发布](ci-release-plan.md)。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。

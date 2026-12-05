@@ -106,7 +106,7 @@ fn enemy_hex_vote_excludes_multiplayer_hexes_and_times_out_without_votes() {
 fn stage_mutator_is_selected_once_and_reused_by_sync() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
-        id: "portal".into(), base_weight: 100.0, min_stage: 2, enabled: true,
+        id: "portal".into(), base_weight: 100.0, min_stage: 2, max_stage: 100, enabled: true,
     }]).unwrap();
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
@@ -145,6 +145,7 @@ fn golden_sunflower_losses_downgrade_the_next_stage_reward() {
             id: super::PROTECT_SUNFLOWER.into(),
             base_weight: 100.0,
             min_stage: 2,
+            max_stage: 100,
             enabled: true,
         }]).unwrap();
         for token in 1..=4 {
