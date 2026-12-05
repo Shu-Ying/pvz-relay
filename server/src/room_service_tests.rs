@@ -1621,7 +1621,8 @@ fn reserve_augment_respects_opening_sun_cap_across_stages() {
         draft: Default::default(),
     });
     // Round 1 has 150 from earned_augments (< 300 cap), so reserve is allowed.
-    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 3 1 0 1 reserve reserve", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 3 1 0 0 - reserve", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 3 2 0 1 reserve reserve", now), "OK\n");
     // Round 2 has 150 (earned) + 150 (round 1) = 300 == cap, so reserve is rejected.
     assert_eq!(command(&mut room, 1, "AUGMENT 1 2 3 1 0 0 - reserve", now), "ERR INVALID\n");
     assert_eq!(command(&mut room, 1, "AUGMENT 1 2 3 1 0 0 - damage", now), "OK\n");
