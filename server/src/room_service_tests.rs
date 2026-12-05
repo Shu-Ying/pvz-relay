@@ -1075,7 +1075,7 @@ fn colony_sun_replay_delivers_once_to_each_teammate_and_falls_back_to_self() {
     assert_eq!(command(&mut room, 2, "M 1 COLONYSUN 10", now), "REJECT 10\n");
     room.member_mut(1).has_colony_resonance = true;
     assert_eq!(command(&mut room, 1, "M 1 COLONYSUN 10", now), "GIFTED 10\n");
-    assert!(!command(&mut room, 1, "SYNC", now).contains("SUN 1 "));
+    assert!(!command(&mut room, 1, "SYNC", now).lines().any(|line| line.starts_with("SUN 1 ")));
     for (seat, id) in [(2, 11), (3, 12)] {
         assert!(command(&mut room, seat, "SYNC", now).contains(&format!("SUN 1 {id} 15\n")));
         assert_eq!(command(&mut room, seat, &format!("M 1 ACKS 1 {id}"), now), "OK\n");
@@ -1083,7 +1083,7 @@ fn colony_sun_replay_delivers_once_to_each_teammate_and_falls_back_to_self() {
     assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
     assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
     assert_eq!(command(&mut room, 1, "M 1 COLONYSUN 10", now), "GIFTED 10\n");
-    assert!(!command(&mut room, 1, "SYNC", now).contains("SUN 1 "));
+    assert!(!command(&mut room, 1, "SYNC", now).lines().any(|line| line.starts_with("SUN 1 ")));
     assert_eq!(command(&mut room, 1, "M 1 COLONYSUN 13", now), "GIFTED 13\n");
     assert!(command(&mut room, 1, "SYNC", now).contains("SUN 1 13 15\n"));
 }
@@ -1613,10 +1613,10 @@ fn reserve_augment_respects_opening_sun_cap_across_stages() {
     for id in [1, 2] {
         assert_eq!(command(&mut room, id, "LOAD 1", now), "OK\n");
     }
-    let seat = 0;
-    room.member_mut(seat).earned_augments.push((3, "reserve".to_string()));
-    room.member_mut(seat).augments[0].tier = 3;
-    room.member_mut(seat).augments.push(super::AugmentSlot {
+    let host = room.member_mut(1);
+    host.earned_augments.push((3, "reserve".to_string()));
+    host.augments[0].tier = 3;
+    host.augments.push(super::AugmentSlot {
         tier: 3,
         draft: Default::default(),
     });
