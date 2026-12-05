@@ -83,7 +83,9 @@
 
 选卡阶段在 `ROOM` 和 `STATE` 之间向当前对局成员返回所有参战座位的 `AUGMENT match_id member_id round quality picked revision refreshes status selected [candidate_ids...] [quality:reward_id...]`。`quality` 的 1、2、3 对应白银、金色、彩色。`revision=0` 表示已发品质，还未上报候选。`status` 的 0、1、2、3 分别表示待选、已选、主动跳过、空池跳过。`selected` 未选时为 `-`。候选最多三项。选中质变时，在候选之后附上实际获得的品质和词条 ID。白银附一个金色结果，金色附一个彩色结果，彩色附两个不同词条的结果。已上报植物配卡的成员在 `MEMBER` 行末附带 `LOADOUT slots pool picked ready`，其中 `ready` 为服务端是否已确认该成员的 `PICK`（`0` 或 `1`）。配卡预览每关重新上报，与局域网和托管房间共用同一格式。
 
-`KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部 `KILLED` 后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算；跳号、序号为 `0` 或僵尸编号无效时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
+选卡阶段还会按成员返回 `HELD_AUGMENTS match_id member_id [quality:perk_id...]`，用于查看队友本趟已获得的海克斯。列表按获得顺序包含此前关卡及本关已确认的选择，重复获得会重复列出。质变列出实际奖励。
+
+`KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部回执后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算。下一条上报的僵尸编号或防具经验无效时，服务端推进序号并返回 `KILLSKIPPED sequence`，该条不计经验。遇到跳号时返回 `KILLRESYNC sequence expected`，客户端按期望序号重排未确认的队列。序号为 `0` 时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
 对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–5 依次对应 Day、Night、Pool、Fog、Roof、Lightning。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，常规关按去除闪电关后的关序归一化，闪电关固定为 0.85。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
 
@@ -102,6 +104,8 @@
 - `SLOTS` 在任一元素槽有蓄积时传递两个槽位。槽位类型 0–4 依次表示无、冰、火、毒、雷。槽值以万分点表示，取值 1–9999。`age` 是距上次有效涨槽经过的游戏刻，跨草坪后按接收端时钟继续计算衰减。空槽的三个字段均为 0。
 - `BLINDBOX 1 shell_hp sun_egg real_kind real_helm real_extra_helm real_shield real_body_max` 携带壳的剩余生命值和真身信息。`real_body_max` 为正数时，真身破壳后沿用该本体生命上限。为 `0` 时，由破壳所在座位按关卡人数和敌方海克斯计算。真身的防具和其余海克斯状态在破壳时初始化。
 - `THROW source column bounced ally_throws cooldown_ticks` 位于可选尾部末尾。上家投递使用 `umbrella 5 1` 或 `blover 6 1`，目标行由服务端从相邻上家的行数中随机选择，并在重试时保留。上家为空时返回 `BOUNCE_EXITED id`，由发射端结算击杀。普通接力使用 `none 0` 携带已反弹标记及巨人额外投掷次数和冷却。反弹载荷复用生命、防具和盲盒字段，标志位 4 表示矿工已失去矿镐，标志位 5 表示小丑已失去礼盒。
+
+接收端在目标格上方播放约 0.6 秒的下降动画，落地后再按反弹落地规则结算。困难和极难的常规接力也携带本体和护甲上限，以保留旗帜波累积数值。
 - `REACTIONS` 保留元素反应的剩余计时。火毒持续伤害另带尚未结算的伤害余数、触发植物和归属座位。可选末尾字段 `shock_internal_cd` 为感电槽冷却的剩余游戏刻，取值 0–6000，省略时为 0。
 - `ELEMENT` 中 `type` 的 0、1、2、3 分别代表无、冰、火、毒。`state` 的 0、1、2 分别代表空闲、活动、疲劳。槽值 `gauge_bp` 每 100 单位表示一个百分点。时间字段每 100 刻表示一秒。
 - `dot_remaining_scaled`、`dot_rate_scaled` 和 `dot_carry_scaled` 分别记录剩余伤害、每刻伤害与尚未结算的伤害余数，每 10000 单位代表一点生命。`trigger_plant` 为触发植物的 `SeedType` 编号，`owner` 为归属座位。无来源或无归属时相应字段为 `-1`。

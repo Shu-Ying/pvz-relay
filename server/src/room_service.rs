@@ -118,31 +118,40 @@ fn parse_armor_experience(fields: &[&str]) -> Result<u32, RoomError> {
     }
 }
 
+enum KillReceipt {
+    Accepted { yeti: bool },
+    Skipped,
+    Expected(u64),
+}
+
 impl PlayerProgress {
     fn record_kill(
         &mut self,
         sequence: u64,
-        kind: u32,
-        armor_experience: u32,
+        payload: Option<(u32, u32)>,
         playing: bool,
         difficulty: Difficulty,
-    ) -> Result<bool, RoomError> {
-        let experience = kill_experience_with_armor(kind, armor_experience).ok_or("INVALID")?;
+    ) -> Result<KillReceipt, RoomError> {
         if sequence == 0 {
             return Err("INVALID");
         }
         if sequence <= self.last_kill_sequence {
-            return Ok(false);
+            return Ok(KillReceipt::Accepted { yeti: false });
         }
         if !playing {
             return Err("STARTED");
         }
         if sequence - self.last_kill_sequence != 1 {
-            return Err("INVALID");
+            return Ok(KillReceipt::Expected(self.last_kill_sequence + 1));
         }
         self.last_kill_sequence = sequence;
+        let Some((kind, experience)) = payload.and_then(|(kind, armor)| {
+            kill_experience_with_armor(kind, armor).map(|experience| (kind, experience))
+        }) else {
+            return Ok(KillReceipt::Skipped);
+        };
         self.add_kill_experience(experience, difficulty);
-        Ok(kind == ZOMBIE_YETI)
+        Ok(KillReceipt::Accepted { yeti: kind == ZOMBIE_YETI })
     }
 
     fn add_kill_experience(&mut self, experience: u32, difficulty: Difficulty) {
@@ -184,6 +193,7 @@ struct Member {
     picked: bool,
     loadout_preview: Option<String>,
     augments: Vec<AugmentSlot>,
+    earned_augments: Vec<(u8, String)>,
     enemy_hex_ready: bool,
     has_colony_resonance: bool,
     has_absolute_zero: bool,
@@ -202,6 +212,15 @@ struct Member {
 struct AugmentSlot {
     tier: u8,
     draft: AugmentDraft,
+}
+
+impl AugmentSlot {
+    fn earned(&self) -> impl Iterator<Item = (u8, String)> + '_ {
+        let draft = &self.draft;
+        let ordinary = draft.status == 1 && draft.selected != "transmutation" && draft.rewards.is_empty();
+        ordinary.then(|| (self.tier, draft.selected.clone())).into_iter()
+            .chain(draft.rewards.iter().filter(move |_| draft.status == 1).cloned())
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -826,9 +845,8 @@ impl RoomState {
                     return Ok("OK\n".into());
                 }
                 if let ["KILL", sequence, kind, bonus @ ..] = combat {
-                    let bonus = parse_armor_experience(bonus)?;
                     let sequence = sequence.parse().map_err(|_| "INVALID")?;
-                    let kind = kind.parse().map_err(|_| "INVALID")?;
+                    let payload = kind.parse::<u32>().ok().zip(parse_armor_experience(bonus).ok());
                     let playing = self.phase == Phase::Playing;
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
                     let progress = self
@@ -836,7 +854,11 @@ impl RoomState {
                         .progress
                         .as_mut()
                         .expect("active match");
-                    let killed_yeti = progress.record_kill(sequence, kind, bonus, playing, difficulty)?;
+                    let killed_yeti = match progress.record_kill(sequence, payload, playing, difficulty)? {
+                        KillReceipt::Accepted { yeti } => yeti,
+                        KillReceipt::Skipped => return Ok(format!("KILLSKIPPED {sequence}\n")),
+                        KillReceipt::Expected(next) => return Ok(format!("KILLRESYNC {sequence} {next}\n")),
+                    };
                     if killed_yeti
                         && let Some(run) = &mut self.run
                         && run.yeti_event.is_some()
@@ -1241,6 +1263,13 @@ impl RoomState {
                 let progress = member.progress.as_mut().expect("active progress");
                 progress.last_kill_sequence = 0;
                 let (level, _) = progress.level_and_experience(difficulty);
+                if is_first_stage {
+                    member.earned_augments.clear();
+                } else {
+                    for slot in &member.augments {
+                        member.earned_augments.extend(slot.earned());
+                    }
+                }
                 member.augments.clear();
                 member.enemy_hex_ready = false;
                 member.ice_casts.clear();
@@ -1330,6 +1359,7 @@ impl RoomState {
                     member.loaded = false;
                     member.picked = false;
                     member.augments.clear();
+                    member.earned_augments.clear();
                     member.has_colony_resonance = false;
                     member.has_absolute_zero = false;
                     member.has_glacial_epoch = false;
@@ -1836,6 +1866,7 @@ fn prepare_member(
         picked: false,
         loadout_preview: None,
         augments: Vec::new(),
+        earned_augments: Vec::new(),
         enemy_hex_ready: false,
         has_colony_resonance: false,
         has_absolute_zero: false,
@@ -1852,7 +1883,7 @@ fn prepare_member(
 }
 
 fn roll_augment_tier(rng: &mut impl rand::Rng, config: &GameConfig) -> u8 {
-    let defaults = [("silver", 20), ("gold", 50), ("prismatic", 30)];
+    let defaults = [("silver", 30), ("gold", 50), ("prismatic", 20)];
     let weights = defaults.map(|(tier, weight)| config.int(&["augment_tier_weights", tier], weight, 0, 100));
     let [silver, gold, prismatic] = if weights == [0; 3] {
         defaults.map(|(_, weight)| weight)

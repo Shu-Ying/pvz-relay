@@ -255,10 +255,15 @@ impl ArmorState {
         let shields = [0, config.int(&["armor", "shield", "1"], 1100, 1, 8000) as u32,
             config.int(&["armor", "shield", "2"], 150, 1, 8000) as u32];
         if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
-            let max_armor = |max| if self.enemy_hex.is_some() || charm_armor.is_some() { (max * 5 + 2) / 4 } else { max };
-            return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_armor(max))
-                && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max_armor(max))
-                && shields.get(usize::from(self.shield_type)).is_some_and(|&max| shield_hp <= max_armor(max))
+            let max_armor = |base: u32, carried: fn(EnemyHexCarry) -> u32| {
+                if base == 0 { 0 }
+                else if let Some(hex) = self.enemy_hex { carried(hex) }
+                else if charm_armor.is_some() { (base * 5 + 2) / 4 }
+                else { base }
+            };
+            return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_armor(max, |hex| hex.helm_max))
+                && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max_armor(max, |hex| hex.extra_max))
+                && shields.get(usize::from(self.shield_type)).is_some_and(|&max| shield_hp <= max_armor(max, |hex| hex.shield_max))
                 && (kind != ZOMBIE_DUCKY_TUBE || (shield_hp == 0 && !self.is_enraged))
                 && (self.shield_type != 2 || !self.is_enraged);
         }

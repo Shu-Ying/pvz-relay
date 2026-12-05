@@ -465,6 +465,11 @@ impl RoomState {
         self.append_enemy_hexes(seat, now, &mut reply);
         if self.phase == Phase::Choosing {
             for member in self.members.iter().flatten() {
+                write!(reply, "HELD_AUGMENTS {} {}", self.match_id, member.id).expect("string writer");
+                for (quality, id) in member.earned_augments.iter().cloned().chain(member.augments.iter().flat_map(|slot| slot.earned())) {
+                    write!(reply, " {quality}:{id}").expect("string writer");
+                }
+                reply.push('\n');
                 for (idx, slot) in member.augments.iter().enumerate() {
                     let draft = &slot.draft;
                     write!(reply, "AUGMENT {} {} {} {} {} {} {} {} {}", self.match_id, member.id,

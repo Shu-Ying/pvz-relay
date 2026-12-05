@@ -1,6 +1,6 @@
 {
   "shock_internal_cooldown_sec": 7.0,
-  "sun_crit": {"missBonusBasisPoints": 50},
+  "sun_crit": {"missBonusBasisPoints": 50, "chargePercent": 25, "rewardMinUnits": 1, "rewardMaxUnits": 4},
   "enemy_hexes": {
     "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
     "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5}
@@ -114,6 +114,7 @@
     "balloon_health": 20
   },
   "gargantuar_throw": {
+    "animation_ticks": 75,
     "throw_fall_damage_ratio": 0.25,
     "bounce_fall_damage_ratio": 0.50,
     "tallnut_intercept_stun_ticks": 125
@@ -991,7 +992,7 @@
   "perk_pool": {
     "commonChancePercent": 70
   },
-  "augment_tier_weights": {"silver": 20, "gold": 50, "prismatic": 30},
+  "augment_tier_weights": {"silver": 30, "gold": 50, "prismatic": 20},
   "perks": {
     "family-pea-burn": {"enabled": true, "weight": 1, "buildupPercent": 8},
     "family-pea-poison": {"enabled": true, "weight": 1, "buildupPercent": 8},
@@ -1002,7 +1003,7 @@
     "family-lobber-poison": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-freeze": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-shock": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
-    "family-lobber-meteor-rain": {"enabled": true, "weight": 1, "damagePercent": 50, "critRatePercent": 25},
+    "family-lobber-meteor-rain": {"enabled": true, "weight": 1, "damagePercent": 30, "critRatePercent": 25},
     "family-mushroom-burn": {"enabled": true, "weight": 1, "buildupPercent": 6},
     "family-mushroom-freeze": {"enabled": true, "weight": 1, "buildupPercent": 6},
     "family-mushroom-shock": {"enabled": true, "weight": 1, "buildupPercent": 6},
@@ -1010,7 +1011,7 @@
     "stats": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
     "production": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
     "haste": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "cooldownReducePercent": {"1": 7, "2": 10, "3": 15}},
-    "intensity": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 5, "qualityPercents": {"1": 5, "2": 15, "3": 25}, "elementBuildupPercent": {"1": 3, "2": 5, "3": 7}},
+    "intensity": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 5, "qualityPercents": {"1": 5, "2": 10, "3": 15}, "elementBuildupPercent": {"1": 1, "2": 3, "3": 5}},
     "pea-double-shot": {
       "enabled": true,
       "weight": 1,
@@ -1049,7 +1050,7 @@
       "rangeTiles": 1,
       "cooldownTicks": 100
     },
-    "super-glove": {"enabled": true, "weight": 1, "maxLevel": 1},
+    "super-glove": {"enabled": true, "weight": 1, "maxLevel": 1, "cooldownTicks": 500},
     "potato-blazing-mine": {
       "enabled": true,
       "weight": 1,
@@ -1219,6 +1220,7 @@
     }
   },
   "waves": {
+    "flagHealthBonus": {"hardPerFlag": 0.03, "extremePerFlag": 0.05},
     "timing": {
       "firstTicks": 2000,
       "flagTicks": 4500,
