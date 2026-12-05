@@ -57,6 +57,37 @@ jobs:
           # Keep the tagged build sources and use the dispatch commit's corrected transfer script.
           git show "$GITHUB_SHA:Tools/Scripts/Transfer-Release-Mirror.sh" > Tools/Scripts/Transfer-Release-Mirror.sh
 
+      - name: Download the exact public Android APK
+        if: inputs.mirror
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
+          name: pvz-relay-android-arm64-v8a-release.apk
+          path: ${{ runner.temp }}
+          skip-decompress: true
+
+      - name: Download the exact Windows client and server builds
+        if: inputs.mirror
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
+          pattern: pvz-relay-*windows-x64.*
+          path: mirror-assets
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Download the Linux hosted relay server
+        if: inputs.mirror
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run || github.run_id }}
+          name: pvz-relay-server-linux-x64
+          path: mirror-assets
+          skip-decompress: true
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -140,7 +171,7 @@ jobs:
         shell: bash
         env:
           VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-android-cache,readwrite
-          APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || 'debug' }}
+          APK_VARIANT: ${{ (inputs.mirror || github.ref_type == 'tag') && 'release' || 'debug' }}
           PVZ_RELAY_RELEASE_VERSION: ${{ inputs.version }}
           BUILD_FULL_APK: ${{ inputs.mirror }}
           PVZP_KEYSTORE_BASE64: ${{ secrets.PVZP_KEYSTORE_BASE64 }}
@@ -160,13 +191,18 @@ jobs:
           printf '%s' "$PVZP_KEYSTORE_BASE64" | base64 --decode > "$PVZP_KEYSTORE_FILE"
           unset PVZP_KEYSTORE_BASE64
           export PVZP_KEYSTORE_FILE
+          gradle_args=(":app:assemble${APK_VARIANT^}" --no-daemon --no-configuration-cache)
           if [[ "$BUILD_FULL_APK" == 'true' ]]; then
-            ./gradlew :app:assembleRelease --no-daemon --no-build-cache --no-configuration-cache \
-              "-PpvzGameResources=$RUNNER_TEMP/pvz-game-resources"
+            gradle_args+=(--no-build-cache "-PpvzGameResources=$RUNNER_TEMP/pvz-game-resources")
           else
-            ./gradlew ":app:assemble${APK_VARIANT^}" --no-daemon --build-cache --no-configuration-cache
+            gradle_args+=(--build-cache)
           fi
+          ./gradlew "${gradle_args[@]}"
           apk="app/build/outputs/apk/$APK_VARIANT/app-$APK_VARIANT.apk"
+          if [[ ! -s "$apk" ]]; then
+            echo "::error::Gradle did not produce the expected $APK_VARIANT APK at $apk."
+            exit 1
+          fi
           "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$apk"
           jq -e --arg version "$PVZ_RELAY_RELEASE_VERSION" \
             '[.elements[].versionName] == [$version]' "${apk%/*}/output-metadata.json" > /dev/null
@@ -185,37 +221,6 @@ jobs:
           archive: false
           if-no-files-found: error
           overwrite: true
-
-      - name: Download the exact public Android APK
-        if: inputs.mirror
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.source_run || github.run_id }}
-          name: pvz-relay-android-arm64-v8a-release.apk
-          path: ${{ runner.temp }}
-          skip-decompress: true
-
-      - name: Download the exact Windows client and server builds
-        if: inputs.mirror
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.source_run || github.run_id }}
-          pattern: pvz-relay-*windows-x64.*
-          path: mirror-assets
-          merge-multiple: true
-          skip-decompress: true
-
-      - name: Download the Linux hosted relay server
-        if: inputs.mirror
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.source_run || github.run_id }}
-          name: pvz-relay-server-linux-x64
-          path: mirror-assets
-          skip-decompress: true
 
       - name: Verify full packages and generate candidate manifest
         if: inputs.mirror
