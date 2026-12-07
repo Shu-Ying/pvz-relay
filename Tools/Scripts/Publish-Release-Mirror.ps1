@@ -148,6 +148,13 @@ for ($attempt = 0; $attempt -lt 60; $attempt++) {
 
 try {
     $source = if ($Stage) { $PSScriptRoot } else { $candidate }
+    if ($Stage -and $settings.assemble_windows -eq $true) {
+        $python = Get-Command python.exe -CommandType Application -ErrorAction Stop
+        & $python.Source (Join-Path $source 'Package-Release-Mirror.py') assemble-windows $source
+        if ($LASTEXITCODE -ne 0) {
+            throw "Windows package assembly failed (Python exit code $LASTEXITCODE)."
+        }
+    }
     $manifestPath = Join-Path $source 'version.json'
     $manifest = Read-Manifest $manifestPath
     $provenance = Read-Provenance $source $manifest

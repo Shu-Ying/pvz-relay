@@ -1,5 +1,8 @@
-[CmdletBinding()]
-param([switch]$ResourcesOnly)
+[CmdletBinding(DefaultParameterSetName = 'All')]
+param(
+    [Parameter(Mandatory, ParameterSetName = 'ResourcesOnly')][switch]$ResourcesOnly,
+    [Parameter(Mandatory, ParameterSetName = 'WindowsOnly')][switch]$WindowsOnly
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -46,98 +49,101 @@ function Assert-BundledResources($archive, $packageName) {
 }
 
 New-Item -ItemType Directory -Path $release -Force | Out-Null
-$temporaryResourcesZip = Join-Path $release ('.resources-' + [Guid]::NewGuid().ToString('N') + '.zip')
-try {
-    Compress-Archive -LiteralPath $windowsResources -DestinationPath $temporaryResourcesZip
-    $resourcesArchive = [IO.Compression.ZipFile]::OpenRead($temporaryResourcesZip)
+if (-not $WindowsOnly) {
+    $temporaryResourcesZip = Join-Path $release ('.resources-' + [Guid]::NewGuid().ToString('N') + '.zip')
     try {
-        Assert-BundledResources $resourcesArchive $resourcesName
+        Compress-Archive -LiteralPath $windowsResources -DestinationPath $temporaryResourcesZip
+        $resourcesArchive = [IO.Compression.ZipFile]::OpenRead($temporaryResourcesZip)
+        try {
+            Assert-BundledResources $resourcesArchive $resourcesName
+        } finally {
+            $resourcesArchive.Dispose()
+        }
+        Move-Item -LiteralPath $temporaryResourcesZip -Destination $resourcesZip -Force
     } finally {
-        $resourcesArchive.Dispose()
+        if (Test-Path -LiteralPath $temporaryResourcesZip -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryResourcesZip
+        }
     }
-    Move-Item -LiteralPath $temporaryResourcesZip -Destination $resourcesZip -Force
-} finally {
-    if (Test-Path -LiteralPath $temporaryResourcesZip -PathType Leaf) {
-        Remove-Item -LiteralPath $temporaryResourcesZip
-    }
+    Write-Output $resourcesZip
 }
-Write-Output $resourcesZip
+
 if ($ResourcesOnly) { return }
 
-$android = Join-Path $root 'client\android'
-$gradle = Join-Path $android 'gradlew.bat'
-$vcpkgBaseline = (Get-Content -LiteralPath (Join-Path $root 'client\vcpkg-configuration.json') -Raw -Encoding UTF8 |
-    ConvertFrom-Json).'default-registry'.baseline
-$localVcpkg = Join-Path $root 'local\vcpkg'
-$androidVcpkg = if ($env:ANDROID_VCPKG_ROOT) {
-    $env:ANDROID_VCPKG_ROOT
-} elseif (Test-Path -LiteralPath $localVcpkg -PathType Container) {
-    $localVcpkg
-} else {
-    $env:VCPKG_ROOT
-}
-if (-not $androidVcpkg) {
-    throw 'Android needs a vcpkg Git checkout in local/vcpkg or at ANDROID_VCPKG_ROOT. See README.md.'
-}
-if (-not (Test-Path -LiteralPath (Join-Path $androidVcpkg 'scripts\buildsystems\vcpkg.cmake') -PathType Leaf) -or
-    -not (Test-Path -LiteralPath (Join-Path $androidVcpkg '.git'))) {
-    throw "Android vcpkg path '$androidVcpkg' must be a standalone vcpkg Git checkout. Use local/vcpkg or set ANDROID_VCPKG_ROOT. See README.md."
-}
-$androidVcpkg = (Resolve-Path -LiteralPath $androidVcpkg).Path
-$git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$hasBaseline = & {
-    $ErrorActionPreference = 'Continue'
-    & $git -C $androidVcpkg cat-file -e "${vcpkgBaseline}:ports/sdl3/vcpkg.json" 2>$null
-    $LASTEXITCODE -eq 0
-}
-if (-not $hasBaseline) {
-    throw "Android vcpkg checkout '$androidVcpkg' is missing baseline $vcpkgBaseline. Fetch that commit before retrying."
-}
-if (-not (Test-Path -LiteralPath (Join-Path $androidVcpkg 'vcpkg.exe') -PathType Leaf)) {
-    throw "Run bootstrap-vcpkg.bat in '$androidVcpkg' to initialize the Android vcpkg checkout."
-}
+if (-not $WindowsOnly) {
+    $android = Join-Path $root 'client\android'
+    $gradle = Join-Path $android 'gradlew.bat'
+    $vcpkgBaseline = (Get-Content -LiteralPath (Join-Path $root 'client\vcpkg-configuration.json') -Raw -Encoding UTF8 |
+        ConvertFrom-Json).'default-registry'.baseline
+    $localVcpkg = Join-Path $root 'local\vcpkg'
+    $androidVcpkg = if ($env:ANDROID_VCPKG_ROOT) {
+        $env:ANDROID_VCPKG_ROOT
+    } elseif (Test-Path -LiteralPath $localVcpkg -PathType Container) {
+        $localVcpkg
+    } else {
+        $env:VCPKG_ROOT
+    }
+    if (-not $androidVcpkg) {
+        throw 'Android needs a vcpkg Git checkout in local/vcpkg or at ANDROID_VCPKG_ROOT. See README.md.'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $androidVcpkg 'scripts\buildsystems\vcpkg.cmake') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $androidVcpkg '.git'))) {
+        throw "Android vcpkg path '$androidVcpkg' must be a standalone vcpkg Git checkout. Use local/vcpkg or set ANDROID_VCPKG_ROOT. See README.md."
+    }
+    $androidVcpkg = (Resolve-Path -LiteralPath $androidVcpkg).Path
+    $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $hasBaseline = & {
+        $ErrorActionPreference = 'Continue'
+        & $git -C $androidVcpkg cat-file -e "${vcpkgBaseline}:ports/sdl3/vcpkg.json" 2>$null
+        $LASTEXITCODE -eq 0
+    }
+    if (-not $hasBaseline) {
+        throw "Android vcpkg checkout '$androidVcpkg' is missing baseline $vcpkgBaseline. Fetch that commit before retrying."
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $androidVcpkg 'vcpkg.exe') -PathType Leaf)) {
+        throw "Run bootstrap-vcpkg.bat in '$androidVcpkg' to initialize the Android vcpkg checkout."
+    }
 
-$windowsTarget = 'x86_64-pc-windows-msvc'
-$androidTarget = 'aarch64-linux-android'
-$rustTargets = & rustup target list --installed
-if ($LASTEXITCODE -ne 0) {
-    throw 'Could not read the installed Rust targets.'
-}
-foreach ($target in @($windowsTarget, $androidTarget)) {
-    if ($rustTargets -notcontains $target) {
-        throw "Install the Rust target with: rustup target add $target"
+    $androidTarget = 'aarch64-linux-android'
+    $rustTargets = & rustup target list --installed
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not read the installed Rust targets.'
+    }
+    foreach ($target in @('x86_64-pc-windows-msvc', $androidTarget)) {
+        if ($rustTargets -notcontains $target) {
+            throw "Install the Rust target with: rustup target add $target"
+        }
     }
 }
 
 $windows = Join-Path $root 'build\windows\Release'
 & (Join-Path $PSScriptRoot 'Build-Windows.ps1') -Configuration Release
 
-$cargoTarget = Join-Path $root 'server\target'
-
-$windowsVcpkg = $env:VCPKG_ROOT
-$previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
-Push-Location -LiteralPath $android
-try {
-    $env:VCPKG_ROOT = $androidVcpkg
-    $env:PVZ_RELAY_RELEASE_VERSION = $version
-    & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Android build failed with exit code $LASTEXITCODE."
+if (-not $WindowsOnly) {
+    $windowsVcpkg = $env:VCPKG_ROOT
+    $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
+    Push-Location -LiteralPath $android
+    try {
+        $env:VCPKG_ROOT = $androidVcpkg
+        $env:PVZ_RELAY_RELEASE_VERSION = $version
+        & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Android build failed with exit code $LASTEXITCODE."
+        }
+    } finally {
+        $env:VCPKG_ROOT = $windowsVcpkg
+        $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
+        Pop-Location
     }
-} finally {
-    $env:VCPKG_ROOT = $windowsVcpkg
-    $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
-    Pop-Location
 }
 
-$apk = Join-Path $android 'app\build\outputs\apk\release\app-release.apk'
-$server = Join-Path $cargoTarget "$windowsTarget\release\pvz-relay-server.exe"
+$server = Join-Path $windows 'pvz-relay-server.exe'
 $windowsFiles = @(
     (Join-Path $windows 'pvz-portable.exe')
     (Join-Path $windows 'pvz-relay-prototype.exe')
     (Join-Path $windows 'game_config.json')
 )
-foreach ($file in ($windowsFiles + @($apk, $server))) {
+foreach ($file in ($windowsFiles + @($server))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "Expected build output is missing: $file"
     }
@@ -149,9 +155,6 @@ $windowsFiles += @(
     (Join-Path $root 'COPYING')
 )
 $windowsName = "pvz-windows-$version.zip"
-[xml]$appStrings = Get-Content -LiteralPath (Join-Path $android 'app\src\main\res\values\strings.xml') -Raw -Encoding UTF8
-$appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
-$androidName = "$appName.apk"
 $serverName = "pvz-relay-server-windows-x64-$version.exe"
 
 function Assert-ModImages($archive, $prefix) {
@@ -164,26 +167,32 @@ function Assert-ModImages($archive, $prefix) {
     }
 }
 
-$androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
-try {
-    Assert-ModImages $androidPackage 'assets/'
-    $bundledResources = $androidPackage.GetEntry('assets/pvz-game-resources.zip')
-    if ($null -eq $bundledResources -or $bundledResources.Length -eq 0) {
-        throw 'The Android APK is missing its bundled game resources.'
-    }
-    $assetStream = $bundledResources.Open()
+if (-not $WindowsOnly) {
+    $apk = Join-Path $android 'app\build\outputs\apk\release\app-release.apk'
+    [xml]$appStrings = Get-Content -LiteralPath (Join-Path $android 'app\src\main\res\values\strings.xml') -Raw -Encoding UTF8
+    $appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
+    $androidName = "$appName.apk"
+    $androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
     try {
-        $assetArchive = [IO.Compression.ZipArchive]::new($assetStream, [IO.Compression.ZipArchiveMode]::Read)
+        Assert-ModImages $androidPackage 'assets/'
+        $bundledResources = $androidPackage.GetEntry('assets/pvz-game-resources.zip')
+        if ($null -eq $bundledResources -or $bundledResources.Length -eq 0) {
+            throw 'The Android APK is missing its bundled game resources.'
+        }
+        $assetStream = $bundledResources.Open()
         try {
-            Assert-BundledResources $assetArchive $androidName
+            $assetArchive = [IO.Compression.ZipArchive]::new($assetStream, [IO.Compression.ZipArchiveMode]::Read)
+            try {
+                Assert-BundledResources $assetArchive $androidName
+            } finally {
+                $assetArchive.Dispose()
+            }
         } finally {
-            $assetArchive.Dispose()
+            $assetStream.Dispose()
         }
     } finally {
-        $assetStream.Dispose()
+        $androidPackage.Dispose()
     }
-} finally {
-    $androidPackage.Dispose()
 }
 
 $temporaryZip = Join-Path (Join-Path $root 'build') ("release-" + [Guid]::NewGuid().ToString('N') + '.zip')
@@ -197,7 +206,9 @@ try {
         $windowsPackage.Dispose()
     }
     Move-Item -LiteralPath $temporaryZip -Destination (Join-Path $release $windowsName) -Force
-    Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
+    if (-not $WindowsOnly) {
+        Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
+    }
     Copy-Item -LiteralPath $server -Destination (Join-Path $release $serverName) -Force
     Copy-Item -LiteralPath (Join-Path $windows 'game_config.json') -Destination $release -Force
 } finally {
@@ -206,6 +217,8 @@ try {
     }
 }
 
-foreach ($name in @($windowsName, $androidName, $serverName)) {
+$packageNames = @($windowsName, $serverName)
+if (-not $WindowsOnly) { $packageNames += $androidName }
+foreach ($name in $packageNames) {
     Write-Output (Join-Path $release $name)
 }

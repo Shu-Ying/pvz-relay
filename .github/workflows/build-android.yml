@@ -231,19 +231,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: Verify full packages and generate candidate manifest
+      - name: Verify Android and prepare Windows assembly inputs
         if: inputs.mirror
         shell: bash
         run: bash Tools/Scripts/Prepare-Release-Mirror.sh
-
-      - name: Upload candidate manifest artifact
-        if: inputs.mirror
-        uses: actions/upload-artifact@v7
-        with:
-          name: candidate-update-manifest
-          path: mirror-assets/version.json
-          if-no-files-found: error
-          overwrite: true
 
       - name: Transfer and stage on Windows Server
         if: inputs.mirror
@@ -257,3 +248,12 @@ jobs:
           DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
           DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
         run: bash Tools/Scripts/Transfer-Release-Mirror.sh stage
+
+      - name: Upload the staged candidate manifest
+        if: inputs.mirror
+        uses: actions/upload-artifact@v7
+        with:
+          name: candidate-update-manifest
+          path: mirror-assets/version.json
+          if-no-files-found: error
+          overwrite: true

@@ -33,7 +33,7 @@ git clone https://github.com/microsoft/vcpkg.git .\local\vcpkg
 
 ## Windows 编译与启动
 
-构建脚本会自动选择已安装的 Visual Studio 2022 或 2026（新构建目录优先使用 VS 2026），并将客户端和 Rust 局域网房间服务输出到同一目录 `build/windows/Release/`。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向其安装目录。
+构建脚本会自动选择已安装的 Visual Studio 2022 或 2026（新构建目录优先使用 VS 2026）。Windows Release 将客户端 `pvz-portable.exe`、局域网房间服务 `pvz-relay-prototype.exe`、公网服务端 `pvz-relay-server.exe` 和 `game_config.json` 一起输出到 `build/windows/Release/`。这个入口只调用 Windows CMake 和 Rust 工具链。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向其安装目录。
 
 从仓库根目录打开 PowerShell。将自备的英文游戏资源 `main.pak` 和 `properties/` 放在 `local/en-US/`，然后运行以下命令。已有编译产物时可直接执行第二条：
 
@@ -84,6 +84,8 @@ keyPassword=密钥密码
 本地脚本和 GitHub Actions 使用同一个 [Gradle 版本号](../client/android/app/build.gradle)。首个正式包的 `versionCode` 为 1，以后每次发布 Android 新版本前递增，并提交到客户端仓库后更新主仓库的子模块指针。主仓库的 `main` 推送生成已签名的 Debug APK，`v*` 标签推送生成已签名的 Release APK，PR 跳过 Android 构建。Android CI 使用 `PVZP_KEYSTORE_BASE64`（密钥文件的 Base64）、`PVZP_KEYSTORE_PASSWORD`、`PVZP_KEY_ALIAS` 和 `PVZP_KEY_PASSWORD`。
 
 ## 一键生成发布产物
+
+只打包 Windows 和公网服务端时，准备 Windows 工具链及 `local/zh-CN/`，双击 [Build-Windows-Release.bat](../Tools/Build-Windows-Release.bat)，或在仓库根目录运行 `.\Tools\Scripts\Build-Release.ps1 -WindowsOnly`。脚本从 `VERSION` 读取版本，在 `release/` 输出内置游戏资源的 Windows ZIP、独立公网服务端 EXE 和 `game_config.json`。解压 ZIP 后双击 `pvz-portable.exe`。此入口只需要 Windows 工具链。
 
 准备 Windows 和 Android 工具链、配置上文的 Android 发布签名，并按[汉化资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](../Tools/Build-Release.bat)，或在 PowerShell 运行 `./Tools/Scripts/Build-Release.ps1`。脚本读取根目录 [VERSION](../VERSION)，将发布产物写入 `release/`：
 

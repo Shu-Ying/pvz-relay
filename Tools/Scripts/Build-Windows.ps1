@@ -104,6 +104,7 @@ if ($Configuration -eq 'Release') {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousRustFlags
         $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
     }
+    Copy-Item -LiteralPath (Join-Path $relayTarget "$windowsTarget\release\pvz-relay-server.exe") -Destination $outputDir -Force
     Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force
 }
 

@@ -53,6 +53,8 @@ if [[ "$mode" == 'fetch-resources' ]]; then
             echo "::error::Chinese resource source SHA-256 mismatch: $archive"
             exit 1
         fi
+        jq -n --arg archive "$archive" --arg sha256 "$expected_hash" \
+            '{archive: $archive, sha256: $sha256}' > "$RUNNER_TEMP/pvz-windows-source.json"
         python3 -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: Pillow==13.0.0
         python3 -m zipfile -e "$work/source.zip" "$work/source"
         python3 Tools/Scripts/Prepare-Steam-Chinese.py "$work/source" "$work/source/font.ttf" \
@@ -64,12 +66,25 @@ if [[ "$mode" == 'fetch-resources' ]]; then
 fi
 
 files=(
-    version.json mirror-provenance.json pvz-relay-windows-x64-full.zip
     pvz-relay-android-arm64-v8a-full.apk pvz-relay-server-windows-x64.exe pvz-relay-server-linux-x64
 )
+assemble_windows=false
+if [[ -f mirror-assets/windows-assembly.json ]]; then
+    assemble_windows=true
+    files+=(windows-assembly.json windows-resources.zip pvz-relay-windows-x64.zip
+        version-input.json mirror-provenance-input.json Package-Release-Mirror.py)
+    if ! ssh -T -p "$port" "${ssh_options[@]}" -- "$target" \
+        'python.exe -I -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"'; then
+        echo '::error::The Windows SSH account needs Python 3.10 or later on PATH to assemble the ZIP.'
+        exit 1
+    fi
+else
+    files+=(version.json mirror-provenance.json pvz-relay-windows-x64-full.zip)
+fi
 jq -n --arg version "${RELEASE_TAG#v}" --arg releases_dir "$DEPLOY_RELEASES_DIR" \
     --arg version_path "$DEPLOY_VERSION_PATH" \
-    '{version: $version, releases_dir: $releases_dir, version_path: $version_path}' > "$work/deploy.json"
+    --argjson assemble_windows "$assemble_windows" \
+    '{version: $version, releases_dir: $releases_dir, version_path: $version_path, assemble_windows: $assemble_windows}' > "$work/deploy.json"
 
 # Resume only byte-identical files, including on reruns of this workflow.
 fingerprint=$(sha256sum "$work/deploy.json" Tools/Scripts/Publish-Release-Mirror.ps1 \
@@ -145,6 +160,11 @@ upload() {
 # SFTP and cmd.exe both start in the deployment account's home directory.
 {
     for file in "${files[@]}" deploy.json Publish-Release-Mirror.ps1; do printf -- '-rm %s/%s\n' "$remote_dir" "$file"; done
+    if [[ "$assemble_windows" == 'true' ]]; then
+        for file in pvz-relay-windows-x64-full.zip version.json mirror-provenance.json; do
+            printf -- '-rm %s/%s\n' "$remote_dir" "$file"
+        done
+    fi
     printf 'rmdir %s\n' "$remote_dir"
 } > "$work/cleanup"
 
@@ -158,4 +178,7 @@ for file in "${files[@]}"; do upload "mirror-assets/$file"; done
 echo 'Uploads complete. Verifying and staging the mirror release.'
 ssh -T -p "$port" "${ssh_options[@]}" -- "$target" \
     "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./$remote_dir/Publish-Release-Mirror.ps1 -Stage"
+if [[ "$assemble_windows" == 'true' ]]; then
+    sftp_batch <<< "get $remote_dir/version.json mirror-assets/version.json"
+fi
 sftp_batch < "$work/cleanup" || echo "::warning::Could not remove incoming SFTP directory $remote_dir."
