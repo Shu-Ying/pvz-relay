@@ -54,8 +54,11 @@ jobs:
               .event == "push" and .head_branch == $tag and .head_sha == $sha and
               (.path | split("@")[0]) == ".github/workflows/ci-release.yml" and .status == "completed"
             ' > /dev/null
-          # Keep the tagged build sources and use the dispatch commit's corrected transfer script.
+          # Use the dispatch commit's transfer script with the original tag's build sources.
           git show "$GITHUB_SHA:Tools/Scripts/Transfer-Release-Mirror.sh" > Tools/Scripts/Transfer-Release-Mirror.sh
+          if [[ ! -f config/release-chinese-source.json ]]; then
+            git show "$GITHUB_SHA:config/release-chinese-source.json" > "$RUNNER_TEMP/retry-chinese-source.json"
+          fi
 
       - name: Download the exact public Android APK
         if: inputs.mirror
@@ -155,7 +158,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vcpkg-android-cache"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 
-      - name: Fetch private Chinese game resources
+      - name: Set up Python for Chinese game resources
+        if: inputs.mirror
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Generate private Chinese game resources
         if: inputs.mirror
         shell: bash
         env:

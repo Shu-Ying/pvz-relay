@@ -37,7 +37,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "28";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "29";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -274,12 +274,16 @@ struct RunState {
     pending_lightning_hex: Option<u8>,
     sunflower_survivors: u8,
     pending_sunflower_tier: Option<u8>,
+    boss: Option<crate::boss_zomboss::BossState>,
+    last_boss_tick: Option<Instant>,
 }
 
 impl RunState {
     fn current_stage(&self) -> StageConfig {
         let mut stage = self.stages[self.stage_index];
-        if self.mutators.active_mutator_id() == Some(FULL_POOL) {
+        if self.boss.is_some() {
+            stage.map = StageMap::Roof;
+        } else if self.mutators.active_mutator_id() == Some(FULL_POOL) {
             stage.map = StageMap::Pool;
         }
         stage
@@ -1238,6 +1242,27 @@ impl RoomState {
                             format!("REJECT {sequence}\n")
                         }
                     }
+                    ["BOSS_DMG", seq, amount, action_seq] => {
+                        let seq: u64 = seq.parse().map_err(|_| "INVALID")?;
+                        let amount: u32 = amount.parse().map_err(|_| "INVALID")?;
+                        let action_seq: u64 = action_seq.parse().map_err(|_| "INVALID")?;
+                        if self.phase == Phase::Playing {
+                            let mut rng = rand::rng();
+                            if let Some(boss) = self.run.as_mut().and_then(|run| run.boss.as_mut()) {
+                                boss.apply_damage(seat, seq, amount, action_seq, &mut rng);
+                            }
+                        }
+                        "OK\n".into()
+                    }
+                    ["BOSS_INT", action_seq] => {
+                        let action_seq: u64 = action_seq.parse().map_err(|_| "INVALID")?;
+                        if self.phase == Phase::Playing {
+                            if let Some(boss) = self.run.as_mut().and_then(|run| run.boss.as_mut()) {
+                                boss.interrupt_head(action_seq);
+                            }
+                        }
+                        "OK\n".into()
+                    }
                     _ => combat_command(combat_room, seat, combat, reconnect_hold, now, CombatWire::Room, |_| {})
                         .ok_or("COMMAND")?,
                 };
@@ -1332,6 +1357,8 @@ impl RoomState {
             pending_lightning_hex: None,
             sunflower_survivors: 0,
             pending_sunflower_tier: None,
+            boss: None,
+            last_boss_tick: None,
         });
         self.prepare_stage(now, true);
         Ok(())
@@ -1377,14 +1404,34 @@ impl RoomState {
                 crate::stage::enforce_full_pool_waves(&mut run.waves);
             }
             crate::stage::limit_wave_payloads(&mut run.waves);
-            let yeti_event = (!giant_toss_arena && !full_pool).then(|| roll_yeti_event(
-                &stage_cfg,
-                run.stage_index,
-                run.stages.len(),
-                run.yeti_spawned,
-                &active_seats,
-                &mut rng,
-            )).flatten();
+            let is_boss_stage = run.stage_index + 1 == run.stages.len()
+                && self.game_config.boolean(&["boss_zomboss", "enabled"], true);
+            if is_boss_stage {
+                stage_cfg.map = StageMap::Roof;
+                run.waves.clear();
+                run.yeti_event = None;
+                run.boss = Some(crate::boss_zomboss::BossState::new(
+                    &self.game_config,
+                    difficulty,
+                    stage_participants,
+                ));
+                run.last_boss_tick = None;
+            } else {
+                run.boss = None;
+                run.last_boss_tick = None;
+            }
+            let yeti_event = if is_boss_stage || giant_toss_arena || full_pool {
+                None
+            } else {
+                roll_yeti_event(
+                    &stage_cfg,
+                    run.stage_index,
+                    run.stages.len(),
+                    run.yeti_spawned,
+                    &active_seats,
+                    &mut rng,
+                )
+            };
             if yeti_event.is_some() {
                 run.yeti_spawned += 1;
             }
@@ -1692,10 +1739,17 @@ impl RoomState {
             return;
         };
         let snow = run.mutators.active_mutator_id() == Some(SNOW_SKATING);
-        if !snow && run.mutators.active_mutator_id() != Some(LIGHTNING_NIGHT) {
+        let hijack_lightning = run.boss.as_ref().is_some_and(|boss| {
+            boss.hijack_remaining_ms > 0 && boss.hijack_mutator == LIGHTNING_NIGHT
+        });
+        if !snow && !hijack_lightning && run.mutators.active_mutator_id() != Some(LIGHTNING_NIGHT) {
+            run.last_lightning_tick = None;
             return;
         }
         let prev = run.last_lightning_tick.replace(now);
+        if hijack_lightning && prev.is_none() && !snow && run.mutators.active_mutator_id() != Some(LIGHTNING_NIGHT) {
+            run.lightning_remaining = self.lightning_night.next_interval();
+        }
         if paused {
             return;
         }
@@ -1740,6 +1794,30 @@ impl RoomState {
         }
     }
 
+    fn tick_boss(&mut self, now: Instant) {
+        if self.phase != Phase::Playing {
+            return;
+        }
+        let all_online = self.members.iter().flatten().all(Member::online);
+        let paused = !all_online || self.combat.as_ref().is_none_or(Room::is_paused);
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let Some(boss) = &mut run.boss else {
+            return;
+        };
+        let prev = run.last_boss_tick.replace(now);
+        if paused {
+            return;
+        }
+        let Some(prev) = prev else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(prev);
+        let mut rng = rand::rng();
+        boss.tick(elapsed, run.stage_participants, &mut rng);
+    }
+
     pub fn tick(&mut self, now: Instant) {
         if self.phase == Phase::Closed {
             return;
@@ -1758,6 +1836,7 @@ impl RoomState {
         }
         self.tick_enemy_hex(now);
         self.tick_stage_weather(now);
+        self.tick_boss(now);
         self.update_defeat_report(now);
         if self.settings.port.is_none() {
             self.tick_hosted(now);

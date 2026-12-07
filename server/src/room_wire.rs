@@ -39,6 +39,12 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                             write!(reply, " {}", reactions.shock_cd_ticks).expect("string writer");
                         }
                     }
+                    if zombie.element_resistance_ticks.iter().any(|&ticks| ticks > 0) {
+                        reply.push_str(" WARD");
+                        for ticks in zombie.element_resistance_ticks {
+                            write!(reply, " {ticks}").expect("string writer");
+                        }
+                    }
                 }
                 CombatWire::Prototype if zombie.shield_hp != 0 || zombie.flags != 0 || zombie.armor.is_some() => {
                     write!(reply, " {} {} {} {}", zombie.freeze_meter_bp, zombie.freeze_immune_ticks,
@@ -234,6 +240,23 @@ fn split_throw<'a, 'b>(tail: &'a [&'b str], wire: CombatWire) -> Option<(&'a [&'
     Some((prefix, thrown))
 }
 
+fn split_element_resistance<'a, 'b>(
+    tail: &'a [&'b str],
+    wire: CombatWire,
+) -> Option<(&'a [&'b str], [u16; 4])> {
+    let Some(index) = tail.iter().position(|&field| field == "WARD") else {
+        return Some((tail, [0; 4]));
+    };
+    if !matches!(wire, CombatWire::Room) {
+        return None;
+    }
+    let (prefix, fields) = tail.split_at(index);
+    let ["WARD", ice, fire, poison, shock] = fields else {
+        return None;
+    };
+    Some((prefix, [ice.parse().ok()?, fire.parse().ok()?, poison.parse().ok()?, shock.parse().ok()?]))
+}
+
 fn split_reactions<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<ElementReactions>)> {
     let Some(index) = tail.iter().position(|&field| field == "REACTIONS") else {
         return Some((tail, None));
@@ -376,6 +399,9 @@ pub(crate) fn combat_command(
             let Some((tail, armor)) = split_armor(tail) else {
                 return Some(format!("REJECT {sequence}\n"));
             };
+            let Some((tail, element_resistance_ticks)) = split_element_resistance(tail, wire) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
             let Some((tail, reactions)) = split_reactions(tail) else {
                 return Some(format!("REJECT {sequence}\n"));
             };
@@ -403,6 +429,7 @@ pub(crate) fn combat_command(
                 special_phase,
                 charm_stats,
                 element_slots,
+                element_resistance_ticks,
                 reactions,
                 blind_box,
                 thrown,

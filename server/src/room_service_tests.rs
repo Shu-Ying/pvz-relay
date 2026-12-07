@@ -553,6 +553,21 @@ fn room_breaches_require_the_element_component_and_preserve_frostbite() {
 }
 
 #[test]
+fn room_transfers_each_element_resistance_timer() {
+    let (mut room, now) = room(&["2", "2", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+
+    let zombie = "0 2 90 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 SLOTS 0 0 0 4 3000 10";
+    let invalid = format!("M 1 BREACH 1 {zombie} WARD 6001 0 0 1500");
+    assert_eq!(command(&mut room, 1, &invalid, now), "REJECT 1\n");
+
+    let valid = format!("{zombie} WARD 1200 0 50 1500 ARMOR 0 0 0 0 0");
+    assert_eq!(command(&mut room, 1, &format!("M 1 BREACH 2 {valid}"), now), "BREACHED 2\n");
+    assert!(command(&mut room, 2, "SYNC", now).lines().any(|line| line == format!("ZOMBIE 1 2 {valid}")));
+}
+
+#[test]
 fn room_delivers_layered_armor_and_rejects_a_shield_on_a_ducky_tube() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
@@ -1605,7 +1620,7 @@ fn room_service_charm_kill_xp_routes_credits_filters_stage_and_drops_offline() {
 }
 
 #[test]
-fn reserve_augment_respects_opening_sun_cap_across_stages() {
+fn reserve_augment_is_unique_per_quality_across_stages_and_rounds() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
@@ -1614,16 +1629,68 @@ fn reserve_augment_respects_opening_sun_cap_across_stages() {
         assert_eq!(command(&mut room, id, "LOAD 1", now), "OK\n");
     }
     let host = room.member_mut(1);
-    host.earned_augments.push((3, "reserve".to_string()));
-    host.augments[0].tier = 3;
-    host.augments.push(super::AugmentSlot {
-        tier: 3,
-        draft: Default::default(),
-    });
-    // Round 1 has 150 from earned_augments (< 300 cap), so reserve is allowed.
-    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 3 1 0 0 - reserve", now), "OK\n");
-    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 3 2 0 1 reserve reserve", now), "OK\n");
-    // Round 2 has 150 (earned) + 150 (round 1) = 300 == cap, so reserve is rejected.
-    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 3 1 0 0 - reserve", now), "ERR INVALID\n");
-    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 3 1 0 0 - damage", now), "OK\n");
+    host.earned_augments.push((1, "reserve".to_string()));
+    host.augments[0].tier = 1;
+    for tier in [2, 3, 2] {
+        host.augments.push(super::AugmentSlot { tier, draft: Default::default() });
+    }
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 1 0 0 - reserve", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 1 0 0 - transmutation", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 2 0 1 transmutation transmutation 2:reserve", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 2 1 0 0 - reserve", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 2 1 0 0 - damage", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 2 2 0 1 damage damage", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 3 3 1 0 0 - reserve", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 3 3 2 0 1 reserve reserve", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 4 2 1 0 0 - reserve", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 4 2 1 0 0 - transmutation", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 4 2 2 0 1 transmutation transmutation 3:reserve", now), "ERR INVALID\n");
+}
+
+#[test]
+fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
+    use crate::boss_zomboss::{BossAction, BossState};
+    use crate::stage::Difficulty;
+
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    let mut boss = BossState::new(&room.game_config, Difficulty::Fast, 2);
+    let cap = ((u64::from(boss.max_hp) * u64::from(boss.config.max_damage_percent_per_bend)) / 100).max(1) as u32;
+    boss.action = BossAction::HeadDown;
+    boss.action_seq = 5;
+    boss.head_down_action_seq = Some(5);
+    boss.head_down_damage = 0;
+
+    let mut rng = rand::rng();
+    // Seat 1 hits full bend cap and forces Idle.
+    assert!(boss.apply_damage(1, 1, cap + 5000, 5, &mut rng));
+    assert_eq!(boss.action, BossAction::Idle);
+    assert_eq!(boss.hp, boss.max_hp - cap);
+    // Duplicate/stale seq is rejected.
+    assert!(!boss.apply_damage(1, 1, 100, 5, &mut rng));
+    // Seat 2's in-flight damage from action_seq=5 cannot bypass the 25% bend cap.
+    assert!(boss.apply_damage(2, 1, 9000, 5, &mut rng));
+    assert_eq!(boss.hp, boss.max_hp - cap);
+
+    // Next HeadDown can be interrupted only with matching action_seq.
+    boss.action = BossAction::HeadDown;
+    boss.action_seq = 6;
+    boss.head_down_action_seq = Some(6);
+    boss.head_down_damage = 0;
+    assert!(!boss.interrupt_head(5));
+    assert!(boss.interrupt_head(6));
+    assert_eq!(boss.action, BossAction::Idle);
+
+    // Room command routing + Finished phase guard.
+    let match_id = room.run.as_ref().unwrap().match_id;
+    let initial_hp = boss.hp;
+    room.run.as_mut().unwrap().boss = Some(boss);
+    assert!(command(&mut room, 1, "SYNC", now).contains(&format!("BOSS {match_id} 1 ")));
+    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 3 100 7"), now), "OK\n");
+    assert_eq!(room.run.as_ref().unwrap().boss.as_ref().unwrap().hp, initial_hp - 100);
+
+    room.finish(now, 'D');
+    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 4 5000 7"), now), "OK\n");
+    assert_eq!(room.run.as_ref().unwrap().boss.as_ref().unwrap().hp, initial_hp - 100);
 }

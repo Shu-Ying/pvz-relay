@@ -1,0 +1,9 @@
+{
+  "default": "zh-CN-steam-1096-v1.zip",
+  "legacy_tags": {
+    "v1.0.9": "zh-CN-steam-1096-v1.zip"
+  },
+  "archives": {
+    "zh-CN-steam-1096-v1.zip": "f9bb673736873a33836f02e5a758ea734bbca246a2d4a874a9e204a813325ea9"
+  }
+}

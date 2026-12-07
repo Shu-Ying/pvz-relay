@@ -84,6 +84,7 @@ fn sample_zombie() -> Zombie {
         special_phase: 0,
         charm_stats: None,
         element_slots: Default::default(),
+        element_resistance_ticks: Default::default(),
         reactions: None,
         blind_box: None,
         thrown: Default::default(),

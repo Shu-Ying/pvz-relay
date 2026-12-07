@@ -28,8 +28,37 @@ target="$DEPLOY_USER@$DEPLOY_HOST"
 port=${DEPLOY_PORT:-22}
 
 if [[ "$mode" == 'fetch-resources' ]]; then
-    archive="release-inputs/zh-CN-${RELEASE_TAG#v}.zip"
-    sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" <<< "get $archive \"$work/resources.zip\""
+    source_config=config/release-chinese-source.json
+    if [[ -f "$source_config" ]]; then
+        archive=$(jq -er '.default | strings | select(length > 0)' "$source_config")
+    elif [[ -f "$RUNNER_TEMP/retry-chinese-source.json" ]]; then
+        source_config="$RUNNER_TEMP/retry-chinese-source.json"
+        archive=$(jq -r --arg tag "$RELEASE_TAG" '.legacy_tags[$tag] // ""' "$source_config")
+    else
+        echo "::error::Missing Chinese source configuration: $source_config"
+        exit 1
+    fi
+
+    if [[ -z "$archive" ]]; then
+        # Older tags without a pinned source still use their prepared release ZIP.
+        archive="zh-CN-${RELEASE_TAG#v}.zip"
+        sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" <<< "get release-inputs/$archive \"$work/resources.zip\""
+    else
+        [[ "$archive" =~ ^zh-CN-[A-Za-z0-9._-]+\.zip$ ]]
+        expected_hash=$(jq -er --arg name "$archive" '.archives[$name] | strings' "$source_config")
+        [[ "$expected_hash" =~ ^[a-f0-9]{64}$ ]]
+        echo "Generating Chinese resources for $RELEASE_TAG from $archive"
+        sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" <<< "get release-inputs/$archive \"$work/source.zip\""
+        if ! printf '%s  %s\n' "$expected_hash" "$work/source.zip" | sha256sum --check --status; then
+            echo "::error::Chinese resource source SHA-256 mismatch: $archive"
+            exit 1
+        fi
+        python3 -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: Pillow==13.0.0
+        python3 -m zipfile -e "$work/source.zip" "$work/source"
+        python3 Tools/Scripts/Prepare-Steam-Chinese.py "$work/source" "$work/source/font.ttf" \
+            --output "$work/generated" --zip "$work/resources.zip"
+    fi
+
     python3 Tools/Scripts/Package-Release-Mirror.py extract "$work/resources.zip" "$RUNNER_TEMP/pvz-game-resources"
     exit 0
 fi

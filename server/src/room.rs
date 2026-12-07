@@ -81,6 +81,7 @@ pub struct Zombie {
     pub special_phase: u8,
     pub charm_stats: Option<CharmStats>,
     pub element_slots: [ElementSlot; 2],
+    pub element_resistance_ticks: [u16; 4],
     pub reactions: Option<ElementReactions>,
     pub blind_box: Option<BlindBoxState>,
     pub thrown: ThrownZombie,
@@ -715,6 +716,7 @@ impl Room {
             || !valid_kind
             || !valid_charm
             || !valid_slots
+            || zombie.element_resistance_ticks.iter().any(|&ticks| ticks > 6000)
             || !valid_blind_box
         {
             return Err(Error::InvalidZombie);

@@ -239,11 +239,13 @@ impl RoomState {
         let status = status.parse::<u8>().map_err(|_| "INVALID")?;
         let config = self.game_config.clone();
         let member = self.member(seat);
-        let reserve_before_round: i32 = member.earned_augments.iter()
-            .filter(|(_, id)| id == "reserve").map(|(tier, _)| config.reserve_initial_sun(*tier))
-            .chain(member.augments.iter().take(round.saturating_sub(1)).flat_map(|slot| slot.earned())
-                .filter(|(_, id)| id == "reserve").map(|(tier, _)| config.reserve_initial_sun(tier)))
-            .sum();
+        let unique_reserve = config.boolean(&["perks", "reserve", "uniquePerQuality"], true);
+        let reserve_qualities = member.earned_augments.iter().cloned()
+            .chain(member.augments.iter().enumerate()
+                .filter(|(index, _)| index + 1 != round)
+                .flat_map(|(_, slot)| slot.earned()))
+            .filter(|(_, id)| id == "reserve")
+            .fold(0u8, |mask, (quality, _)| mask | (1 << quality));
         let Some(slot) = round
             .checked_sub(1)
             .and_then(|idx| self.member_mut(seat).augments.get_mut(idx))
@@ -255,7 +257,6 @@ impl RoomState {
                 && id.len() <= 64
                 && id != "-"
                 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
-                && (id != "reserve" || reserve_before_round < config.reserve_sun_cap())
                 && config.boolean(&["perks", id, "enabled"], true)
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
@@ -311,7 +312,14 @@ impl RoomState {
         if update.revision < old.revision || update == *old {
             return Ok(());
         }
-        if old.status != 0 || old.revision.checked_add(1) != Some(revision) {
+        let repeats_reserve = |id: &str, quality: u8| {
+            unique_reserve && id == "reserve" && reserve_qualities & (1 << quality) != 0
+        };
+        if update.candidates.iter().any(|id| repeats_reserve(id, slot.tier))
+            || update.rewards.iter().any(|(quality, id)| repeats_reserve(id, *quality))
+            || old.status != 0
+            || old.revision.checked_add(1) != Some(revision)
+        {
             return Err("INVALID");
         }
         let valid = if old.revision == 0 {
@@ -482,6 +490,9 @@ impl RoomState {
             .expect("string writer");
             if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
                 append_waves(&mut reply, &run.waves);
+            }
+            if let Some(boss) = &run.boss {
+                writeln!(reply, "{}", boss.sync_line(self.match_id)).expect("string writer");
             }
         }
         self.append_enemy_hexes(seat, now, &mut reply);

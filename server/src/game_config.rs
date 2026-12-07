@@ -15,6 +15,21 @@ pub fn config_path() -> io::Result<std::path::PathBuf> {
     }
 }
 
+#[test]
+fn opening_sun_uses_legacy_step_only_when_explicit_and_valid() {
+    for (json, expected) in [
+        (r#"{}"#, [50, 65, 70, 75]),
+        (r#"{"openingSun":{"base":100}}"#, [100, 115, 120, 125]),
+        (r#"{"openingSun":{"hexCap":175}}"#, [50, 65, 70, 75]),
+        (r#"{"openingSun":{"seatStep":-1}}"#, [50, 65, 70, 75]),
+        (r#"{"openingSun":{"seatStep":25}}"#, [50, 75, 100, 125]),
+        (r#"{"openingSun":{"seatStep":25,"seatBonus":[0,15,20,25]}}"#, [50, 65, 70, 75]),
+    ] {
+        let config = GameConfig::parse(json.as_bytes()).unwrap();
+        assert_eq!(std::array::from_fn(|seat| config.seat_opening_sun(seat)), expected);
+    }
+}
+
 pub struct GameConfig {
     json: Vec<u8>,
     hash: String,
@@ -69,8 +84,10 @@ impl GameConfig {
     }
 
     pub fn value(&self, path: &[&str]) -> Option<&Value> {
-        path.iter()
-            .try_fold(&self.values, |value, key| value.get(*key))
+        path.iter().try_fold(&self.values, |value, key| match value {
+            Value::Array(items) => key.parse::<usize>().ok().and_then(|idx| items.get(idx)),
+            _ => value.get(*key),
+        })
     }
 
     pub fn int(&self, path: &[&str], default: i32, min: i32, max: i32) -> i32 {
@@ -93,20 +110,33 @@ impl GameConfig {
         self.value(path).and_then(Value::as_bool).unwrap_or(default)
     }
 
+    #[cfg(feature = "online-client")]
+    pub fn element_resistance_enabled(&self, difficulty: u8) -> bool {
+        const DIFFICULTIES: [&str; 4] = ["fast", "normal", "hard", "extreme"];
+        let Some(key) = DIFFICULTIES.get(usize::from(difficulty)) else {
+            return false;
+        };
+        self.value(&["element_resistance", "enabledDifficulties"])
+            .and_then(Value::as_array)
+            .filter(|items| items.iter().all(|item| item.as_str().is_some_and(|name| DIFFICULTIES.contains(&name))))
+            .map_or(difficulty >= 2, |items| items.iter().any(|item| item.as_str() == Some(*key)))
+    }
+
     pub fn seat_opening_sun(&self, seat_index: usize) -> i32 {
         let base = self.int(&["openingSun", "base"], 50, 0, 1000);
-        let step = self.int(&["openingSun", "seatStep"], 25, 0, 1000);
-        base + seat_index.min(3) as i32 * step
-    }
-
-    pub fn reserve_sun_cap(&self) -> i32 {
-        self.int(&["openingSun", "hexCap"], 300, 0, 5000)
-    }
-
-    pub fn reserve_initial_sun(&self, tier: u8) -> i32 {
-        let tier = tier.clamp(1, 3);
-        self.int(&["perks", "reserve", "qualityPercents", &tier.to_string()],
-            i32::from(tier) * 50, 0, 1000)
+        let bonus = self.value(&["openingSun", "seatBonus"])
+            .and_then(Value::as_array)
+            .and_then(|bonuses| bonuses.get(seat_index.min(bonuses.len().saturating_sub(1))))
+            .and_then(Value::as_i64)
+            .filter(|bonus| (0..=1000).contains(bonus));
+        let seat = seat_index.min(3);
+        let fallback = || {
+            self.value(&["openingSun", "seatStep"])
+                .and_then(Value::as_i64)
+                .filter(|step| (0..=1000).contains(step))
+                .map_or([0, 15, 20, 25][seat], |step| seat as i32 * step as i32)
+        };
+        base + bonus.map_or_else(fallback, |bonus| bonus as i32)
     }
 
     pub fn blind_box_health(&self) -> i32 {
@@ -163,6 +193,28 @@ mod client_api {
     pub unsafe extern "C" fn pvz_game_config_free(config: *mut GameConfig) {
         if !config.is_null() {
             drop(unsafe { Box::from_raw(config) });
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn pvz_game_config_element_resistance_enabled(
+        config: *const GameConfig,
+        difficulty: u8,
+    ) -> u8 {
+        u8::from(unsafe { config.as_ref() }.map_or(
+            matches!(difficulty, 2 | 3),
+            |config| config.element_resistance_enabled(difficulty),
+        ))
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn pvz_game_config_seat_opening_sun(
+        config: *const GameConfig,
+        seat_index: usize,
+    ) -> i32 {
+        match unsafe { config.as_ref() } {
+            Some(config) => config.seat_opening_sun(seat_index),
+            None => GameConfig::empty().seat_opening_sun(seat_index),
         }
     }
 

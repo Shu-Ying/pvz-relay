@@ -17,7 +17,7 @@
 
 推送形如 `v1.0.3` 或 `v1.0.3-rc.1` 的标签后，CI 用去掉前缀 `v` 的版本构建两个客户端和两个公网服务端，并在三个构建任务成功后上传到对应的 GitHub Release。带版本后缀的标签标记为预发布。CI 核对 GitHub Release 的 `pvz-relay-provenance.json` 与标签提交、版本和协议一致，再验证四个公开产物的 SHA-256。签名密钥按项目 README 配置。 [Android 发布签名](building.md#android-发布签名)
 
-发布端先将对应版本的中文资源 ZIP 放入 Windows Server 上部署账号的私有 `release-inputs/` 目录。标签运行在 Android runner 取得同次构建的 Windows 客户端和两个服务端，生成两份完整客户端、`candidate-update-manifest`，经 SFTP 直接暂存到服务器。玩家使用服务器的 HTTPS 地址下载。双端验收通过后，由部署端在服务器上推广正式清单。 [准备资源、镜像暂存与推广](update-design.md)
+发布端一次性将汉化源文件和字体的 ZIP 放入 Windows Server 上部署账号的私有 `release-inputs/` 目录。标签运行按标签中的配置下载并校验这份输入，生成当次中文文案和字形。Android runner 取得同次构建的 Windows 客户端和两个服务端，生成两份完整客户端和 `candidate-update-manifest`，经 SFTP 直接暂存到服务器。玩家使用服务器的 HTTPS 地址下载。双端验收通过后，由部署端在服务器上推广正式清单。 [准备资源、镜像暂存与推广](update-design.md)
 
 ## 用户实机验收
 

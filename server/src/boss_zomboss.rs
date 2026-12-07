@@ -1,0 +1,360 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use rand::Rng;
+
+use crate::game_config::GameConfig;
+use crate::stage::Difficulty;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BossAction {
+    Idle = 0,
+    HeadDown = 1,
+    Spawn = 2,
+    Stomp = 3,
+    Bungee = 4,
+    RvDrop = 5,
+    Death = 6,
+}
+
+#[derive(Debug, Clone)]
+pub struct BossConfig {
+    pub enabled: bool,
+    pub base_hp: u32,
+    pub player_scale: [f32; 4],
+    pub difficulty_mult: f32,
+    pub p2_threshold: f32,
+    pub p3_threshold: f32,
+    pub max_damage_percent_per_bend: u32,
+    pub hijack_enabled: bool,
+    pub hijack_duration_ms: u64,
+    pub hijack_pool: Vec<String>,
+    pub bg_spawner_enabled: bool,
+    pub bg_interval_ms: [u64; 3],
+}
+
+impl BossConfig {
+    pub fn from_config(config: &GameConfig, difficulty: Difficulty) -> Self {
+        let diff_key = difficulty.config_key();
+        let default_diff_mult = match difficulty {
+            Difficulty::Fast => 0.75,
+            Difficulty::Normal => 1.0,
+            Difficulty::Hard => 1.35,
+            Difficulty::Extreme => 1.8,
+        };
+        let mut player_scale = [1.0, 1.5, 2.0, 2.5];
+        if let Some(arr) = config.value(&["boss_zomboss", "playerHealthScale"]).and_then(|v| v.as_array()) {
+            for (i, slot) in player_scale.iter_mut().enumerate() {
+                if let Some(val) = arr.get(i).and_then(|v| v.as_f64()) {
+                    *slot = (val as f32).clamp(0.25, 10.0);
+                }
+            }
+        }
+        let mut hijack_pool: Vec<String> = config
+            .value(&["boss_zomboss", "mutatorHijack", "pool"])
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().filter(|s| crate::stage_mutator::valid_id(s)).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if hijack_pool.is_empty() {
+            hijack_pool = vec![
+                "lightning_night".into(),
+                "blind_box".into(),
+                "acid_rain".into(),
+            ];
+        }
+        let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "intervalSecByPhase", "1"], 8.0, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "intervalSecByPhase", "2"], 6.0, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "intervalSecByPhase", "3"], 4.5, 1.0, 60.0) * 1000.0).round() as u64;
+        Self {
+            enabled: config.boolean(&["boss_zomboss", "enabled"], true),
+            base_hp: config.int(&["zombie_health", "25"], 180000, 1000, 1_000_000) as u32,
+            player_scale,
+            difficulty_mult: config.float(
+                &["boss_zomboss", "difficultyHealthMultiplier", diff_key],
+                default_diff_mult,
+                0.1,
+                20.0,
+            ),
+            p2_threshold: config.float(&["boss_zomboss", "phaseThresholds", "p2"], 0.65, 0.05, 0.99),
+            p3_threshold: config.float(&["boss_zomboss", "phaseThresholds", "p3"], 0.30, 0.01, 0.95),
+            max_damage_percent_per_bend: config.int(&["boss_zomboss", "maxDamagePercentPerBend"], 25, 1, 100) as u32,
+            hijack_enabled: config.boolean(&["boss_zomboss", "mutatorHijack", "enabled"], true),
+            hijack_duration_ms: (config.float(&["boss_zomboss", "mutatorHijack", "durationSec"], 20.0, 1.0, 120.0) * 1000.0).round() as u64,
+            hijack_pool,
+            bg_spawner_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "enabled"], true),
+            bg_interval_ms: [bg_p1, bg_p2, bg_p3],
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BossState {
+    pub config: BossConfig,
+    pub max_hp: u32,
+    pub hp: u32,
+    pub phase: u8,
+    pub action: BossAction,
+    pub action_seq: u64,
+    pub action_row: u8,
+    pub action_col: u8,
+    pub action_is_fire: bool,
+    pub action_remaining_ms: u64,
+    pub action_cooldown_ms: u64,
+    pub head_down_damage: u32,
+    pub head_down_action_seq: Option<u64>,
+    pub hijack_mutator: String,
+    pub hijack_remaining_ms: u64,
+    pub bg_cooldown_ms: u64,
+    pub bg_wave_seq: u64,
+    pub dmg_seqs: BTreeMap<usize, u64>,
+}
+
+impl BossState {
+    pub fn new(config: &GameConfig, difficulty: Difficulty, active_players: usize) -> Self {
+        let boss_cfg = BossConfig::from_config(config, difficulty);
+        let idx = active_players.clamp(1, 4) - 1;
+        let max_hp = ((boss_cfg.base_hp as f64)
+            * f64::from(boss_cfg.player_scale[idx])
+            * f64::from(boss_cfg.difficulty_mult))
+        .round()
+        .max(1000.0) as u32;
+        let bg_cooldown_ms = boss_cfg.bg_interval_ms[0];
+        Self {
+            config: boss_cfg,
+            max_hp,
+            hp: max_hp,
+            phase: 1,
+            action: BossAction::Idle,
+            action_seq: 0,
+            action_row: 0,
+            action_col: 0,
+            action_is_fire: false,
+            action_remaining_ms: 0,
+            action_cooldown_ms: 2500,
+            head_down_damage: 0,
+            head_down_action_seq: None,
+            hijack_mutator: "-".into(),
+            hijack_remaining_ms: 0,
+            bg_cooldown_ms,
+            bg_wave_seq: 0,
+            dmg_seqs: BTreeMap::new(),
+        }
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.hp == 0 || self.action == BossAction::Death
+    }
+
+    fn trigger_hijack(&mut self, rng: &mut impl Rng) {
+        if !self.config.hijack_enabled || self.config.hijack_pool.is_empty() {
+            return;
+        }
+        let idx = rng.random_range(0..self.config.hijack_pool.len());
+        self.hijack_mutator = self.config.hijack_pool[idx].clone();
+        self.hijack_remaining_ms = self.config.hijack_duration_ms;
+    }
+
+    pub fn apply_damage(
+        &mut self,
+        seat: usize,
+        seq: u64,
+        amount: u32,
+        action_seq: u64,
+        rng: &mut impl Rng,
+    ) -> bool {
+        let last_seq = self.dmg_seqs.get(&seat).copied().unwrap_or(0);
+        if seq <= last_seq {
+            return false;
+        }
+        self.dmg_seqs.insert(seat, seq);
+        if self.is_dead() || amount == 0 {
+            return true;
+        }
+        let cap = ((u64::from(self.max_hp) * u64::from(self.config.max_damage_percent_per_bend)) / 100).max(1) as u32;
+        let effective = if self.action == BossAction::HeadDown
+            || (self.head_down_action_seq == Some(action_seq) && action_seq > 0)
+        {
+            let remaining = cap.saturating_sub(self.head_down_damage);
+            let clamped = amount.min(remaining);
+            self.head_down_damage = self.head_down_damage.saturating_add(clamped);
+            if self.action == BossAction::HeadDown && self.head_down_damage >= cap && self.hp > clamped {
+                self.action = BossAction::Idle;
+                self.action_remaining_ms = 0;
+                self.action_cooldown_ms = if self.phase >= 3 { 1800 } else { 2800 };
+            }
+            clamped
+        } else if self.head_down_action_seq.is_some_and(|hd| action_seq < hd) {
+            // Stale in-flight damage from an earlier HeadDown round is ignored.
+            0
+        } else {
+            amount.min(cap)
+        };
+        if effective == 0 {
+            return true;
+        }
+        self.hp = self.hp.saturating_sub(effective);
+        let ratio = self.hp as f32 / self.max_hp as f32;
+        if self.phase == 1 && ratio <= self.config.p2_threshold {
+            self.phase = 2;
+            self.trigger_hijack(rng);
+        }
+        if self.phase <= 2 && ratio <= self.config.p3_threshold {
+            self.phase = 3;
+            self.trigger_hijack(rng);
+        }
+        if self.hp == 0 {
+            self.action = BossAction::Death;
+            self.action_seq = self.action_seq.saturating_add(1);
+            self.action_remaining_ms = 0;
+            self.hijack_remaining_ms = 0;
+            self.hijack_mutator = "-".into();
+        }
+        true
+    }
+
+    pub fn interrupt_head(&mut self, action_seq: u64) -> bool {
+        if self.action == BossAction::HeadDown && self.action_seq == action_seq && !self.is_dead() {
+            self.action = BossAction::Idle;
+            self.action_remaining_ms = 0;
+            self.action_cooldown_ms = if self.phase >= 3 { 1800 } else { 2800 };
+            return true;
+        }
+        false
+    }
+
+    pub fn tick(&mut self, elapsed: Duration, _active_players: usize, rng: &mut impl Rng) {
+        let ms = elapsed.as_millis() as u64;
+        if ms == 0 || self.is_dead() {
+            return;
+        }
+        if self.hijack_remaining_ms > 0 {
+            self.hijack_remaining_ms = self.hijack_remaining_ms.saturating_sub(ms);
+            if self.hijack_remaining_ms == 0 {
+                self.hijack_mutator = "-".into();
+            }
+        }
+        if self.config.bg_spawner_enabled {
+            if self.bg_cooldown_ms > ms {
+                self.bg_cooldown_ms -= ms;
+            } else {
+                let p_idx = usize::from(self.phase.clamp(1, 3) - 1);
+                self.bg_wave_seq = self.bg_wave_seq.saturating_add(1);
+                self.bg_cooldown_ms = self.config.bg_interval_ms[p_idx];
+            }
+        }
+        if self.action != BossAction::Idle {
+            self.action_remaining_ms = self.action_remaining_ms.saturating_sub(ms);
+            if self.action_remaining_ms == 0 {
+                self.action = BossAction::Idle;
+                self.action_cooldown_ms = match self.phase {
+                    1 => rng.random_range(2600..=3800),
+                    2 => rng.random_range(2000..=3200),
+                    _ => rng.random_range(1200..=2200),
+                };
+            }
+            return;
+        }
+        if self.action_cooldown_ms > ms {
+            self.action_cooldown_ms -= ms;
+            return;
+        }
+        self.action_cooldown_ms = 0;
+        self.start_next_action(rng);
+    }
+
+    fn start_next_action(&mut self, rng: &mut impl Rng) {
+        self.action_seq = self.action_seq.saturating_add(1);
+        let roll: u32 = rng.random_range(0..100);
+        let next = if self.phase == 1 {
+            if roll < 40 {
+                BossAction::Spawn
+            } else if roll < 75 {
+                BossAction::HeadDown
+            } else {
+                BossAction::Stomp
+            }
+        } else if self.phase == 2 {
+            if roll < 30 {
+                BossAction::Spawn
+            } else if roll < 58 {
+                BossAction::HeadDown
+            } else if roll < 74 {
+                BossAction::Stomp
+            } else if roll < 88 {
+                BossAction::Bungee
+            } else {
+                BossAction::RvDrop
+            }
+        } else if roll < 26 {
+            BossAction::Spawn
+        } else if roll < 60 {
+            BossAction::HeadDown
+        } else if roll < 74 {
+            BossAction::Stomp
+        } else if roll < 86 {
+            BossAction::Bungee
+        } else {
+            BossAction::RvDrop
+        };
+
+        self.action = next;
+        match next {
+            BossAction::HeadDown => {
+                self.head_down_damage = 0;
+                self.head_down_action_seq = Some(self.action_seq);
+                self.action_row = rng.random_range(0..5);
+                self.action_col = 0;
+                self.action_is_fire = rng.random_bool(0.5);
+                self.action_remaining_ms = if self.phase >= 3 { 7500 } else { 8500 };
+            }
+            BossAction::Spawn => {
+                self.action_row = rng.random_range(0..5);
+                self.action_col = 0;
+                self.action_is_fire = false;
+                self.action_remaining_ms = 2200;
+            }
+            BossAction::Stomp => {
+                self.action_row = rng.random_range(0..4);
+                self.action_col = 5;
+                self.action_is_fire = false;
+                self.action_remaining_ms = 2600;
+            }
+            BossAction::Bungee => {
+                self.action_row = 0;
+                self.action_col = rng.random_range(0..3);
+                self.action_is_fire = false;
+                self.action_remaining_ms = 5500;
+            }
+            BossAction::RvDrop => {
+                self.action_row = rng.random_range(0..4);
+                self.action_col = rng.random_range(0..3);
+                self.action_is_fire = false;
+                self.action_remaining_ms = 3200;
+            }
+            BossAction::Idle | BossAction::Death => {}
+        }
+    }
+
+    pub fn sync_line(&self, match_id: u64) -> String {
+        format!(
+            "BOSS {match_id} 1 {} {} {} {} {} {} {} {} {} {} {} {}",
+            self.max_hp,
+            self.hp,
+            self.phase,
+            self.action as u8,
+            self.action_seq,
+            self.action_row,
+            self.action_col,
+            u8::from(self.action_is_fire),
+            self.action_remaining_ms,
+            self.hijack_mutator,
+            self.hijack_remaining_ms,
+            self.bg_wave_seq,
+        )
+    }
+}

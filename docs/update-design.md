@@ -4,20 +4,15 @@
 
 ## 准备资源并发布标签
 
-1. **发布端**检出将打标签的提交和它固定的客户端子模块，确认 `VERSION` 与目标标签一致，并准备可发布的 `local/zh-CN/`。运行下方命令生成 `release/zh-CN-<版本>.zip`。资源包根目录包含 `main.pak`、`properties/` 和 `data/`。 [中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)
-
-   ```powershell
-   .\Tools\Scripts\Build-Release.ps1 -ResourcesOnly
-   ```
-
-2. **发布端**将资源 ZIP 上传至部署账号家目录下的 `release-inputs/zh-CN-1.0.4.zip`。配置仓库 Actions secrets，再推送带发布说明的附注标签，例如 `v1.0.4`。标签说明会成为更新清单里的更新日志。标签需要指向包含新工作流和新客户端子模块指针的提交。
-3. **GitHub Actions** 在公开客户端、Rust 检查和两个服务端构建成功后，并行发布 GitHub Release 和准备镜像。镜像任务从私有 SFTP 目录下载资源 ZIP，生成完整 Windows ZIP 和 Android APK，再与同次发布的公开 APK 核对签名、包名和版本。完整包经 SFTP 直接传到镜像服务器。
+1. **首次配置或更换资源时**，把原汉化补丁的 `main.pak`、`properties/default.xml`、`properties/partner_logo.jpg`、GBK 编码的 `properties/LawnStrings.txt` 和重命名为 `font.ttf` 的字体打成 ZIP。保留上述相对路径，不加外层目录。把 ZIP 上传至部署账号家目录下的私有 `release-inputs/`，并在 [中文资源配置](../config/release-chinese-source.json) 中登记文件名和 SHA-256，再把 `default` 指向该文件。更换资源时用新文件名，保留旧文件供已有标签重跑。 [中文资源生成](i18n_plan.md#4-steam-年度版中文资源生成)
+2. **每次发布时**，确认 `VERSION` 与目标标签一致，更新 `release-notes.md`，用 `git tag -a v<版本> -F release-notes.md` 创建并推送附注标签。标签正文用于 GitHub Release 的发布说明和主服更新清单里的 `changelog`，GitHub 还会追加 **Full Changelog** 比较链接。标签需要指向包含本次资源配置、工作流和客户端子模块指针的提交。
+3. **GitHub Actions** 在公开客户端、Rust 检查和两个服务端构建成功后，并行发布 GitHub Release 和准备镜像。镜像任务从私有 SFTP 目录下载并核对标签指定的 ZIP，用标签的脚本和中文 JSON 生成文案及字形，再打包完整 Windows ZIP 和 Android APK。完整 APK 与同次发布的公开 APK 核对签名、包名和版本。完整包经 SFTP 直接传到镜像服务器。
 4. **发布端**在 Actions 确认 **Transfer and stage on Windows Server** 成功，下载 `candidate-update-manifest`，分别访问 `windows.url` 和 `android.url`。镜像 URL 采用 `/releases/<版本>/<SHA-256>/<文件名>`。服务器校验文件后公开两个安装包，并在正式清单父目录下的 `releases/stable/<版本>/` 或 `releases/rc/<版本>/` 保存候选清单、来源记录、Windows 与 Linux 公网服务端以及 Windows 服务端的 `server.sha256`。
 5. **Windows 与 Android 验收端**分别用镜像地址下载。Windows 解压到新目录后双击 `pvz-portable.exe`，Android 干净安装后打开游戏，应自动解包。另在 Android 验证同签名覆盖安装和存档，验收前备份存档。
 
 ## Windows Server 部署前置条件
 
-如果旧标签的镜像暂存失败，而默认分支已有部署脚本修复，可在 **Actions → Retry release mirror → Run workflow** 选择默认分支，填写原标签和原 **CI and Release** 的运行 ID。以本次为例，填写 `v1.0.9` 和 `47577729357`。补跑会校验原运行与标签提交一致，复用原运行中仍可下载的公开 APK、Windows ZIP 和服务端产物，再从原标签重建完整 APK 并暂存镜像。
+如果旧标签的镜像暂存失败，可在 **Actions → Retry release mirror → Run workflow** 选择默认分支，填写原标签和原 **CI and Release** 的运行 ID。以 `v1.0.9` 为例，运行 ID 为 `47577729357`。补跑会校验原运行与标签提交一致，复用原运行中仍可下载的公开 APK、Windows ZIP 和服务端产物，并使用原标签的源码及中文文案。没有资源配置的旧标签会读取默认分支配置里的 `legacy_tags`，目前 `v1.0.9` 使用 `zh-CN-steam-1096-v1.zip`。未登记的更早标签仍使用各自的 `release-inputs/zh-CN-<版本>.zip`。已经暂存成功的版本可直接验收现有候选包。
 
 - Windows OpenSSH 需启用 SFTP 和远程命令，部署账号需能写自己的用户目录、镜像目录及正式清单父目录。SFTP 和远程命令均从该账号用户目录开始。CI 将脚本、部署参数和文件传到该账号的独立临时目录，再用短命令启动 Windows PowerShell 5.1。可使用 OpenSSH 默认的 `cmd.exe`。
 - 上传日志显示每个文件的已传字节数和百分比。连续 15 分钟无进展时，当前文件重新建立连接并续传，每个文件最多尝试三次。失败后保留上传目录，同一次运行重新执行且文件 SHA-256 全部一致时可复用。暂存成功后自动清理该目录。

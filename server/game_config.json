@@ -1,5 +1,12 @@
 {
   "shock_internal_cooldown_sec": 7.0,
+  "shock_chain_buildup_ratio": 0.0,
+  "element_resistance": {
+    "enabledDifficulties": ["hard", "extreme"],
+    "durationSec": 15.0,
+    "normalEfficiencyPercent": 75,
+    "eliteEfficiencyPercent": 50
+  },
   "sun_crit": {"missBonusBasisPoints": 50, "chargePercent": 25, "rewardMinUnits": 1, "rewardMaxUnits": 4},
   "enemy_hexes": {
     "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
@@ -87,7 +94,7 @@
     "22": 850,
     "23": 3000,
     "24": 270,
-    "25": 60000,
+    "25": 180000,
     "26": 270,
     "27": 270,
     "28": 500,
@@ -998,7 +1005,7 @@
     "family-pea-poison": {"enabled": true, "weight": 1, "buildupPercent": 8},
     "family-pea-freeze": {"enabled": true, "weight": 1, "buildupPercent": 8},
     "family-pea-shock": {"enabled": true, "weight": 1, "buildupPercent": 8},
-    "family-pea-barrage": {"enabled": true, "weight": 1, "damagePercent": 40, "critRatePercent": 25},
+    "family-pea-barrage": {"enabled": true, "weight": 1, "damagePercent": 40, "critRatePercent": 25, "pierceCount": 3, "shockwaveRadiusPx": 75, "shockwaveElementRatio": 0.5},
     "family-lobber-burn": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-poison": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-freeze": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
@@ -1209,9 +1216,9 @@
       "percentPerLevel": 0
     },
     "chosen-one": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 0, "bonusPercent": 33, "cooldownReducePercent": 15},
-    "reserve": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 50, "qualityPercents": {"1": 50, "2": 100, "3": 150}, "flagSun": {"1": 50, "2": 100, "3": 150}},
+    "reserve": {"enabled": true, "weight": 1, "maxLevel": 0, "uniquePerQuality": true, "percentPerLevel": 25, "qualityPercents": {"1": 25, "2": 50, "3": 100}, "flagSun": {"1": 50, "2": 100, "3": 150}},
     "double_magazine": {"enabled": true, "weight": 1, "maxLevel": 1, "quality": 2, "max_charges": 2},
-    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 15, "2": 25, "3": 40}, "slotCount": {"1": 1, "2": 2, "3": 3}, "cooldownReducePercent": {"1": 20, "2": 35, "3": 50}, "sunDiscountPercent": {"1": 30, "2": 50, "3": 70}, "idleRerollSeconds": {"1": 8.0, "2": 8.0, "3": 8.0}, "purplePityPlantings": {"1": 0, "2": 4, "3": 3}, "jackpotPercent": {"1": 0, "2": 0, "3": 25}},
+    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "slotCount": {"1": 1, "2": 2, "3": 3}, "cooldownReducePercent": {"1": 20, "2": 35, "3": 50}, "sunDiscountPercent": {"1": 30, "2": 50, "3": 70}, "idleRerollSeconds": {"1": 15.0, "2": 15.0, "3": 15.0}, "purplePityPlantings": {"1": 0, "2": 0, "3": 0}, "jackpotPercent": {"1": 0, "2": 0, "3": 15}},
     "critical-rhythm": {"enabled": true, "weight": 1, "maxLevel": 1, "critRatePercent": 15, "speedPercentPerStack": 5, "maxStacks": 5, "durationTicks": 500},
     "slow-tempo": {"enabled": true, "weight": 1, "maxLevel": 1, "damagePercent": 20, "flightSlowPercent": 20},
     "transmutation": {
@@ -1221,7 +1228,7 @@
       "percentPerLevel": 0
     }
   },
-  "openingSun": {"base": 50, "seatStep": 25, "hexCap": 300},
+  "openingSun": {"base": 50, "seatBonus": [0, 15, 20, 25], "hexCap": 175},
   "waves": {
     "flagHealthBonus": {"hardPerFlag": 0.03, "extremePerFlag": 0.05},
     "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.03},
@@ -2221,6 +2228,35 @@
       "enabled": true,
       "weight": 100,
       "minStage": 1
+    }
+  },
+  "boss_zomboss": {
+    "enabled": true,
+    "lockFlowerPotSlot4": false,
+    "playerHealthScale": [1.0, 1.5, 2.0, 2.5],
+    "difficultyHealthMultiplier": {
+      "fast": 0.75,
+      "normal": 1.0,
+      "hard": 1.35,
+      "extreme": 1.8
+    },
+    "phaseThresholds": {
+      "p2": 0.65,
+      "p3": 0.30
+    },
+    "elementBuildupMultiplier": 0.5,
+    "maxDamagePercentPerBend": 25,
+    "executeFallbackDamagePercent": 3.0,
+    "iceFireBallElementInterruptThreshold": 100,
+    "backgroundSpawner": {
+      "enabled": true,
+      "intervalSecByPhase": { "1": 8.0, "2": 6.0, "3": 4.5 },
+      "budgetByPhase": { "1": 6.0, "2": 10.0, "3": 15.0 }
+    },
+    "mutatorHijack": {
+      "enabled": true,
+      "durationSec": 20.0,
+      "pool": ["lightning_night", "blind_box", "acid_rain"]
     }
   }
 }
