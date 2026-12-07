@@ -1683,7 +1683,7 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     assert_eq!(boss.action, BossAction::Idle);
 
     // Room command routing + Finished phase guard.
-    let match_id = room.run.as_ref().unwrap().match_id;
+    let match_id = room.match_id;
     let initial_hp = boss.hp;
     room.run.as_mut().unwrap().boss = Some(boss);
     assert!(command(&mut room, 1, "SYNC", now).contains(&format!("BOSS {match_id} 1 ")));
