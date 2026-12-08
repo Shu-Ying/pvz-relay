@@ -1708,9 +1708,12 @@ fn boss_zomboss_sync_line_has_15_fields_and_phase_transition_triggers_surge() {
     assert_eq!(boss.bg_surge_seq, 0);
 
     let mut rng = rand::rng();
-    // Deal 40% damage to cross P2 threshold (65%) and trigger phase-transition surge.
-    let dmg = (u64::from(boss.max_hp) * 40 / 100) as u32;
+    // Two hits below the per-hit cap cross the 65% threshold on the second hit.
+    let dmg = boss.max_hp / 5;
     assert!(boss.apply_damage(1, 1, dmg, 1, &mut rng));
+    assert_eq!(boss.phase, 1);
+    assert_eq!(boss.bg_surge_seq, 0);
+    assert!(boss.apply_damage(1, 2, dmg, 1, &mut rng));
     assert_eq!(boss.phase, 2);
     assert_eq!(boss.bg_surge_seq, 1);
     let updated_line = boss.sync_line(42);

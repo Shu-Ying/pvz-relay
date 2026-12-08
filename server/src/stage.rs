@@ -1183,11 +1183,11 @@ mod progression_tests {
     fn lightning_night_adds_digger_except_on_roof() {
         let mut rng = StdRng::seed_from_u64(99);
         let day_stage = StageConfig { map: StageMap::Day, ..NORMAL_STAGES[0] };
-        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, true, false, &mut rng, &GameConfig::empty());
+        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &GameConfig::empty());
         assert!(day_waves.iter().skip(4).flatten().any(|z| z.kind == ZOMBIE_DIGGER));
 
         let roof_stage = StageConfig { map: StageMap::Roof, ..NORMAL_STAGES[5] };
-        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, true, false, &mut rng, &GameConfig::empty());
+        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &GameConfig::empty());
         assert!(roof_waves.iter().flatten().all(|z| z.kind != ZOMBIE_DIGGER));
     }
 }
