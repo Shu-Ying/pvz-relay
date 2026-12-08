@@ -1,0 +1,144 @@
+name: One-time v1.1.1 mirror diagnostics
+on:
+  push:
+    branches: [diagnostics/v1.1.1-mirror-readonly]
+permissions: {}
+concurrency:
+  group: v111-mirror-diagnostic-once
+  cancel-in-progress: false
+jobs:
+  read-only-checks:
+    if: github.event.before == '91e39f5add3ead16ed487fd2a89a0fb55c53b79f' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read mirror status and print sanitized summary
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
+        run: |
+          set -euo pipefail
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS DEPLOY_RELEASES_DIR; do
+            if [[ -z "${!name}" ]]; then
+              echo "Required deployment configuration missing: $name"
+              exit 1
+            fi
+          done
+          port=${DEPLOY_PORT:-22}
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$temp/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$temp/known_hosts"
+          python3 - "$temp/command" <<'PY'
+          import base64, gzip, os, sys
+          releases = base64.b64encode(os.environ["DEPLOY_RELEASES_DIR"].encode()).decode()
+          script = r"""
+          $ErrorActionPreference = 'Stop'
+          $start = [DateTimeOffset]::Parse('2026-12-08T13:30:00Z').LocalDateTime
+          $end = [DateTimeOffset]::Parse('2026-12-08T14:26:00Z').LocalDateTime
+          $releases = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('DEPLOY_RELEASES_PLACEHOLDER'))
+          function Get-FreeBucket([string]$path) {
+              try {
+                  $root = [IO.Path]::GetPathRoot($path)
+                  if ($root -notmatch '^[A-Za-z]:\\$') { return 'unavailable' }
+                  $free = ([IO.DriveInfo]::new($root)).AvailableFreeSpace
+                  if ($free -lt 512MB) { return 'below_512_MiB' }
+                  if ($free -lt 2GB) { return 'below_2_GiB' }
+                  return 'at_least_2_GiB'
+              } catch { return 'unavailable' }
+          }
+          $dirsStatus = 'readable'
+          $files = @()
+          try {
+              $dir = Join-Path $env:USERPROFILE 'pvz-incoming-1.1.1-3240998d9ab8b6947094e8c8c083ba0417f8a6f868a617ec3a90f203158fd6f2'
+              $flags = [IO.FileAttributes]::ReparsePoint
+              if (Test-Path -LiteralPath $dir -PathType Container) {
+                  if ((Get-Item -LiteralPath $dir -Force).Attributes -band $flags) {
+                      $dirsStatus = 'unavailable'
+                  } else {
+                      $files = @(Get-ChildItem -LiteralPath $dir -Filter '*-android-arm64-v8a-full.apk' -File |
+                          Where-Object { -not ($_.Attributes -band $flags) })
+                  }
+              } else { $dirsStatus = 'absent' }
+          } catch { $dirsStatus = 'unavailable' }
+          $size = 0
+          if ($files.Count -gt 0) { $size = [long](($files | Measure-Object -Property Length -Maximum).Maximum) }
+          function Get-Events([string]$name) {
+              $out = [ordered]@{ state='readable'; sampled=0; disk=0; access=0; io=0; disconnect=0; other_error=0 }
+              try {
+                  $events = @(Get-WinEvent -FilterHashtable @{LogName=$name; StartTime=$start; EndTime=$end} -MaxEvents 500)
+                  $out.sampled = $events.Count
+                  foreach ($event in $events) {
+                      $msg = $event.Message
+                      if ($msg -match '(?i)no space|disk full|quota') { $out.disk++ }
+                      elseif ($msg -match '(?i)permission denied|access is denied|access denied') { $out.access++ }
+                      elseif ($msg -match '(?i)write failed|write error|i/o error|input/output error|failed to write') { $out.io++ }
+                      elseif ($msg -match '(?i)connection reset|broken pipe|timed out|timeout|connection closed|disconnected') { $out.disconnect++ }
+                      elseif ($event.Level -in 1,2,3) { $out.other_error++ }
+                  }
+              } catch {
+                  if ($_.FullyQualifiedErrorId -notmatch '^NoMatchingEventsFound') { $out.state = 'unavailable' }
+              }
+              return $out
+          }
+          [ordered]@{
+              incoming_state=$dirsStatus; apk_found=($files.Count -gt 0); apk_bytes=$size
+              incoming_free=(Get-FreeBucket $env:USERPROFILE); release_free=(Get-FreeBucket $releases)
+              operational=(Get-Events 'OpenSSH/Operational'); admin=(Get-Events 'OpenSSH/Admin')
+          } | ConvertTo-Json -Compress -Depth 4
+          """
+          script = script.replace("DEPLOY_RELEASES_PLACEHOLDER", releases)
+          packed = base64.b64encode(gzip.compress(script.encode())).decode()
+          loader = ("$m=[IO.MemoryStream]::new([Convert]::FromBase64String('" + packed + "'));"
+                    "$g=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);"
+                    "& ([ScriptBlock]::Create([IO.StreamReader]::new($g).ReadToEnd()))")
+          command = base64.b64encode(loader.encode("utf-16-le")).decode()
+          assert len(command) < 7500
+          with open(sys.argv[1], "w") as out:
+              out.write(command)
+          PY
+          if timeout 75s ssh -T -p "$port" -i "$temp/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
+              -o "UserKnownHostsFile=$temp/known_hosts" -o StrictHostKeyChecking=yes \
+              -- "$DEPLOY_USER@$DEPLOY_HOST" \
+              "powershell.exe -NoProfile -NonInteractive -EncodedCommand $(cat "$temp/command")" \
+              > "$temp/result" 2> "$temp/err"; then
+            :
+          else
+            case "$(grep -Eio -m1 'Permission denied|Host key verification failed|Connection timed out|Connection refused' "$temp/err" || true)" in
+              'Permission denied') echo 'SSH authentication refused';;
+              'Host key verification failed') echo 'SSH host identity did not match';;
+              'Connection timed out') echo 'SSH connection timed out';;
+              'Connection refused') echo 'SSH connection refused';;
+              *) echo 'Read-only SSH command did not complete';;
+            esac
+            exit 1
+          fi
+          python3 - "$temp/result" <<'PY'
+          import json, sys
+          try:
+              value = json.load(open(sys.argv[1]))
+              bucket = {"below_512_MiB", "below_2_GiB", "at_least_2_GiB", "unavailable"}
+              assert value["incoming_state"] in {"readable", "absent", "unavailable"}
+              assert type(value["apk_found"]) is bool
+              assert type(value["apk_bytes"]) is int and 0 <= value["apk_bytes"] <= 100000000
+              assert value["incoming_free"] in bucket and value["release_free"] in bucket
+              result = {k: value[k] for k in ("incoming_state", "apk_found", "apk_bytes", "incoming_free", "release_free")}
+              for channel in ("operational", "admin"):
+                  src = value[channel]
+                  assert src["state"] in {"readable", "unavailable"}
+                  keys = ("sampled", "disk", "access", "io", "disconnect", "other_error")
+                  assert all(type(src[k]) is int and 0 <= src[k] <= 500 for k in keys)
+                  result[channel] = {"state": src["state"], **{k: src[k] for k in keys}}
+          except Exception:
+              print("The mirror did not return the expected sanitized diagnostic result.")
+              sys.exit(1)
+          print("MIRROR_DIAGNOSTIC " + json.dumps(result, separators=(",", ":")))
+          PY
