@@ -12,6 +12,7 @@ permissions:
 jobs:
   release-version:
     name: Resolve the build version
+    if: "!github.event.deleted"
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.value }}
@@ -26,10 +27,10 @@ jobs:
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          if [[ -n "$TAG" ]]; then
-            version="${TAG#v}"
-          else
-            version=$(tr -d '\r' < VERSION)
+          version=$(tr -d '\r' < VERSION)
+          if [[ -n "$TAG" && "$version" != "${TAG#v}" ]]; then
+            echo '::error::The release tag must match VERSION.'
+            exit 1
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo '::error::Expected a version such as 1.0.2 or 1.0.2-rc.1.'
@@ -66,8 +67,13 @@ jobs:
 
   windows:
     name: Windows x64 client and servers
+    if: "!github.event.deleted"
     needs: release-version
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+      VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
+      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-windows-cache,readwrite
     steps:
       - uses: actions/checkout@v6
         with:
@@ -80,7 +86,41 @@ jobs:
 
       - name: Set up Rust stable
         shell: pwsh
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+
+      - name: Read vcpkg baseline
+        id: vcpkg-baseline
+        shell: pwsh
+        run: |
+          $baseline = (Get-Content -LiteralPath client/vcpkg-configuration.json -Raw | ConvertFrom-Json).'default-registry'.baseline
+          if ($baseline -cnotmatch '\A[a-f0-9]{40}\z') { throw 'Invalid vcpkg baseline.' }
+          "sha=$baseline" >> $env:GITHUB_OUTPUT
+
+      - name: Check out the full vcpkg repository
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/vcpkg
+          path: .ci-vcpkg
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Cache vcpkg Windows binaries
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-windows-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ steps.vcpkg-baseline.outputs.sha }}-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ steps.vcpkg-baseline.outputs.sha }}-
+
+      - name: Validate and bootstrap vcpkg
+        shell: pwsh
+        env:
+          VCPKG_BASELINE: ${{ steps.vcpkg-baseline.outputs.sha }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -C $env:VCPKG_ROOT checkout --detach "$($env:VCPKG_BASELINE)^{commit}"
+          git -C $env:VCPKG_ROOT show "$($env:VCPKG_BASELINE):ports/sdl3/vcpkg.json" | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'vcpkg-windows-cache') | Out-Null
+          & (Join-Path $env:VCPKG_ROOT 'bootstrap-vcpkg.bat') -disableMetrics
 
       - name: Build the C++ client and LAN room service
         shell: pwsh
@@ -88,8 +128,7 @@ jobs:
           PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
-          $toolchain = Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'
+          $toolchain = Join-Path $env:VCPKG_ROOT 'scripts/buildsystems/vcpkg.cmake'
           cmake -S client -B build/windows -G 'Ninja Multi-Config' `
             "-DPVZ_RELAY_RELEASE_VERSION=$env:PVZ_RELAY_RELEASE_VERSION" `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
@@ -99,13 +138,12 @@ jobs:
           }
           cmake --build build/windows --config Release --parallel
           cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target `
-            --bin pvz-relay-prototype
-          Copy-Item -LiteralPath server/target/release/pvz-relay-prototype.exe -Destination build/windows/Release/
+            --target x86_64-pc-windows-msvc --bin pvz-relay-prototype
+          Copy-Item -LiteralPath server/target/x86_64-pc-windows-msvc/release/pvz-relay-prototype.exe -Destination build/windows/Release/
 
       - name: Build the Windows hosted relay server
         shell: pwsh
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
           PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -169,6 +207,7 @@ jobs:
 
   rust:
     name: Rust tests and Clippy
+    if: "!github.event.deleted"
     needs: release-version
     runs-on: ubuntu-latest
     defaults:

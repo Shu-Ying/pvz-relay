@@ -40,7 +40,7 @@ pub(super) fn tier_at(
     let nodes: &[(usize, usize)] = match difficulty {
         Difficulty::Fast => &[(3, 1), (5, 2)],
         Difficulty::Normal => &[(3, 1), (5, 2), (7, 3)],
-        Difficulty::Hard => &[(4, 1), (7, 2), (10, 2), (12, 3)],
+        Difficulty::Hard => &[(3, 1), (6, 2), (9, 3)],
         Difficulty::Extreme => &[(3, 1), (5, 2), (8, 2), (10, 3), (12, 3)],
     };
     nodes

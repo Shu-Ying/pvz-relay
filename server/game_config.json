@@ -1218,7 +1218,7 @@
     "chosen-one": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 0, "bonusPercent": 33, "cooldownReducePercent": 15},
     "reserve": {"enabled": true, "weight": 1, "maxLevel": 0, "uniquePerQuality": true, "percentPerLevel": 25, "qualityPercents": {"1": 25, "2": 50, "3": 100}, "flagSun": {"1": 50, "2": 100, "3": 150}},
     "double_magazine": {"enabled": true, "weight": 1, "maxLevel": 1, "quality": 2, "max_charges": 2},
-    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "slotCount": {"1": 1, "2": 2, "3": 3}, "cooldownReducePercent": {"1": 20, "2": 35, "3": 50}, "sunDiscountPercent": {"1": 30, "2": 50, "3": 70}, "idleRerollSeconds": {"1": 15.0, "2": 15.0, "3": 15.0}, "purplePityPlantings": {"1": 0, "2": 0, "3": 0}, "jackpotPercent": {"1": 0, "2": 0, "3": 15}},
+    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "slotCount": {"1": 1, "2": 2, "3": 3}, "cooldownReducePercent": {"1": 20, "2": 35, "3": 50}, "sunDiscountPercent": {"1": 30, "2": 40, "3": 50}, "idleRerollSeconds": {"1": 45.0, "2": 35.0, "3": 25.0}, "purplePityPlantings": {"1": 0, "2": 0, "3": 0}, "jackpotPercent": {"1": 0, "2": 0, "3": 5}},
     "critical-rhythm": {"enabled": true, "weight": 1, "maxLevel": 1, "critRatePercent": 15, "speedPercentPerStack": 5, "maxStacks": 5, "durationTicks": 500},
     "slow-tempo": {"enabled": true, "weight": 1, "maxLevel": 1, "damagePercent": 20, "flightSlowPercent": 20},
     "transmutation": {
@@ -1532,21 +1532,6 @@
         },
         "6": {
           "flags": 3,
-          "base": 3.0,
-          "step": 1.05,
-          "zombiePool": [
-            0,
-            10,
-            2,
-            4,
-            11,
-            14,
-            12,
-            13
-          ]
-        },
-        "7": {
-          "flags": 3,
           "base": 3.5,
           "step": 1.15,
           "zombiePool": [
@@ -1563,23 +1548,7 @@
             23
           ]
         },
-        "8": {
-          "flags": 2,
-          "base": 3.0,
-          "step": 1.15,
-          "zombiePool": [
-            0,
-            10,
-            2,
-            4,
-            14,
-            16,
-            18,
-            17,
-            7
-          ]
-        },
-        "9": {
+        "7": {
           "flags": 3,
           "base": 3.5,
           "step": 1.2,
@@ -1600,23 +1569,7 @@
             23
           ]
         },
-        "10": {
-          "flags": 3,
-          "base": 3.0,
-          "step": 1.05,
-          "zombiePool": [
-            0,
-            2,
-            4,
-            20,
-            22,
-            21,
-            3,
-            7,
-            23
-          ]
-        },
-        "11": {
+        "8": {
           "flags": 3,
           "base": 3.5,
           "step": 1.15,
@@ -1634,7 +1587,7 @@
             32
           ]
         },
-        "12": {
+        "9": {
           "flags": 4,
           "base": 3.5,
           "step": 1.2,
@@ -2219,7 +2172,7 @@
       "maxPerRun": 1,
       "minIntervalMs": 8000,
       "maxIntervalMs": 12000,
-      "flashMs": 1500,
+      "flashMs": 3000,
       "localFlashMs": 500,
       "rewardEnabled": true,
       "rewardTier": 3
@@ -2228,6 +2181,12 @@
       "enabled": true,
       "weight": 100,
       "minStage": 1
+    },
+    "column_like_you_see_em": {
+      "enabled": true,
+      "weight": 100,
+      "minStage": 1,
+      "waveCount": 25
     }
   },
   "boss_zomboss": {
@@ -2250,8 +2209,51 @@
     "iceFireBallElementInterruptThreshold": 100,
     "backgroundSpawner": {
       "enabled": true,
-      "intervalSecByPhase": { "1": 8.0, "2": 6.0, "3": 4.5 },
-      "budgetByPhase": { "1": 6.0, "2": 10.0, "3": 15.0 }
+      "scaleWithDifficultyWaveMultiplier": true,
+      "phases": {
+        "1": {
+          "intervalSec": 7.5,
+          "baseBudget": 24.0,
+          "pool": [
+            { "type": 15, "weight": 25 },
+            { "type": 7, "weight": 20 },
+            { "type": 21, "weight": 15 },
+            { "type": 22, "weight": 15 },
+            { "variantRange": [4, 9], "weight": 25 }
+          ]
+        },
+        "2": {
+          "intervalSec": 6.0,
+          "baseBudget": 40.0,
+          "pool": [
+            { "type": 23, "weight": 25 },
+            { "type": 15, "weight": 25 },
+            { "type": 16, "weight": 12 },
+            { "type": 22, "weight": 13 },
+            { "variantRange": [10, 13], "weight": 25 }
+          ]
+        },
+        "3": {
+          "intervalSec": 4.5,
+          "baseBudget": 60.0,
+          "pool": [
+            { "type": 32, "weight": 28 },
+            { "type": 23, "weight": 20 },
+            { "type": 15, "weight": 22 },
+            { "type": 7, "weight": 10 },
+            { "variantRange": [12, 15], "weight": 20 }
+          ]
+        }
+      },
+      "surge": {
+        "enabled": true,
+        "triggerOnPhaseChange": true,
+        "periodicIntervalSecInP2P3": 25.0,
+        "budgetMultiplier": 2.0,
+        "minGargantuars": 2,
+        "minJackInTheBox": 3,
+        "preferGigaGargantuarInP3": true
+      }
     },
     "mutatorHijack": {
       "enabled": true,

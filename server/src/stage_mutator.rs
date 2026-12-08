@@ -37,12 +37,7 @@ pub(crate) struct StageMutators {
 
 impl StageMutators {
     pub(crate) fn new(registry: &[StageMutatorEntry], difficulty: Difficulty) -> Self {
-        let miss_bonus_percent = match difficulty {
-            Difficulty::Fast => 20,
-            Difficulty::Normal => 15,
-            Difficulty::Hard => 10,
-            Difficulty::Extreme => 5,
-        };
+        let miss_bonus_percent = 25;
         Self {
             mutator_miss_streak: 0,
             last_stage_had_mutator: false,
@@ -201,10 +196,10 @@ mod tests {
         }];
         let mut rng = StdRng::seed_from_u64(1);
         for (difficulty, after_one_miss, after_two_misses) in [
-            (Difficulty::Fast, 0.70, 0.90),
-            (Difficulty::Normal, 0.65, 0.80),
-            (Difficulty::Hard, 0.60, 0.70),
-            (Difficulty::Extreme, 0.55, 0.60),
+            (Difficulty::Fast, 0.75, 1.00),
+            (Difficulty::Normal, 0.75, 1.00),
+            (Difficulty::Hard, 0.75, 1.00),
+            (Difficulty::Extreme, 0.75, 1.00),
         ] {
             let mut mutators = StageMutators::new(&registry, difficulty);
             assert_eq!(mutators.trigger_probability(1, 5), 0.50);

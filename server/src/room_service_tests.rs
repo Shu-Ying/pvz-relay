@@ -9,7 +9,7 @@ fn enemy_hex_nodes_follow_regular_stage_order() {
     let schedules: &[(Difficulty, &[(usize, usize)])] = &[
         (Difficulty::Fast, &[(3, 1), (5, 2)]),
         (Difficulty::Normal, &[(3, 1), (5, 2), (7, 3)]),
-        (Difficulty::Hard, &[(4, 1), (7, 2), (10, 2), (12, 3)]),
+        (Difficulty::Hard, &[(3, 1), (6, 2), (9, 3)]),
         (Difficulty::Extreme, &[(3, 1), (5, 2), (8, 2), (10, 3), (12, 3)]),
     ];
     for &(difficulty, expected) in schedules {
@@ -1693,4 +1693,28 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     room.finish(now, 'D');
     assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 4 5000 7"), now), "OK\n");
     assert_eq!(room.run.as_ref().unwrap().boss.as_ref().unwrap().hp, initial_hp - 100);
+}
+
+#[test]
+fn boss_zomboss_sync_line_has_15_fields_and_phase_transition_triggers_surge() {
+    use crate::boss_zomboss::BossState;
+    use crate::game_config::GameConfig;
+    use crate::stage::Difficulty;
+
+    let mut boss = BossState::new(&GameConfig::empty(), Difficulty::Hard, 2);
+    let initial_line = boss.sync_line(42);
+    let initial_fields: Vec<_> = initial_line.split_whitespace().collect();
+    assert_eq!(initial_fields.len(), 16); // "BOSS" + 15 fields
+    assert_eq!(boss.bg_surge_seq, 0);
+
+    let mut rng = rand::rng();
+    // Deal 40% damage to cross P2 threshold (65%) and trigger phase-transition surge.
+    let dmg = (u64::from(boss.max_hp) * 40 / 100) as u32;
+    assert!(boss.apply_damage(1, 1, dmg, 1, &mut rng));
+    assert_eq!(boss.phase, 2);
+    assert_eq!(boss.bg_surge_seq, 1);
+    let updated_line = boss.sync_line(42);
+    let updated_fields: Vec<_> = updated_line.split_whitespace().collect();
+    assert_eq!(updated_fields.len(), 16);
+    assert_eq!(updated_fields[15], "1");
 }

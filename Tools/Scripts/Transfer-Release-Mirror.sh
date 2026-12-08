@@ -18,14 +18,32 @@ done
 
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/pvz-deploy.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
-printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/key"
-printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
 ssh_options=(-i "$work/key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+    -o ControlMaster=auto -o "ControlPath=$work/ssh-mux" -o ControlPersist=60
     -o "UserKnownHostsFile=$work/known_hosts" -o StrictHostKeyChecking=yes)
 target="$DEPLOY_USER@$DEPLOY_HOST"
 port=${DEPLOY_PORT:-22}
+upload_pid=
+stage_complete=false
+
+sftp_batch() {
+    sftp -P "$port" "${ssh_options[@]}" -b - -- "$target"
+}
+
+cleanup() {
+    if [[ -n "$upload_pid" ]]; then kill "$upload_pid" 2>/dev/null || true; fi
+    if [[ "$stage_complete" == 'true' ]]; then
+        sftp_batch < "$work/cleanup" || echo "::warning::Could not remove incoming SFTP directory $remote_dir."
+    fi
+    ssh -O exit -p "$port" "${ssh_options[@]}" -- "$target" 2>/dev/null || true
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/key"
+printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
 
 if [[ "$mode" == 'fetch-resources' ]]; then
     source_config=config/release-chinese-source.json
@@ -82,17 +100,16 @@ else
     files+=(version.json mirror-provenance.json pvz-relay-windows-x64-full.zip)
 fi
 jq -n --arg version "${RELEASE_TAG#v}" --arg releases_dir "$DEPLOY_RELEASES_DIR" \
-    --arg version_path "$DEPLOY_VERSION_PATH" \
+    --arg version_path "$DEPLOY_VERSION_PATH" --arg server_service "${DEPLOY_SERVER_SERVICE:-}" \
+    --arg server_exe_path "${DEPLOY_SERVER_EXE_PATH:-}" \
     --argjson assemble_windows "$assemble_windows" \
-    '{version: $version, releases_dir: $releases_dir, version_path: $version_path, assemble_windows: $assemble_windows}' > "$work/deploy.json"
+    '{version: $version, releases_dir: $releases_dir, version_path: $version_path,
+      assemble_windows: $assemble_windows, server_service: $server_service, server_exe_path: $server_exe_path}' > "$work/deploy.json"
 
 # Resume only byte-identical files, including on reruns of this workflow.
 fingerprint=$(sha256sum "$work/deploy.json" Tools/Scripts/Publish-Release-Mirror.ps1 \
     "${files[@]/#/mirror-assets/}" | awk '{print $1}' | sha256sum | cut -d' ' -f1)
-remote_dir="pvz-incoming-$GITHUB_RUN_ID-$fingerprint"
-sftp_batch() {
-    sftp -P "$port" "${ssh_options[@]}" -b - -- "$target"
-}
+remote_dir="pvz-incoming-${RELEASE_TAG#v}-$fingerprint"
 
 remote_size() {
     local listing
@@ -100,11 +117,6 @@ remote_size() {
         <<< "ls -ln $remote_dir/$1" 2>&1) || return
     awk '$1 ~ /^-/ && $5 ~ /^[0-9]+$/ { print $5; exit }' <<< "$listing"
 }
-
-upload_pid=
-trap 'if [[ -n "$upload_pid" ]]; then kill "$upload_pid" 2>/dev/null || true; fi; rm -rf -- "$work"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 upload() {
     local source=$1 name=${1##*/} total attempt started advanced previous bytes result put_command
@@ -123,7 +135,7 @@ upload() {
             put_command='put -a'
         fi
         previous=${previous:--1}
-        sftp -P "$port" "${ssh_options[@]}" -b - -- "$target" \
+        sftp -P "$port" "${ssh_options[@]}" -R 256 -B 262144 -b - -- "$target" \
             <<< "$put_command \"$source\" $remote_dir/$name" &
         upload_pid=$!
         sleep 2
@@ -161,7 +173,7 @@ upload() {
 {
     for file in "${files[@]}" deploy.json Publish-Release-Mirror.ps1; do printf -- '-rm %s/%s\n' "$remote_dir" "$file"; done
     if [[ "$assemble_windows" == 'true' ]]; then
-        for file in pvz-relay-windows-x64-full.zip version.json mirror-provenance.json; do
+        for file in pvz-relay-windows-x64-full.zip version.json mirror-provenance.json version.tmp mirror-provenance.tmp; do
             printf -- '-rm %s/%s\n' "$remote_dir" "$file"
         done
     fi
@@ -176,9 +188,21 @@ upload "$work/deploy.json"
 upload Tools/Scripts/Publish-Release-Mirror.ps1
 for file in "${files[@]}"; do upload "mirror-assets/$file"; done
 echo 'Uploads complete. Verifying and staging the mirror release.'
+stage_args='-Stage'
+if [[ "${DEPLOY_AUTO_ACTIVATE:-}" != 'false' ]]; then stage_args+=' -AutoActivate'; fi
 ssh -T -p "$port" "${ssh_options[@]}" -- "$target" \
-    "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./$remote_dir/Publish-Release-Mirror.ps1 -Stage"
+    "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./$remote_dir/Publish-Release-Mirror.ps1 $stage_args"
+stage_complete=true
 if [[ "$assemble_windows" == 'true' ]]; then
-    sftp_batch <<< "get $remote_dir/version.json mirror-assets/version.json"
+    for attempt in 1 2 3 4; do
+        if sftp_batch <<< "get $remote_dir/version.json \"$work/version.json\""; then
+            mv -- "$work/version.json" mirror-assets/version.json
+            break
+        fi
+        if ((attempt == 4)); then
+            echo '::error::Could not download the staged version.json after three retries.'
+            exit 1
+        fi
+        sleep "$attempt"
+    done
 fi
-sftp_batch < "$work/cleanup" || echo "::warning::Could not remove incoming SFTP directory $remote_dir."

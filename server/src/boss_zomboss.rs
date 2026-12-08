@@ -32,6 +32,9 @@ pub struct BossConfig {
     pub hijack_pool: Vec<String>,
     pub bg_spawner_enabled: bool,
     pub bg_interval_ms: [u64; 3],
+    pub surge_enabled: bool,
+    pub surge_on_phase_change: bool,
+    pub surge_interval_ms: u64,
 }
 
 impl BossConfig {
@@ -67,9 +70,10 @@ impl BossConfig {
                 "acid_rain".into(),
             ];
         }
-        let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "intervalSecByPhase", "1"], 8.0, 1.0, 60.0) * 1000.0).round() as u64;
-        let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "intervalSecByPhase", "2"], 6.0, 1.0, 60.0) * 1000.0).round() as u64;
-        let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "intervalSecByPhase", "3"], 4.5, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"], 7.5, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "2", "intervalSec"], 6.0, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "3", "intervalSec"], 4.5, 1.0, 60.0) * 1000.0).round() as u64;
+        let surge_interval_ms = (config.float(&["boss_zomboss", "backgroundSpawner", "surge", "periodicIntervalSecInP2P3"], 25.0, 5.0, 120.0) * 1000.0).round() as u64;
         Self {
             enabled: config.boolean(&["boss_zomboss", "enabled"], true),
             base_hp: config.int(&["zombie_health", "25"], 180000, 1000, 1_000_000) as u32,
@@ -88,6 +92,9 @@ impl BossConfig {
             hijack_pool,
             bg_spawner_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "enabled"], true),
             bg_interval_ms: [bg_p1, bg_p2, bg_p3],
+            surge_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "enabled"], true),
+            surge_on_phase_change: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "triggerOnPhaseChange"], true),
+            surge_interval_ms,
         }
     }
 }
@@ -111,6 +118,8 @@ pub struct BossState {
     pub hijack_remaining_ms: u64,
     pub bg_cooldown_ms: u64,
     pub bg_wave_seq: u64,
+    pub bg_surge_cooldown_ms: u64,
+    pub bg_surge_seq: u64,
     pub dmg_seqs: BTreeMap<usize, u64>,
 }
 
@@ -124,6 +133,7 @@ impl BossState {
         .round()
         .max(1000.0) as u32;
         let bg_cooldown_ms = boss_cfg.bg_interval_ms[0];
+        let bg_surge_cooldown_ms = boss_cfg.surge_interval_ms;
         Self {
             config: boss_cfg,
             max_hp,
@@ -142,6 +152,8 @@ impl BossState {
             hijack_remaining_ms: 0,
             bg_cooldown_ms,
             bg_wave_seq: 0,
+            bg_surge_cooldown_ms,
+            bg_surge_seq: 0,
             dmg_seqs: BTreeMap::new(),
         }
     }
@@ -198,6 +210,7 @@ impl BossState {
             return true;
         }
         self.hp = self.hp.saturating_sub(effective);
+        let prev_phase = self.phase;
         let ratio = self.hp as f32 / self.max_hp as f32;
         if self.phase == 1 && ratio <= self.config.p2_threshold {
             self.phase = 2;
@@ -213,6 +226,13 @@ impl BossState {
             self.action_remaining_ms = 0;
             self.hijack_remaining_ms = 0;
             self.hijack_mutator = "-".into();
+        } else if self.phase > prev_phase
+            && self.config.bg_spawner_enabled
+            && self.config.surge_enabled
+            && self.config.surge_on_phase_change
+        {
+            self.bg_surge_seq = self.bg_surge_seq.saturating_add(1);
+            self.bg_surge_cooldown_ms = self.config.surge_interval_ms;
         }
         true
     }
@@ -245,6 +265,14 @@ impl BossState {
                 let p_idx = usize::from(self.phase.clamp(1, 3) - 1);
                 self.bg_wave_seq = self.bg_wave_seq.saturating_add(1);
                 self.bg_cooldown_ms = self.config.bg_interval_ms[p_idx];
+            }
+            if self.config.surge_enabled && self.phase >= 2 {
+                if self.bg_surge_cooldown_ms > ms {
+                    self.bg_surge_cooldown_ms -= ms;
+                } else {
+                    self.bg_surge_seq = self.bg_surge_seq.saturating_add(1);
+                    self.bg_surge_cooldown_ms = self.config.surge_interval_ms;
+                }
             }
         }
         if self.action != BossAction::Idle {
@@ -279,24 +307,24 @@ impl BossState {
                 BossAction::Stomp
             }
         } else if self.phase == 2 {
-            if roll < 30 {
+            if roll < 28 {
                 BossAction::Spawn
-            } else if roll < 58 {
+            } else if roll < 56 {
                 BossAction::HeadDown
-            } else if roll < 74 {
+            } else if roll < 70 {
                 BossAction::Stomp
-            } else if roll < 88 {
+            } else if roll < 82 {
                 BossAction::Bungee
             } else {
                 BossAction::RvDrop
             }
-        } else if roll < 26 {
+        } else if roll < 24 {
             BossAction::Spawn
-        } else if roll < 60 {
+        } else if roll < 54 {
             BossAction::HeadDown
-        } else if roll < 74 {
+        } else if roll < 68 {
             BossAction::Stomp
-        } else if roll < 86 {
+        } else if roll < 80 {
             BossAction::Bungee
         } else {
             BossAction::RvDrop
@@ -310,7 +338,7 @@ impl BossState {
                 self.action_row = rng.random_range(0..5);
                 self.action_col = 0;
                 self.action_is_fire = rng.random_bool(0.5);
-                self.action_remaining_ms = if self.phase >= 3 { 7500 } else { 8500 };
+                self.action_remaining_ms = 12000;
             }
             BossAction::Spawn => {
                 self.action_row = rng.random_range(0..5);
@@ -342,7 +370,7 @@ impl BossState {
 
     pub fn sync_line(&self, match_id: u64) -> String {
         format!(
-            "BOSS {match_id} 1 {} {} {} {} {} {} {} {} {} {} {} {}",
+            "BOSS {match_id} 1 {} {} {} {} {} {} {} {} {} {} {} {} {}",
             self.max_hp,
             self.hp,
             self.phase,
@@ -355,6 +383,7 @@ impl BossState {
             self.hijack_mutator,
             self.hijack_remaining_ms,
             self.bg_wave_seq,
+            self.bg_surge_seq,
         )
     }
 }

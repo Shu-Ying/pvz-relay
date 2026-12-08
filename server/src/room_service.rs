@@ -5,8 +5,8 @@ use crate::game_config::GameConfig;
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
-    Difficulty, FULL_POOL, SNOW_SKATING, LIGHTNING_NIGHT, StageMap, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
-    build_configured_run_stages, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
+    Difficulty, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL, SNOW_SKATING, LIGHTNING_NIGHT, StageMap, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
+    build_configured_run_stages, generate_column_waves, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
 #[path = "room_service_enemy_hex.rs"]
 mod enemy_hex;
@@ -37,7 +37,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "29";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "30";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -401,7 +401,7 @@ impl LightningNightSettings {
             max_per_run: int("maxPerRun", 1, 0, 1) as u32,
             min_interval_ms: min_interval_ms as u32,
             max_interval_ms: max_interval_ms as u32,
-            flash_ms: int("flashMs", 1_500, 10, 10_000) as u32,
+            flash_ms: int("flashMs", 3_000, 10, 10_000) as u32,
             local_flash_ms: int("localFlashMs", 500, 10, 10_000) as u32,
             reward_tier: config.boolean(&["stage_mutators", LIGHTNING_NIGHT, "rewardEnabled"], true)
                 .then(|| int("rewardTier", 3, 1, 3) as u8),
@@ -488,6 +488,12 @@ impl RoomState {
                 enabled: true,
             }, StageMutatorEntry {
                 id: "blind_box".into(),
+                base_weight: 100.0,
+                min_stage: 1,
+                max_stage: 100,
+                enabled: true,
+            }, StageMutatorEntry {
+                id: COLUMN_LIKE_YOU_SEE_EM.into(),
                 base_weight: 100.0,
                 min_stage: 1,
                 max_stage: 100,
@@ -1391,10 +1397,19 @@ impl RoomState {
             );
             let giant_toss_arena = run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA);
             let full_pool = run.mutators.active_mutator_id() == Some(FULL_POOL);
+            let column_mode = run.mutators.active_mutator_id() == Some(COLUMN_LIKE_YOU_SEE_EM);
             if full_pool {
                 stage_cfg.map = StageMap::Pool;
             }
-            run.waves = generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool, run.mutators.active_mutator_id() == Some(SNOW_SKATING), &mut rng, &self.game_config);
+            if column_mode {
+                stage_cfg.map = StageMap::Roof;
+            }
+            let lightning_night = run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT);
+            run.waves = if column_mode {
+                generate_column_waves(&mut rng, &self.game_config)
+            } else {
+                generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool, run.mutators.active_mutator_id() == Some(SNOW_SKATING), lightning_night, &mut rng, &self.game_config)
+            };
             run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
             run.enemy_hex_vote = None;
             if run.active_enemy_hexes.contains(&"steel_reinforcement") {
@@ -1420,7 +1435,7 @@ impl RoomState {
                 run.boss = None;
                 run.last_boss_tick = None;
             }
-            let yeti_event = if is_boss_stage || giant_toss_arena || full_pool {
+            let yeti_event = if is_boss_stage || giant_toss_arena || full_pool || column_mode {
                 None
             } else {
                 roll_yeti_event(

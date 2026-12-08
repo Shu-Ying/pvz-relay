@@ -52,10 +52,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
             jq -e --arg tag "$RELEASE_TAG" --arg sha "$(git rev-parse HEAD)" '
               .event == "push" and .head_branch == $tag and .head_sha == $sha and
-              (.path | split("@")[0]) == ".github/workflows/ci-release.yml" and .status == "completed"
+              (.path | split("@")[0]) == ".github/workflows/ci-release.yml" and
+              .status == "completed" and .conclusion == "success"
             ' > /dev/null
-          # Use the dispatch commit's transfer script with the original tag's build sources.
-          git show "$GITHUB_SHA:Tools/Scripts/Transfer-Release-Mirror.sh" > Tools/Scripts/Transfer-Release-Mirror.sh
+          # Keep the transfer and deployment scripts paired when retrying an older tag.
+          for script in Transfer-Release-Mirror.sh Publish-Release-Mirror.ps1; do
+            git show "$GITHUB_SHA:Tools/Scripts/$script" > "Tools/Scripts/$script"
+          done
           if [[ ! -f config/release-chinese-source.json ]]; then
             git show "$GITHUB_SHA:config/release-chinese-source.json" > "$RUNNER_TEMP/retry-chinese-source.json"
           fi
@@ -247,6 +250,9 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_RELEASES_DIR: ${{ secrets.DEPLOY_RELEASES_DIR }}
           DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
+          DEPLOY_SERVER_SERVICE: ${{ secrets.DEPLOY_SERVER_SERVICE }}
+          DEPLOY_SERVER_EXE_PATH: ${{ secrets.DEPLOY_SERVER_EXE_PATH }}
+          DEPLOY_AUTO_ACTIVATE: ${{ vars.DEPLOY_AUTO_ACTIVATE }}
         run: bash Tools/Scripts/Transfer-Release-Mirror.sh stage
 
       - name: Upload the staged candidate manifest
