@@ -73,7 +73,6 @@ jobs:
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
-      VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-windows-cache,readwrite
     steps:
       - uses: actions/checkout@v6
         with:
@@ -125,6 +124,7 @@ jobs:
       - name: Build the C++ client and LAN room service
         shell: pwsh
         env:
+          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-windows-cache,readwrite
           PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
