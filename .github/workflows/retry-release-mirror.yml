@@ -40,6 +40,7 @@ jobs:
     with:
       version: ${{ needs.version.outputs.value }}
       mirror: true
+      stage_only: true
       release_tag: ${{ inputs.release_tag }}
       source_run: ${{ inputs.source_run }}
     secrets: inherit

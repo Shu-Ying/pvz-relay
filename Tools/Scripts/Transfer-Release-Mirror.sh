@@ -135,7 +135,8 @@ upload() {
             put_command='put -a'
         fi
         previous=${previous:--1}
-        sftp -P "$port" "${ssh_options[@]}" -R 256 -B 262144 -b - -- "$target" \
+        # Leave room for SFTP WRITE headers under OpenSSH's 256 KiB message limit.
+        sftp -P "$port" "${ssh_options[@]}" -R 256 -B 131072 -b - -- "$target" \
             <<< "$put_command \"$source\" $remote_dir/$name" &
         upload_pid=$!
         sleep 2

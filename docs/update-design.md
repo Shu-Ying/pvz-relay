@@ -13,7 +13,7 @@
 
 ## Windows Server 部署前置条件
 
-如果旧标签的镜像暂存失败，可在 **Actions → Retry release mirror → Run workflow** 选择默认分支，填写原标签和原 **CI and Release** 的运行 ID。以 `v1.0.9` 为例，运行 ID 为 `47577729357`。补跑会校验原运行与标签提交一致，复用原运行中仍可下载的公开 APK、Windows ZIP 和服务端产物，并使用原标签的源码及中文文案。没有资源配置的旧标签会读取默认分支配置里的 `legacy_tags`，目前 `v1.0.9` 使用 `zh-CN-steam-1096-v1.zip`。未登记的更早标签仍使用各自的 `release-inputs/zh-CN-<版本>.zip`。已经暂存成功的版本可直接验收现有候选包。
+如果旧标签的镜像暂存失败，可在 **Actions → Retry release mirror → Run workflow** 选择默认分支，填写原标签和原 **CI and Release** 的运行 ID。以 `v1.0.9` 为例，运行 ID 为 `47577729357`。补跑会校验原运行与标签提交一致，仅接受已成功或仅镜像失败且公开发布已成功的原运行。补跑只暂存，不自动激活；它复用原运行中仍可下载的公开 APK、Windows ZIP 和服务端产物，并使用原标签的源码及中文文案。没有资源配置的旧标签会读取默认分支配置里的 `legacy_tags`，目前 `v1.0.9` 使用 `zh-CN-steam-1096-v1.zip`。未登记的更早标签仍使用各自的 `release-inputs/zh-CN-<版本>.zip`。已经暂存成功的版本可直接验收现有候选包。
 
 - Windows OpenSSH 需启用 SFTP 和远程命令，部署账号需能写自己的用户目录、镜像目录及正式清单父目录。SFTP 和远程命令均从该账号用户目录开始。CI 将脚本、部署参数和文件传到该账号的独立临时目录，再用短命令启动 Windows PowerShell 5.1。可使用 OpenSSH 默认的 `cmd.exe`。
 - 新流程要求部署账号通过 SSH 能运行 `python.exe --version`，版本需为 3.10 或更新。服务器端组包只用 Python 标准库。含这次组包改动的标签使用新流程，历史标签补跑沿用标签中的组包代码。

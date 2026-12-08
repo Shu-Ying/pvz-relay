@@ -15,6 +15,9 @@ on:
       source_run:
         type: string
         default: ''
+      stage_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,12 +52,23 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
-            jq -e --arg tag "$RELEASE_TAG" --arg sha "$(git rev-parse HEAD)" '
-              .event == "push" and .head_branch == $tag and .head_sha == $sha and
-              (.path | split("@")[0]) == ".github/workflows/ci-release.yml" and
-              .status == "completed" and .conclusion == "success"
-            ' > /dev/null
+          source_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          jq -e --arg tag "$RELEASE_TAG" --arg sha "$(git rev-parse HEAD)" '
+            .event == "push" and .head_branch == $tag and .head_sha == $sha and
+            (.path | split("@")[0]) == ".github/workflows/ci-release.yml" and
+            .status == "completed" and (.conclusion == "success" or .conclusion == "failure")
+          ' <<< "$source_run" > /dev/null
+          if ! jq -e '.conclusion == "success"' <<< "$source_run" > /dev/null; then
+            # Only recover a failed mirror after the original public release was verified.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?filter=latest&per_page=100" |
+              jq -e --arg mirror "Stage tagged release on the mirror / Android full APK and mirror" '
+                (.jobs | length) == .total_count and
+                (.jobs | any(.name == "Publish tagged CI artifacts" and .conclusion == "success")) and
+                (.jobs | any(.name == $mirror and .conclusion == "failure")) and
+                (.jobs | all(.status == "completed" and
+                  (.conclusion == "success" or (.name == $mirror and .conclusion == "failure"))))
+              ' > /dev/null
+          fi
           # Keep the transfer and deployment scripts paired when retrying an older tag.
           for script in Transfer-Release-Mirror.sh Publish-Release-Mirror.ps1; do
             git show "$GITHUB_SHA:Tools/Scripts/$script" > "Tools/Scripts/$script"
@@ -252,7 +266,7 @@ jobs:
           DEPLOY_VERSION_PATH: ${{ secrets.DEPLOY_VERSION_PATH }}
           DEPLOY_SERVER_SERVICE: ${{ secrets.DEPLOY_SERVER_SERVICE }}
           DEPLOY_SERVER_EXE_PATH: ${{ secrets.DEPLOY_SERVER_EXE_PATH }}
-          DEPLOY_AUTO_ACTIVATE: ${{ vars.DEPLOY_AUTO_ACTIVATE }}
+          DEPLOY_AUTO_ACTIVATE: ${{ inputs.stage_only && 'false' || vars.DEPLOY_AUTO_ACTIVATE }}
         run: bash Tools/Scripts/Transfer-Release-Mirror.sh stage
 
       - name: Upload the staged candidate manifest
