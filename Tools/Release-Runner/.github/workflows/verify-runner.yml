@@ -9,6 +9,8 @@ jobs:
   verify:
     if: github.repository == 'Shu-Ying/pvz-relay-release' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, windows, x64]
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -23,12 +25,20 @@ jobs:
             if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Container)) { throw "$name is missing or invalid." }
             Write-Host "$name is configured."
           }
+          $toolchains = rustup toolchain list --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list the installed Rust toolchains.' }
+          if ($toolchains -cnotcontains $env:RUSTUP_TOOLCHAIN) {
+            rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows Rust toolchain.' }
+          }
+          $targets = rustup target list --installed --toolchain $env:RUSTUP_TOOLCHAIN
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list the installed Rust targets.' }
+          $missingTargets = @('x86_64-pc-windows-msvc', 'aarch64-linux-android' | Where-Object { $targets -cnotcontains $_ })
+          if ($missingTargets.Count) {
+            rustup target add --toolchain $env:RUSTUP_TOOLCHAIN @missingTargets
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows and Android Rust targets.' }
+          }
           foreach ($tool in @('git', 'cmake', 'ninja', 'cargo', 'rustc', 'rustup', 'python')) {
             & $tool --version
             if ($LASTEXITCODE -ne 0) { throw "$tool failed." }
-          }
-          $targets = rustup target list --installed
-          if ($LASTEXITCODE -ne 0) { throw 'rustup target list failed.' }
-          foreach ($target in @('x86_64-pc-windows-msvc', 'aarch64-linux-android')) {
-            if ($targets -cnotcontains $target) { throw "Missing Rust target $target." }
           }

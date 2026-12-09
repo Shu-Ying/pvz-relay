@@ -70,6 +70,8 @@ jobs:
   build-and-deploy:
     needs: validate-source
     runs-on: [self-hosted, windows, x64]
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
     outputs:
       windows_url: ${{ steps.release.outputs.windows_url }}
       android_url: ${{ steps.release.outputs.android_url }}
@@ -82,6 +84,24 @@ jobs:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Prepare the Windows Rust toolchain and targets
+        shell: pwsh
+        run: |
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
+          $toolchains = rustup toolchain list --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list the installed Rust toolchains.' }
+          if ($toolchains -cnotcontains $env:RUSTUP_TOOLCHAIN) {
+            rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows Rust toolchain.' }
+          }
+          $targets = rustup target list --installed --toolchain $env:RUSTUP_TOOLCHAIN
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list the installed Rust targets.' }
+          $missingTargets = @('x86_64-pc-windows-msvc', 'aarch64-linux-android' | Where-Object { $targets -cnotcontains $_ })
+          if ($missingTargets.Count) {
+            rustup target add --toolchain $env:RUSTUP_TOOLCHAIN @missingTargets
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows and Android Rust targets.' }
+          }
 
       - name: Build Windows and Android, then publish locally
         id: release

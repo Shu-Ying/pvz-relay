@@ -1,7 +1,7 @@
 # 私有发布仓库一次性配置
 
 1. 将本目录 [`.github/workflows/release.yml`](.github/workflows/release.yml) 和 [`.github/workflows/verify-runner.yml`](.github/workflows/verify-runner.yml) 复制到 `Shu-Ying/pvz-relay-release` 根目录同名路径，提交到它的默认分支 `main`。配置两个仓库的 `main` 分支保护以及公开仓库 `v*` 标签的创建、更新和删除限制，只允许发布维护者操作。将现有 Windows Runner 从公开仓库解绑，注册到该私有仓库，沿用 `[self-hosted, windows, x64]`。私有仓库只向发布维护者开放写权限。
-2. Runner 服务账号应能执行 PowerShell 7、MSVC x64、Rust、JDK 25 和 Python 3.13，能读取本地资源 ZIP 和 Android 签名文件，能写 `C:\build-cache\pvz-relay` 与线上目录，并能启动和停止 `PvZRelayServer`。缓存和本机签名目录只给 Runner 服务账号和部署管理员所需权限。保留 Runner `.env` 的工具路径和代理。`VCPKG_ROOT` 指向包含 [baseline](../../client/vcpkg-configuration.json) 的完整、已 bootstrap 的 Git 工作副本。保留 checkout 的源码目录位置，CMake 缓存记录了源码绝对路径。
+2. Runner 服务账号应能执行 PowerShell 7、MSVC x64、`rustup`、JDK 25 和 Python 3.13，能读取本地资源 ZIP 和 Android 签名文件，能写 `C:\build-cache\pvz-relay` 与线上目录，并能启动和停止 `PvZRelayServer`。诊断和发布任务通过 `RUSTUP_TOOLCHAIN` 选择 `stable-x86_64-pc-windows-msvc`，只安装缺少的工具链和编译目标，无需设置账户默认工具链。缓存和本机签名目录只给 Runner 服务账号和部署管理员所需权限。保留 Runner `.env` 的工具路径和代理。`VCPKG_ROOT` 指向包含 [baseline](../../client/vcpkg-configuration.json) 的完整、已 bootstrap 的 Git 工作副本。保留 checkout 的源码目录位置，CMake 缓存记录了源码绝对路径。
 
 ## GitHub Secrets 和 Variables
 
