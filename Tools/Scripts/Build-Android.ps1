@@ -64,7 +64,8 @@ Push-Location -LiteralPath $android
 try {
     $env:VCPKG_ROOT = $androidVcpkg
     $env:PVZ_RELAY_RELEASE_VERSION = $releaseVersion
-    & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
+    & $gradle ':app:assembleRelease' '--max-workers=2' '--no-daemon' '--no-configuration-cache' `
+        '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
     if ($LASTEXITCODE -ne 0) {
         throw "Android build failed with exit code $LASTEXITCODE."
     }

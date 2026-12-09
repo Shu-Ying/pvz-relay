@@ -1,12 +1,16 @@
-[CmdletBinding(DefaultParameterSetName = 'Activate')]
+#Requires -Version 7.0
+[CmdletBinding()]
 param(
-    [Parameter(Mandatory, ParameterSetName = 'Stage')][switch]$Stage,
-    [Parameter(ParameterSetName = 'Stage')][switch]$AutoActivate,
-    [Parameter(Mandatory, ParameterSetName = 'Activate')][string]$Version,
-    [Parameter(Mandatory, ParameterSetName = 'Activate')][string]$ReleasesDir,
-    [Parameter(Mandatory, ParameterSetName = 'Activate')][string]$VersionPath,
-    [Parameter(Mandatory, ParameterSetName = 'Activate')][string]$ExpectedCurrent,
-    [Parameter(Mandatory, ParameterSetName = 'Activate')][switch]$VerifiedWindowsAndroid
+    [Parameter(Mandatory)][string]$StagingDirectory,
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][uint32]$Protocol,
+    [Parameter(Mandatory)][AllowEmptyString()][string]$Changelog,
+    [Parameter(Mandatory)][string]$SourceSha,
+    [bool]$DryRun = $true,
+    [bool]$SyncGameConfig = $true,
+    [Parameter(Mandatory)][string]$ReleasesDir,
+    [Parameter(Mandatory)][string]$ServerDir,
+    [Parameter(Mandatory)][string]$ServiceName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,8 +20,6 @@ $versionPattern = '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*
 $windowsName = 'pvz-relay-windows-x64-full.zip'
 $androidName = 'pvz-relay-android-arm64-v8a-full.apk'
 $serverName = 'pvz-relay-server-windows-x64.exe'
-$linuxServerName = 'pvz-relay-server-linux-x64'
-$provenanceName = 'mirror-provenance.json'
 
 function Read-JsonFile([string]$Path) {
     Get-Content -LiteralPath $Path -Encoding UTF8 -Raw | ConvertFrom-Json
@@ -65,21 +67,6 @@ function Get-ManifestFields($Manifest) {
     } | ConvertTo-Json -Depth 3 -Compress
 }
 
-function Read-Provenance([string]$Directory, $Manifest) {
-    $provenance = Read-JsonFile (Join-Path $Directory $provenanceName)
-    if ($provenance.version -cne $Version -or $provenance.protocol -cne $Manifest.min_protocol -or
-        $provenance.commit -cnotmatch '\A[0-9a-f]{40}\z' -or
-        $provenance.assets.$windowsName -cne $Manifest.windows.sha256 -or
-        $provenance.assets.$androidName -cne $Manifest.android.sha256) {
-        throw "Provenance does not match the candidate: $Directory"
-    }
-    Assert-Hash (Join-Path $Directory $serverName) $provenance.assets.$serverName
-    if ($Stage -or $provenance.assets.PSObject.Properties[$linuxServerName]) {
-        Assert-Hash (Join-Path $Directory $linuxServerName) $provenance.assets.$linuxServerName
-    }
-    $provenance
-}
-
 function Publish-File([string]$Source, [string]$RelativePath, [string]$Expected) {
     $destination = Join-Path $ReleasesDir $RelativePath
     if (-not [IO.File]::Exists($destination)) {
@@ -101,52 +88,25 @@ function Read-WebJson($Response) {
     [Text.Encoding]::UTF8.GetString($Response.RawContentStream.ToArray()) | ConvertFrom-Json
 }
 
-function Save-PublicAsset([uri]$Uri, [string]$Path) {
-    for ($redirects = 0; $redirects -le 2; $redirects++) {
-        if ($Uri.Scheme -ne 'https' -or $Uri.Host -ine 'pvz.diuse.work' -or
-            -not $Uri.IsDefaultPort -or $Uri.UserInfo) {
-            throw "Release download must stay on $origin."
-        }
-        # Inspect Location before sending a request to the next hop.
-        $request = [Net.WebRequest]::CreateHttp($Uri)
-        $request.AllowAutoRedirect = $false
-        $request.Timeout = 600000
-        $request.ReadWriteTimeout = 600000
-        $response = $request.GetResponse()
-        try {
-            $status = [int]$response.StatusCode
-            if ($status -eq 200 -and $response.ResponseUri.Host -ieq 'pvz.diuse.work') {
-                $output = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
-                try { $response.GetResponseStream().CopyTo($output) } finally { $output.Dispose() }
-                return
-            }
-            $location = $response.Headers['Location']
-            if ($status -notin @(301, 302, 303, 307, 308) -or -not $location -or $redirects -eq 2) {
-                throw "Unexpected HTTP $status or too many redirects downloading $Uri."
-            }
-            $Uri = [uri]::new($Uri, $location)
-        } finally {
-            $response.Dispose()
-        }
-    }
-}
-
-function Assert-PublicHealth([uint32]$Protocol, [int]$Timeout) {
+function Get-PublicHealth([int]$Timeout) {
     $response = Invoke-WebRequest -Uri "$origin/health" -UseBasicParsing -MaximumRedirection 0 `
         -TimeoutSec $Timeout -Headers @{ 'Cache-Control' = 'no-cache' }
     $health = Read-WebJson $response
-    if ($response.StatusCode -ne 200 -or $health.status -cne 'ok' -or
-        $health.release_version -cne $Version -or $health.protocol_version -ne $Protocol) {
-        throw "Public /health is not serving $Version with protocol $Protocol."
+    if ($response.StatusCode -ne 200 -or $health.status -cne 'ok' -or $health.protocol_version -lt 1) {
+        throw 'Public /health is not healthy.'
     }
+    $health
 }
 
-function Wait-PublicHealth([uint32]$Protocol) {
+function Wait-PublicHealth([uint32]$Protocol, $ExpectedVersion) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         try {
             $timeout = [Math]::Max(1, [Math]::Min(5, 30 - [int]$timer.Elapsed.TotalSeconds))
-            Assert-PublicHealth $Protocol $timeout
+            $health = Get-PublicHealth $timeout
+            if ($health.release_version -cne $ExpectedVersion -or $health.protocol_version -ne $Protocol) {
+                throw "Public /health is not serving $ExpectedVersion with protocol $Protocol."
+            }
             return
         } catch {
             $lastError = $_
@@ -154,6 +114,15 @@ function Wait-PublicHealth([uint32]$Protocol) {
         if ($timer.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Seconds 1 }
     } while ($timer.Elapsed.TotalSeconds -lt 30)
     throw "Public /health did not become ready within 30 seconds. $lastError"
+}
+
+function Assert-PublicDownload([string]$Url, [long]$Length) {
+    $response = Invoke-WebRequest -Uri $Url -Method Head -MaximumRedirection 0 -TimeoutSec 20 `
+        -Headers @{ 'Accept-Encoding' = 'identity' }
+    $size = @($response.Headers['Content-Length']) -join ''
+    if ($response.StatusCode -ne 200 -or $size -cnotmatch '\A[0-9]+\z' -or [long]$size -ne $Length) {
+        throw "Public asset is unavailable or its length differs from staging: $Url"
+    }
 }
 
 function Stop-RelayService([string]$Name) {
@@ -193,241 +162,174 @@ function Assert-PublicManifest($Expected, [uint32]$Protocol) {
     }
 }
 
-if ($Stage) {
-    $settings = Read-JsonFile (Join-Path $PSScriptRoot 'deploy.json')
-    $Version = $settings.version
-    $ReleasesDir = $settings.releases_dir
-    $VersionPath = $settings.version_path
-}
-if ($Version -cnotmatch $versionPattern) { throw 'Expected a release version such as 1.0.3 or 1.0.3-rc.1.' }
-if ($ReleasesDir -notmatch '^[A-Z]:[\\/]' -or $VersionPath -notmatch '^[A-Z]:[\\/]') {
-    throw 'Mirror and manifest paths must be absolute Windows drive paths.'
-}
-$ReleasesDir = [IO.Path]::GetFullPath($ReleasesDir)
-$VersionPath = [IO.Path]::GetFullPath($VersionPath)
-$stateDir = [IO.Path]::GetDirectoryName($VersionPath)
-$channel = if ($Version.Contains('-')) { 'rc' } else { 'stable' }
-$candidateRoot = Join-Path $stateDir "releases\$channel"
-$candidate = Join-Path $candidateRoot $Version
-
-$lock = $null
-$lockPath = Join-Path ([IO.Directory]::CreateDirectory($stateDir).FullName) 'release.lock'
-for ($attempt = 0; $attempt -lt 60; $attempt++) {
-    try {
-        $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
-        break
-    } catch [IO.IOException] {
-        if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32 -or $attempt -eq 59) { throw }
-        Start-Sleep -Seconds 1
-    }
-}
-
-$transaction = $null
-$serverIncoming = $null
-try {
-    $source = if ($Stage) { $PSScriptRoot } else { $candidate }
-    if ($Stage -and $settings.assemble_windows -eq $true) {
-        $python = Get-Command python.exe -CommandType Application -ErrorAction Stop
-        & $python.Source (Join-Path $source 'Package-Release-Mirror.py') assemble-windows $source
-        if ($LASTEXITCODE -ne 0) {
-            throw "Windows package assembly failed (Python exit code $LASTEXITCODE)."
+function Wait-ServerExit([string]$Path) {
+    $name = [IO.Path]::GetFileName($Path)
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        $running = Get-CimInstance Win32_Process -Filter "Name = '$name'" | Where-Object {
+            -not $_.ExecutablePath -or $_.ExecutablePath -ieq $Path
         }
-    }
-    $manifestPath = Join-Path $source 'version.json'
-    $manifest = Read-Manifest $manifestPath
-    $provenance = Read-Provenance $source $manifest
-    $windowsPath = Join-Path $Version "$($manifest.windows.sha256)\$windowsName"
-    $androidPath = Join-Path $Version "$($manifest.android.sha256)\$androidName"
-
-    if ($Stage) {
-        $windowsSource = Join-Path $source $windowsName
-        $androidSource = Join-Path $source $androidName
-        Assert-Hash $windowsSource $manifest.windows.sha256
-        Assert-Hash $androidSource $manifest.android.sha256
-        if ([IO.Directory]::Exists($candidate)) {
-            $stagedManifest = Read-Manifest (Join-Path $candidate 'version.json')
-            $stagedProvenance = Read-Provenance $candidate $stagedManifest
-            if ((Get-ManifestFields $stagedManifest) -cne (Get-ManifestFields $manifest) -or
-                $stagedProvenance.commit -cne $provenance.commit -or
-                $stagedProvenance.assets.$serverName -cne $provenance.assets.$serverName -or
-                $stagedProvenance.assets.$linuxServerName -cne $provenance.assets.$linuxServerName) {
-                throw "Existing candidate differs: $candidate"
-            }
-        }
-        Publish-File $windowsSource $windowsPath $manifest.windows.sha256
-        Publish-File $androidSource $androidPath $manifest.android.sha256
-        if (-not [IO.Directory]::Exists($candidate)) {
-            $pending = Join-Path $candidateRoot ('.incoming-' + [guid]::NewGuid().ToString('N'))
-            [IO.Directory]::CreateDirectory($pending) | Out-Null
-            try {
-                foreach ($name in @('version.json', $provenanceName, $serverName, $linuxServerName)) {
-                    [IO.File]::Copy((Join-Path $source $name), (Join-Path $pending $name))
-                }
-                Assert-Hash (Join-Path $pending $serverName) $provenance.assets.$serverName
-                Assert-Hash (Join-Path $pending $linuxServerName) $provenance.assets.$linuxServerName
-                [IO.File]::WriteAllText((Join-Path $pending 'server.sha256'), $provenance.assets.$serverName + "`n")
-                [IO.Directory]::Move($pending, $candidate)
-            } finally {
-                if ([IO.Directory]::Exists($pending)) {
-                    foreach ($name in @('version.json', $provenanceName, $serverName, $linuxServerName, 'server.sha256')) {
-                        [IO.File]::Delete((Join-Path $pending $name))
-                    }
-                    [IO.Directory]::Delete($pending)
-                }
-            }
-        }
-        Write-Output "Staged $channel release $Version at $candidate"
-        if (-not $AutoActivate -or $channel -ne 'stable') { return }
-        if ([string]::IsNullOrWhiteSpace($settings.server_service) -or
-            [string]::IsNullOrWhiteSpace($settings.server_exe_path)) {
-            Write-Output 'Auto-activation skipped. Configure both server_service and server_exe_path.'
+        if (-not $running) {
+            Wait-ExecutableUnlock $Path
             return
         }
+        Start-Sleep -Seconds 1
     }
+    throw "The server process at '$Path' did not exit."
+}
 
-    $currentManifest = $null
-    $currentVersion = 'none'
-    $hadManifest = [IO.File]::Exists($VersionPath)
-    if ($hadManifest) {
-        $currentManifest = Read-JsonFile $VersionPath
-        $currentVersion = $currentManifest.latest_version
-    }
-    if ($AutoActivate) {
-        if ($hadManifest) {
-            if ($currentVersion -isnot [string] -or $currentVersion -cnotmatch $versionPattern) {
-                throw 'Invalid current latest_version.'
-            }
-            if ([version]$Version -lt [version]($currentVersion.Split('-')[0])) {
-                Write-Warning "Auto-activation skipped. $Version is older than the active release $currentVersion."
-                return
-            }
-        }
-        $serverService = $settings.server_service
-        $configuredExe = $settings.server_exe_path
-        if ($serverService -isnot [string] -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($serverService)) {
-            throw 'server_service must be an exact Windows service name.'
-        }
-        if ($configuredExe -isnot [string] -or $configuredExe -notmatch '\A[A-Z]:[\\/]' -or
-            $configuredExe.Substring(2) -match '[<>:"|?*\x00-\x1f]' -or
-            $configuredExe -notmatch '\.exe\z') {
-            throw 'server_exe_path must be an absolute Windows drive path to an .exe file.'
-        }
-        $serverExe = [IO.Path]::GetFullPath($configuredExe)
-        if (-not [IO.File]::Exists($serverExe)) { throw "Online server executable was not found: $serverExe" }
-        $serverBackup = "$serverExe.bak"
-        if (Test-Path -LiteralPath $serverBackup) { throw "Resolve the existing server backup before publishing: $serverBackup" }
-        $serverIncoming = "$serverExe.$([guid]::NewGuid().ToString('N')).incoming"
+function Install-PendingFile([string]$Pending, [string]$Destination) {
+    if ([IO.File]::Exists($Destination)) {
+        [IO.File]::Replace($Pending, $Destination, [Management.Automation.Language.NullString]::Value)
     } else {
-        if ($channel -ne 'stable' -or -not $VerifiedWindowsAndroid) {
-            throw 'Activate a stable release after verifying Windows and Android room play.'
-        }
-        if ($ExpectedCurrent -cne 'none' -and $ExpectedCurrent -cnotmatch $versionPattern) {
-            throw 'Provide the expected current manifest version or none.'
-        }
-        if ($currentVersion -cne $ExpectedCurrent -and $currentVersion -cne $Version) {
-            throw "Unexpected active manifest version: $currentVersion"
-        }
-    }
-    Assert-Hash (Join-Path $ReleasesDir $windowsPath) $manifest.windows.sha256
-    Assert-Hash (Join-Path $ReleasesDir $androidPath) $manifest.android.sha256
-
-    $transaction = Join-Path $stateDir ('.activate-' + [guid]::NewGuid().ToString('N'))
-    [IO.Directory]::CreateDirectory($transaction) | Out-Null
-    $download = Join-Path $transaction 'download'
-    $next = Join-Path $transaction 'next'
-    $previous = Join-Path $transaction 'previous'
-    $failed = Join-Path $transaction 'failed'
-    $serviceTouched = $false
-    $manifestInstalled = $false
-    try {
-        foreach ($asset in @($manifest.windows, $manifest.android)) {
-            Save-PublicAsset $asset.url $download
-            Assert-Hash $download $asset.sha256
-            [IO.File]::Delete($download)
-        }
-        [IO.File]::Copy($manifestPath, $next)
-        if ($AutoActivate) {
-            $candidateServer = Join-Path $candidate $serverName
-            $serverHash = $provenance.assets.$serverName
-            Assert-Hash $candidateServer $serverHash
-            [IO.File]::Copy($candidateServer, $serverIncoming)
-            Assert-Hash $serverIncoming $serverHash
-            $serviceTouched = $true
-            Stop-RelayService $serverService
-            Wait-ExecutableUnlock $serverExe
-            [IO.File]::Replace($serverIncoming, $serverExe, $serverBackup)
-            Start-Service -Name $serverService
-            Wait-PublicHealth $manifest.min_protocol
-        } else {
-            Assert-PublicHealth $manifest.min_protocol 15
-        }
-        Assert-PublicManifest $currentManifest $manifest.min_protocol
-        if ($hadManifest) {
-            [IO.File]::Replace($next, $VersionPath, $previous)
-        } else {
-            [IO.File]::Move($next, $VersionPath)
-        }
-        $manifestInstalled = $true
-        Assert-PublicManifest $manifest $manifest.min_protocol
-    } catch {
-        $activationError = $_
-        $rollbackErrors = @()
-        if ($manifestInstalled -or [IO.File]::Exists($previous)) {
-            try {
-                if ($hadManifest -and [IO.File]::Exists($VersionPath)) {
-                    [IO.File]::Replace($previous, $VersionPath, $failed)
-                } elseif ($hadManifest) {
-                    [IO.File]::Move($previous, $VersionPath)
-                } else {
-                    [IO.File]::Delete($VersionPath)
-                }
-                Write-Output 'Restored the previous manifest state.'
-            } catch {
-                $rollbackErrors += "Could not restore the manifest. Check $transaction. $_"
-            }
-        }
-        if ($serviceTouched) {
-            try {
-                if ([IO.File]::Exists($serverBackup)) {
-                    Stop-RelayService $serverService
-                    if ([IO.File]::Exists($serverExe)) {
-                        Wait-ExecutableUnlock $serverExe
-                        [IO.File]::Replace($serverBackup, $serverExe, [System.Management.Automation.Language.NullString]::Value)
-                    } else {
-                        [IO.File]::Move($serverBackup, $serverExe)
-                    }
-                } else {
-                    $service = Get-Service -Name $serverService
-                    if ($service.Status -eq 'StopPending') {
-                        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-                    }
-                }
-                Start-Service -Name $serverService
-                (Get-Service -Name $serverService).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-                Write-Output "Restored the previous executable and started $serverService."
-            } catch {
-                $rollbackErrors += "Could not recover $serverService. Check $serverExe and $serverBackup. $_"
-            }
-        }
-        if ($rollbackErrors.Count) { throw "Activation failed. $activationError $($rollbackErrors -join ' ')" }
-        throw
-    }
-    $backups = @($previous)
-    if ($AutoActivate) { $backups += $serverBackup }
-    foreach ($backup in $backups) {
-        try { [IO.File]::Delete($backup) } catch { Write-Warning "Could not remove backup ${backup}. $_" }
-    }
-    Write-Output "Activated stable release $Version with protocol $($manifest.min_protocol)"
-} finally {
-    try {
-        if ($serverIncoming) { [IO.File]::Delete($serverIncoming) }
-        if ($transaction -and [IO.Directory]::Exists($transaction)) {
-            foreach ($file in @($download, $next, $failed)) { [IO.File]::Delete($file) }
-            if (-not [IO.File]::Exists($previous)) { [IO.Directory]::Delete($transaction) }
-        }
-    } catch {
-        Write-Warning "Could not remove temporary activation files. $_"
-    } finally {
-        $lock.Dispose()
+        [IO.File]::Move($Pending, $Destination)
     }
 }
+
+function Restore-PreviousFile($File) {
+    if ($File.HadFile) {
+        [IO.File]::Copy($File.Backup, $File.Pending, $true)
+        Install-PendingFile $File.Pending $File.Destination
+    } else {
+        [IO.File]::Delete($File.Destination)
+    }
+}
+
+function Write-ReleaseJson([string]$Path, $Document) {
+    $text = ($Document | ConvertTo-Json -Depth 5) + "`n"
+    [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
+}
+
+if ($Version -cnotmatch $versionPattern -or $SourceSha -cnotmatch '\A[0-9a-f]{40}\z' -or $Protocol -eq 0) {
+    throw 'Invalid release version, protocol or source commit.'
+}
+
+$assets = [ordered]@{}
+foreach ($name in @($windowsName, $androidName, $serverName, 'game_config.json')) {
+    $path = Join-Path $StagingDirectory $name
+    if ((Get-Item -LiteralPath $path).Length -eq 0) { throw "Empty release file: $path" }
+    $assets[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+$notes = [regex]::Match($Changelog, '\A(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]){0,8000}').Value
+$manifest = [ordered]@{
+    latest_version = $Version
+    min_protocol = $Protocol
+    changelog = $notes
+    windows = [ordered]@{ url = "$origin/releases/$Version/$($assets[$windowsName])/$windowsName"; sha256 = $assets[$windowsName] }
+    android = [ordered]@{ url = "$origin/releases/$Version/$($assets[$androidName])/$androidName"; sha256 = $assets[$androidName] }
+}
+$stagedManifest = Join-Path $StagingDirectory 'version.json'
+Write-ReleaseJson $stagedManifest $manifest
+$manifest = Read-Manifest $stagedManifest
+Write-ReleaseJson (Join-Path $StagingDirectory 'mirror-provenance.json') ([ordered]@{
+    commit = $SourceSha; version = $Version; protocol = $Protocol; assets = $assets
+})
+Write-Host "Windows SHA-256: $($manifest.windows.sha256)"
+Write-Host "Android SHA-256: $($manifest.android.sha256)"
+Write-Host "Staged manifest: $stagedManifest"
+if ($DryRun) { return }
+
+$ReleasesDir = [IO.Path]::GetFullPath($ReleasesDir)
+$ServerDir = [IO.Path]::GetFullPath($ServerDir)
+$serverExe = Join-Path $ServerDir 'pvz-relay-server.exe'
+$configPath = Join-Path $ServerDir 'game_config.json'
+$versionPath = Join-Path $ReleasesDir 'version.json'
+if (-not [IO.File]::Exists($serverExe)) { throw "The deployed server executable is missing: $serverExe" }
+if ([Management.Automation.WildcardPattern]::ContainsWildcardCharacters($ServiceName)) { throw 'An exact service name is required.' }
+$service = Get-Service -Name $ServiceName -ErrorAction Stop
+$oldManifest = if ([IO.File]::Exists($versionPath)) { Read-JsonFile $versionPath }
+if ($oldManifest) {
+    $oldVersion = $oldManifest.latest_version
+    if ($oldVersion -cnotmatch $versionPattern) { throw 'The existing manifest has an invalid version.' }
+    $oldBase = [version]($oldVersion.Split('-')[0])
+    $newBase = [version]($Version.Split('-')[0])
+    if ($newBase -lt $oldBase -or ($newBase -eq $oldBase -and $Version.Contains('-') -and -not $oldVersion.Contains('-'))) {
+        throw "Release $Version would replace the active $oldVersion with an older version."
+    }
+}
+$oldHealth = if ($service.Status -eq 'Running') { Get-PublicHealth 15 }
+if ($oldHealth) { Assert-PublicManifest $oldManifest $oldHealth.protocol_version }
+
+Publish-File (Join-Path $StagingDirectory $windowsName) "$Version/$($manifest.windows.sha256)/$windowsName" $manifest.windows.sha256
+Publish-File (Join-Path $StagingDirectory $androidName) "$Version/$($manifest.android.sha256)/$androidName" $manifest.android.sha256
+Assert-PublicDownload $manifest.windows.url (Get-Item -LiteralPath (Join-Path $StagingDirectory $windowsName)).Length
+Assert-PublicDownload $manifest.android.url (Get-Item -LiteralPath (Join-Path $StagingDirectory $androidName)).Length
+
+$stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
+$id = [guid]::NewGuid().ToString('N')
+$files = @(
+    @{ Name = $serverName; Destination = $serverExe; Hash = $assets[$serverName] }
+    if ($SyncGameConfig) { @{ Name = 'game_config.json'; Destination = $configPath; Hash = $assets['game_config.json'] } }
+    @{ Name = 'version.json'; Destination = $versionPath; Hash = (Get-FileHash -LiteralPath $stagedManifest -Algorithm SHA256).Hash.ToLowerInvariant() }
+)
+$touchedService = $false
+$installed = [Collections.Generic.List[hashtable]]::new()
+try {
+    foreach ($file in $files) {
+        $file.Pending = "$($file.Destination).$id.tmp"
+        $file.Backup = "$($file.Destination).bak_$stamp"
+        $file.HadFile = [IO.File]::Exists($file.Destination)
+        [IO.File]::Copy((Join-Path $StagingDirectory $file.Name), $file.Pending)
+        Assert-Hash $file.Pending $file.Hash
+    }
+    # Stage and hash the new files before taking the service offline.
+    $touchedService = $true
+    Stop-RelayService $ServiceName
+    Wait-ServerExit $serverExe
+    foreach ($file in $files | Where-Object { $_.Name -ne 'version.json' }) {
+        if ($file.HadFile) { [IO.File]::Copy($file.Destination, $file.Backup) }
+        Install-PendingFile $file.Pending $file.Destination
+        $installed.Add($file)
+    }
+    Start-Service -Name $ServiceName
+    (Get-Service -Name $ServiceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    Wait-PublicHealth $Protocol $Version
+
+    $manifestFile = $files[-1]
+    if ($manifestFile.HadFile) { [IO.File]::Copy($versionPath, $manifestFile.Backup) }
+    Install-PendingFile $manifestFile.Pending $manifestFile.Destination
+    $installed.Add($manifestFile)
+    Assert-PublicManifest $manifest $Protocol
+} catch {
+    $deploymentError = $_
+    $rollbackErrors = [Collections.Generic.List[string]]::new()
+    $stopped = $false
+    if ($touchedService) {
+        try {
+            Stop-RelayService $ServiceName
+            Wait-ServerExit $serverExe
+            $stopped = $true
+        } catch { $rollbackErrors.Add("Could not stop the service for rollback: $_") }
+    }
+    for ($index = $installed.Count - 1; $index -ge 0; $index--) {
+        $file = $installed[$index]
+        try {
+            if ($file.Name -eq 'version.json' -or $stopped) { Restore-PreviousFile $file }
+        } catch { $rollbackErrors.Add("Could not restore '$($file.Destination)' from '$($file.Backup)': $_") }
+    }
+    if ($stopped) {
+        try {
+            Start-Service -Name $ServiceName
+            (Get-Service -Name $ServiceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+            if ($oldHealth) {
+                Wait-PublicHealth $oldHealth.protocol_version $oldHealth.release_version
+                Assert-PublicManifest $oldManifest $oldHealth.protocol_version
+            }
+            Write-Host "Restarted $ServiceName after rollback."
+        } catch { $rollbackErrors.Add("Could not restart $ServiceName after rollback: $_") }
+    }
+    if ($rollbackErrors.Count) { throw "Release failed: $deploymentError`n$($rollbackErrors -join "`n")" }
+    throw
+} finally {
+    foreach ($file in $files) {
+        if ($file.Pending) {
+            try { [IO.File]::Delete($file.Pending) } catch { Write-Warning "Could not clean '$($file.Pending)': $_" }
+        }
+    }
+}
+
+if ($env:GITHUB_OUTPUT) {
+    "windows_url=$($manifest.windows.url)", "android_url=$($manifest.android.url)" |
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+}
+Write-Host "Published $Version and restarted $ServiceName."

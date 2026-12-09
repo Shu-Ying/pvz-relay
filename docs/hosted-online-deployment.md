@@ -4,7 +4,7 @@
 
 ## 下载或构建
 
-从 GitHub Releases 或对应的 **CI and Release** 运行下载 `pvz-relay-server-windows-x64.exe` 或 `pvz-relay-server-linux-x64`。本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。部署时可分别改名为 `pvz-relay-server.exe` 或 `pvz-relay-server`。Linux 下载后执行 `chmod +x ./pvz-relay-server`。如果目标 Linux 的系统库版本与 CI 产物不兼容，在目标发行版上从源码构建。 [CI 产物与下载位置](ci-release-plan.md#ci-产物)
+私有发布 Runner 的 staging 提供 `pvz-relay-server-windows-x64.exe`，本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。部署时将其改名为 `pvz-relay-server.exe`。Linux 服务端可在目标发行版从源码构建。 [CI 产物位置](ci-release-plan.md#ci-产物)
 
 从仓库根目录在 Windows PowerShell 执行以下命令。使用 MSVC x64 工具链，独立 EXE 使用静态 CRT。
 
@@ -38,7 +38,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 
 | 配置项 | 含义 |
 | --- | --- |
-| `version_file` | 项目主服应填正式更新清单的绝对路径，例如 Windows 上的 `D:/pvz-relay-server/version.json` 或 Linux 上的 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
+| `version_file` | 项目主服填正式清单的绝对路径。私有 Windows Runner 使用 `C:/Users/Administrator/Desktop/PVZ/releases/version.json`，Linux 示例为 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
@@ -67,11 +67,11 @@ relay-test.example.com {
 
 将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
 
-如果项目镜像由同一台 Windows Server 上的 Caddy 提供，在正式站点块添加以下路由。根目录对应 `DEPLOY_RELEASES_DIR`，Caddy 服务账号需要读取该目录。 [完整包分发与推广](update-design.md)
+如果项目镜像由同一台 Windows Server 上的 Caddy 提供，在正式站点块添加以下路由，Caddy 服务账号需要读取该目录。 [完整包分发与推广](update-design.md)
 
 ```caddyfile
 handle_path /releases/* {
-    root * D:/pvz-web/releases
+    root * C:/Users/Administrator/Desktop/PVZ/releases
     file_server
 }
 ```

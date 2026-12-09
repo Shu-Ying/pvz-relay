@@ -1,7 +1,11 @@
 [CmdletBinding(DefaultParameterSetName = 'All')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'ResourcesOnly')][switch]$ResourcesOnly,
-    [Parameter(Mandatory, ParameterSetName = 'WindowsOnly')][switch]$WindowsOnly
+    [Parameter(Mandatory, ParameterSetName = 'WindowsOnly')][switch]$WindowsOnly,
+    [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$PreparedResources,
+    [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$StagingDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$NativeBuildRoot,
+    [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$Python
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,8 +15,9 @@ if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-
     throw 'VERSION must contain a single release version, for example 1.0.2 or 1.0.2-rc.1.'
 }
 
-$resourceDir = Join-Path $root 'local\zh-CN'
-& (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir
+$runnerBuild = $PSCmdlet.ParameterSetName -eq 'Runner'
+$resourceDir = if ($runnerBuild) { $PreparedResources } else { Join-Path $root 'local\zh-CN' }
+if (-not $runnerBuild) { & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir }
 $requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
 foreach ($relativePath in $requiredResources) {
     $resource = Join-Path $resourceDir $relativePath
@@ -30,7 +35,7 @@ $windowsResources = @((Join-Path $resourceDir 'main.pak'), (Join-Path $resourceD
 $resourceFiles = @(Get-Item -LiteralPath $windowsResources[0]) +
     @(Get-ChildItem -LiteralPath $windowsResources[1..2] -Recurse -File)
 
-$release = Join-Path $root 'release'
+$release = if ($runnerBuild) { $StagingDirectory } else { Join-Path $root 'release' }
 $resourcesName = "zh-CN-$version.zip"
 $resourcesZip = Join-Path $release $resourcesName
 
@@ -49,7 +54,7 @@ function Assert-BundledResources($archive, $packageName) {
 }
 
 New-Item -ItemType Directory -Path $release -Force | Out-Null
-if (-not $WindowsOnly) {
+if (-not $WindowsOnly -and -not $runnerBuild) {
     $temporaryResourcesZip = Join-Path $release ('.resources-' + [Guid]::NewGuid().ToString('N') + '.zip')
     try {
         Compress-Archive -LiteralPath $windowsResources -DestinationPath $temporaryResourcesZip
@@ -116,8 +121,11 @@ if (-not $WindowsOnly) {
     }
 }
 
-$windows = Join-Path $root 'build\windows\Release'
-& (Join-Path $PSScriptRoot 'Build-Windows.ps1') -Configuration Release
+$windowsBuild = if ($runnerBuild) { Join-Path $NativeBuildRoot 'windows' } else { Join-Path $root 'build\windows' }
+$windows = Join-Path $windowsBuild 'Release'
+$windowsOptions = @{}
+if ($runnerBuild) { $windowsOptions = @{ BuildDirectory = $windowsBuild; ParallelJobs = 2; UsePreparedResources = $true } }
+& (Join-Path $PSScriptRoot 'Build-Windows.ps1') -Configuration Release @windowsOptions
 
 if (-not $WindowsOnly) {
     $windowsVcpkg = $env:VCPKG_ROOT
@@ -126,7 +134,14 @@ if (-not $WindowsOnly) {
     try {
         $env:VCPKG_ROOT = $androidVcpkg
         $env:PVZ_RELAY_RELEASE_VERSION = $version
-        & $gradle ':app:assembleRelease' '--no-daemon' '--no-configuration-cache' '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
+        $runnerGradleOptions = @()
+        if ($runnerBuild) {
+            $runnerGradleOptions = @('--init-script', (Join-Path $PSScriptRoot 'release-android.init.gradle'),
+                "-PpvzNativeBuildRoot=$NativeBuildRoot", '--build-cache',
+                '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz')
+        }
+        & $gradle ':app:assembleRelease' '--max-workers=2' '--no-daemon' '--no-configuration-cache' `
+            '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir" @runnerGradleOptions
         if ($LASTEXITCODE -ne 0) {
             throw "Android build failed with exit code $LASTEXITCODE."
         }
@@ -154,8 +169,36 @@ $windowsFiles += @(
     (Join-Path $root 'LICENSE')
     (Join-Path $root 'COPYING')
 )
+$windowsModAssets = Join-Path $windows 'mod_assets'
 $windowsName = "pvz-windows-$version.zip"
 $serverName = "pvz-relay-server-windows-x64-$version.exe"
+if ($runnerBuild) {
+    $windowsName = 'pvz-relay-windows-x64-full.zip'
+    $serverName = 'pvz-relay-server-windows-x64.exe'
+    # Keep the client framework and vcpkg dependency notices from the published ZIP.
+    $licenses = New-Item -ItemType Directory -Path (Join-Path $release 'LICENSES')
+    Copy-Item -LiteralPath (Join-Path $root 'client/src/SexyAppFramework/LICENSE') `
+        -Destination (Join-Path $licenses.FullName 'SexyAppFramework.txt')
+    foreach ($package in (Get-ChildItem (Join-Path $windowsBuild 'vcpkg_installed/x64-windows-static/share') -Directory)) {
+        $copyright = Join-Path $package.FullName 'copyright'
+        if (Test-Path -LiteralPath $copyright -PathType Leaf) {
+            Copy-Item -LiteralPath $copyright -Destination (Join-Path $licenses.FullName "$($package.Name).txt")
+        }
+    }
+    $windowsFiles += $licenses.FullName
+    $windowsModAssets = Join-Path $release 'mod_assets'
+    $repoModAssets = Join-Path $root 'mod_assets'
+    if (Test-Path -LiteralPath $repoModAssets -PathType Container) {
+        Copy-Item -LiteralPath $repoModAssets -Destination $windowsModAssets -Recurse
+    }
+    $images = New-Item -ItemType Directory -Path (Join-Path $windowsModAssets 'images') -Force
+    Copy-Item -Path (Join-Path $root 'client/assets/mod_assets/images/*.png') -Destination $images.FullName
+    $locales = New-Item -ItemType Directory -Path (Join-Path $windowsModAssets 'locales') -Force
+    $locale = Join-Path $locales.FullName 'zh-CN.json'
+    if (-not (Test-Path -LiteralPath $locale -PathType Leaf)) {
+        Copy-Item -LiteralPath (Join-Path $root 'config/relay-zh-CN.json') -Destination $locale
+    }
+}
 
 function Assert-ModImages($archive, $prefix) {
     foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
@@ -172,6 +215,7 @@ if (-not $WindowsOnly) {
     [xml]$appStrings = Get-Content -LiteralPath (Join-Path $android 'app\src\main\res\values\strings.xml') -Raw -Encoding UTF8
     $appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
     $androidName = "$appName.apk"
+    if ($runnerBuild) { $androidName = 'pvz-relay-android-arm64-v8a-full.apk' }
     $androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
     try {
         Assert-ModImages $androidPackage 'assets/'
@@ -195,9 +239,21 @@ if (-not $WindowsOnly) {
     }
 }
 
-$temporaryZip = Join-Path (Join-Path $root 'build') ("release-" + [Guid]::NewGuid().ToString('N') + '.zip')
+$temporaryZip = Join-Path $release ('.release-' + [Guid]::NewGuid().ToString('N') + '.zip')
+$baseZip = $null
 try {
-    Compress-Archive -LiteralPath ($windowsFiles + $windowsResources + @(Join-Path $windows 'mod_assets')) -DestinationPath $temporaryZip
+    if ($runnerBuild) {
+        $baseZip = Join-Path $release ('.windows-base-' + [Guid]::NewGuid().ToString('N') + '.zip')
+        $baseFiles = @($windowsFiles | Where-Object { [IO.Path]::GetFileName($_) -ne 'game_config.json' })
+        Compress-Archive -LiteralPath ($baseFiles + @($windowsModAssets)) -DestinationPath $baseZip
+        Push-Location -LiteralPath $root
+        try {
+            & $Python (Join-Path $PSScriptRoot 'Package-Release-Mirror.py') package-windows $baseZip $temporaryZip $resourceDir
+            if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed with exit code $LASTEXITCODE." }
+        } finally { Pop-Location }
+    } else {
+        Compress-Archive -LiteralPath ($windowsFiles + $windowsResources + @($windowsModAssets)) -DestinationPath $temporaryZip
+    }
     $windowsPackage = [IO.Compression.ZipFile]::OpenRead($temporaryZip)
     try {
         Assert-BundledResources $windowsPackage $windowsName
@@ -215,6 +271,7 @@ try {
     if (Test-Path -LiteralPath $temporaryZip -PathType Leaf) {
         Remove-Item -LiteralPath $temporaryZip
     }
+    if ($baseZip -and (Test-Path -LiteralPath $baseZip -PathType Leaf)) { Remove-Item -LiteralPath $baseZip }
 }
 
 $packageNames = @($windowsName, $serverName)

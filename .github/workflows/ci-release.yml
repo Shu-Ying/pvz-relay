@@ -1,349 +1,92 @@
-name: CI and Release
+name: CI and Release Dispatch
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and stage without changing production'
+        type: boolean
+        default: true
+      sync_game_config:
+        description: 'Back up and replace the live game_config.json during deployment'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
-  release-version:
-    name: Resolve the build version
-    if: "!github.event.deleted"
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.value }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Read the tag or VERSION
-        id: version
-        shell: bash
-        env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: |
-          version=$(tr -d '\r' < VERSION)
-          if [[ -n "$TAG" && "$version" != "${TAG#v}" ]]; then
-            echo '::error::The release tag must match VERSION.'
-            exit 1
-          fi
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo '::error::Expected a version such as 1.0.2 or 1.0.2-rc.1.'
-            exit 1
-          fi
-          printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
-
-  android:
-    name: Build public Android APK
-    if: github.event_name == 'push' && !github.event.deleted
-    needs: release-version
-    uses: ./.github/workflows/build-android.yml
-    with:
-      version: ${{ needs.release-version.outputs.version }}
-    permissions:
-      actions: read
-      contents: read
-    secrets: inherit
-
-  mirror:
-    name: Stage tagged release on the mirror
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: [release-version, android, windows, rust]
-    uses: ./.github/workflows/build-android.yml
-    with:
-      version: ${{ needs.release-version.outputs.version }}
-      mirror: true
-    permissions:
-      actions: read
-      contents: read
-    secrets: inherit
-    concurrency:
-      group: mirror-${{ github.ref }}
-
-  windows:
-    name: Windows x64 client and servers
-    if: "!github.event.deleted"
-    needs: release-version
-    runs-on: windows-latest
-    env:
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Set up Rust stable
-        shell: pwsh
-        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
-
-      - name: Read vcpkg baseline
-        id: vcpkg-baseline
-        shell: pwsh
-        run: |
-          $baseline = (Get-Content -LiteralPath client/vcpkg-configuration.json -Raw | ConvertFrom-Json).'default-registry'.baseline
-          if ($baseline -cnotmatch '\A[a-f0-9]{40}\z') { throw 'Invalid vcpkg baseline.' }
-          "sha=$baseline" >> $env:GITHUB_OUTPUT
-
-      - name: Check out the full vcpkg repository
-        uses: actions/checkout@v6
-        with:
-          repository: microsoft/vcpkg
-          path: .ci-vcpkg
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Cache vcpkg Windows binaries
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/vcpkg-windows-cache
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ steps.vcpkg-baseline.outputs.sha }}-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json') }}
-          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ steps.vcpkg-baseline.outputs.sha }}-
-
-      - name: Validate and bootstrap vcpkg
-        shell: pwsh
-        env:
-          VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
-          VCPKG_BASELINE: ${{ steps.vcpkg-baseline.outputs.sha }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          git -C $env:VCPKG_ROOT checkout --detach "$($env:VCPKG_BASELINE)^{commit}"
-          git -C $env:VCPKG_ROOT show "$($env:VCPKG_BASELINE):ports/sdl3/vcpkg.json" | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'vcpkg-windows-cache') | Out-Null
-          & (Join-Path $env:VCPKG_ROOT 'bootstrap-vcpkg.bat') -disableMetrics
-
-      - name: Build the C++ client and LAN room service
-        shell: pwsh
-        env:
-          VCPKG_ROOT: ${{ github.workspace }}/.ci-vcpkg
-          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-windows-cache,readwrite
-          PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $toolchain = Join-Path $env:VCPKG_ROOT 'scripts/buildsystems/vcpkg.cmake'
-          cmake -S client -B build/windows -G 'Ninja Multi-Config' `
-            "-DPVZ_RELAY_RELEASE_VERSION=$env:PVZ_RELAY_RELEASE_VERSION" `
-            "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF'
-          $expected = '#define PVZP_VERSION "{0}"' -f $env:PVZ_RELAY_RELEASE_VERSION
-          if (-not (Get-Content -LiteralPath build/windows/ProjectVersion.h | Where-Object { $_ -ceq $expected })) {
-            throw "Windows client version does not match $env:PVZ_RELAY_RELEASE_VERSION."
-          }
-          cmake --build build/windows --config Release --parallel
-          cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target `
-            --target x86_64-pc-windows-msvc --bin pvz-relay-prototype
-          Copy-Item -LiteralPath server/target/x86_64-pc-windows-msvc/release/pvz-relay-prototype.exe -Destination build/windows/Release/
-
-      - name: Build the Windows hosted relay server
-        shell: pwsh
-        env:
-          PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo +stable build --manifest-path server/Cargo.toml --locked --release --target-dir server/target `
-            --target x86_64-pc-windows-msvc --features online-server --bin pvz-relay-server
-          Copy-Item -LiteralPath server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe `
-            -Destination (Join-Path $env:RUNNER_TEMP 'pvz-relay-server-windows-x64.exe')
-
-      - name: Package Windows executables and mod assets
-        shell: pwsh
-        run: |
-          $package = Join-Path $env:RUNNER_TEMP 'pvz-relay-windows-x64'
-          $assets = Join-Path $package 'mod_assets'
-          New-Item -ItemType Directory -Path $package | Out-Null
-          Copy-Item -LiteralPath 'build/windows/Release/pvz-portable.exe', 'build/windows/Release/pvz-relay-prototype.exe' -Destination $package
-
-          if (Test-Path -LiteralPath mod_assets -PathType Container) {
-            Copy-Item -LiteralPath mod_assets -Destination $assets -Recurse
-          }
-          $images = Join-Path $assets 'images'
-          New-Item -ItemType Directory -Force -Path $images | Out-Null
-          Copy-Item -Path 'client/assets/mod_assets/images/*.png' -Destination $images
-          $locales = Join-Path $assets 'locales'
-          New-Item -ItemType Directory -Path $locales -Force | Out-Null
-          $chineseLocale = Join-Path $locales 'zh-CN.json'
-          if (-not (Test-Path -LiteralPath $chineseLocale -PathType Leaf)) {
-            Copy-Item -LiteralPath config/relay-zh-CN.json -Destination $chineseLocale
-          }
-
-          $licenses = Join-Path $package 'LICENSES'
-          New-Item -ItemType Directory -Path $licenses | Out-Null
-          Copy-Item -LiteralPath 'LICENSE', 'COPYING' -Destination $licenses
-          Copy-Item -LiteralPath client/src/SexyAppFramework/LICENSE -Destination (Join-Path $licenses 'SexyAppFramework.txt')
-          Get-ChildItem -LiteralPath build/windows/vcpkg_installed/x64-windows-static/share -Directory | ForEach-Object {
-            $license = Join-Path $_.FullName 'copyright'
-            if (Test-Path -LiteralPath $license -PathType Leaf) {
-              Copy-Item -LiteralPath $license -Destination (Join-Path $licenses "$($_.Name).txt")
-            }
-          }
-
-          $forbidden = Get-ChildItem -LiteralPath $package -Recurse -Force -File | Where-Object { $_.Name -ieq 'main.pak' }
-          if ($forbidden) { throw 'A main.pak file was found in the package input.' }
-          $zip = Join-Path $env:RUNNER_TEMP 'pvz-relay-windows-x64.zip'
-          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
-
-      - name: Upload Windows ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/pvz-relay-windows-x64.zip
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Upload the Windows hosted relay server
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/pvz-relay-server-windows-x64.exe
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
   rust:
-    name: Rust tests and Clippy
-    if: "!github.event.deleted"
-    needs: release-version
+    name: Rust checks (GitHub-hosted)
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+      - name: Report existing Rust formatting differences
+        continue-on-error: true
+        run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --all-targets --all-features
+      - run: cargo +stable test --locked --all-features
 
-      - name: Set up Rust stable with Clippy
-        run: rustup toolchain install stable --profile minimal --component clippy
-
-      - name: Test LAN and hosted online play
-        run: cargo +stable test --locked --all-features
-
-      - name: Lint LAN and hosted online play
-        run: cargo +stable clippy --locked --all-targets --all-features
-
-      - name: Build the Linux hosted relay server
-        env:
-          PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
-        run: |
-          cargo +stable build --locked --release --features online-server --bin pvz-relay-server
-          cp target/release/pvz-relay-server "$RUNNER_TEMP/pvz-relay-server-linux-x64"
-
-      - name: Upload the Linux hosted relay server
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/pvz-relay-server-linux-x64
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
-  release:
-    name: Publish tagged CI artifacts
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
-    needs: [release-version, android, windows, rust]
+  dispatch:
+    name: Request a private Windows release
+    needs: rust
+    if: >-
+      github.repository == 'Shu-Ying/pvz-relay' &&
+      ((github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-    concurrency:
-      group: release-${{ github.ref }}
+    environment: private-release-dispatch
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Download Android APK
-        uses: actions/download-artifact@v8
-        with:
-          name: pvz-relay-android-arm64-v8a-release.apk
-          path: release-assets
-          skip-decompress: true
-
-      - name: Download Windows ZIP
-        uses: actions/download-artifact@v8
-        with:
-          name: pvz-relay-windows-x64.zip
-          path: release-assets
-          skip-decompress: true
-
-      - name: Download the Windows hosted relay server
-        uses: actions/download-artifact@v8
-        with:
-          name: pvz-relay-server-windows-x64.exe
-          path: release-assets
-          skip-decompress: true
-
-      - name: Download the Linux hosted relay server
-        uses: actions/download-artifact@v8
-        with:
-          name: pvz-relay-server-linux-x64
-          path: release-assets
-          skip-decompress: true
-
-      - name: Publish tagged artifacts
+      - name: Validate the release source
+        id: source
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_VERSION: ${{ needs.release-version.outputs.version }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
-          set -euo pipefail
-          assets=(
-            pvz-relay-android-arm64-v8a-release.apk
-            pvz-relay-windows-x64.zip
-            pvz-relay-server-windows-x64.exe
-            pvz-relay-server-linux-x64
-          )
-          provenance=pvz-relay-provenance.json
-          commit=$(git rev-parse HEAD)
-          protocol=$(sed -nE 's/^.*const VERSION: u32 = ([0-9]+);$/\1/p' server/src/online_server/protocol.rs)
-          [[ "$protocol" =~ ^[1-9][0-9]*$ ]]
-
-          if ! gh release view "$RELEASE_TAG" --json tagName > /dev/null; then
-            notes_file="$RUNNER_TEMP/pvz-release-notes.md"
-            git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > "$notes_file"
-            cd release-assets
-            for file in "${assets[@]}"; do test -s "$file"; done
-            sha256sum "${assets[@]}" | jq -Rn --arg commit "$commit" --arg version "$RELEASE_VERSION" \
-              --argjson protocol "$protocol" '{
-                commit: $commit,
-                version: $version,
-                protocol: $protocol,
-                assets: ([inputs | capture("^(?<digest>[a-f0-9]{64})  (?<name>[^ ]+)$")
-                  | {key: .name, value: .digest}] | from_entries)
-              }' > "$provenance"
-            options=(--verify-tag --generate-notes --notes-file "$notes_file" --latest=false)
-            if [[ "$RELEASE_TAG" == *-* ]]; then
-              options+=(--prerelease)
-            fi
-            gh release create "$RELEASE_TAG" "${assets[@]}" "$provenance" "${options[@]}"
-            cd ..
+          version=$(tr -d '\r' < VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+          sha=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$sha" refs/remotes/origin/main
+          tag=''
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag=${GITHUB_REF#refs/tags/}
+          elif [[ "$DRY_RUN" == false ]]; then
+            tag="v$version"
           fi
-
-          # A rerun verifies the published CI assets without replacing them.
-          patterns=()
-          for file in "${assets[@]}" "$provenance"; do patterns+=(--pattern "$file"); done
-          gh release download "$RELEASE_TAG" --dir published-assets "${patterns[@]}"
-          if ! jq -e --arg commit "$commit" --arg version "$RELEASE_VERSION" --argjson protocol "$protocol" \
-              '.commit == $commit and .version == $version and .protocol == $protocol' \
-              "published-assets/$provenance" > /dev/null; then
-            echo '::error::Existing GitHub release has missing or mismatched provenance.'
-            exit 1
+          if [[ -n "$tag" ]]; then
+            [[ "$tag" == "v$version" ]]
+            [[ $(git cat-file -t "refs/tags/$tag") == tag ]]
+            [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$sha" ]]
           fi
-          for file in "${assets[@]}"; do
-            expected=$(jq -er --arg name "$file" '.assets[$name] | strings' "published-assets/$provenance")
-            actual=$(sha256sum < "published-assets/$file")
-            if [[ "${actual%% *}" != "$expected" ]]; then
-              echo "::error::Existing GitHub release digest mismatch: $file"
-              exit 1
-            fi
-          done
+          printf 'sha=%s\ntag=%s\n' "$sha" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Dispatch the private workflow on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_RELEASE_DISPATCH_TOKEN }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          SYNC_GAME_CONFIG: ${{ github.event_name == 'push' || inputs.sync_game_config }}
+        run: |
+          jq -n --arg source "$SOURCE_SHA" --arg tag "$RELEASE_TAG" \
+            --argjson dry "$DRY_RUN" --argjson sync "$SYNC_GAME_CONFIG" \
+            '{ref: "main", inputs: {source_sha: $source, release_tag: $tag, dry_run: $dry, sync_game_config: $sync}}' |
+            gh api --method POST repos/Shu-Ying/pvz-relay-release/actions/workflows/release.yml/dispatches --input -
+          echo 'Release request sent to Shu-Ying/pvz-relay-release. Check its Actions run for the result.' >> "$GITHUB_STEP_SUMMARY"

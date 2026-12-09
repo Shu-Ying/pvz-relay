@@ -1,0 +1,34 @@
+name: Verify the Private Windows Runner
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'Shu-Ying/pvz-relay-release' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, windows, x64]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: runner-diagnostics
+          persist-credentials: false
+      - name: Check the Runner environment
+        shell: pwsh
+        run: |
+          [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
+          foreach ($name in @('VCPKG_ROOT', 'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_NDK_HOME')) {
+            $path = [Environment]::GetEnvironmentVariable($name)
+            if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Container)) { throw "$name is missing or invalid." }
+            Write-Host "$name is configured."
+          }
+          foreach ($tool in @('git', 'cmake', 'ninja', 'cargo', 'rustc', 'rustup', 'python')) {
+            & $tool --version
+            if ($LASTEXITCODE -ne 0) { throw "$tool failed." }
+          }
+          $targets = rustup target list --installed
+          if ($LASTEXITCODE -ne 0) { throw 'rustup target list failed.' }
+          foreach ($target in @('x86_64-pc-windows-msvc', 'aarch64-linux-android')) {
+            if ($targets -cnotcontains $target) { throw "Missing Rust target $target." }
+          }

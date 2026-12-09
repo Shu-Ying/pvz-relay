@@ -1,0 +1,11 @@
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        def root = project.providers.gradleProperty('pvzNativeBuildRoot').get()
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            android.externalNativeBuild.cmake {
+                buildStagingDirectory = project.file("${root}/android")
+                version = '4.1.2'
+            }
+        }
+    }
+}

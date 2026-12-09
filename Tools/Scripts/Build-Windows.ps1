@@ -2,15 +2,18 @@
 param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$BuildDirectory,
+    [int]$ParallelJobs = 0,
+    [switch]$UsePreparedResources
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $releaseVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
-& (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1')
+if (-not $UsePreparedResources) { & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') }
 $source = Join-Path $root 'client'
-$build = Join-Path $root 'build\windows'
+$build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $root 'build\windows' }
 $outputDir = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $build $Configuration }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
@@ -42,7 +45,7 @@ foreach ($version in $visualStudioVersions) {
 }
 if (-not $vs) {
     if ($cachedGenerator) {
-        throw "The existing build/windows cache uses '$cachedGenerator', which is unavailable or unsupported. Move the generated build/windows directory aside and rerun the script."
+        throw "The CMake cache in '$build' uses '$cachedGenerator', which is unavailable or unsupported. Move that build directory aside and rerun the script."
     }
     throw 'Install the Desktop development with C++ workload in Visual Studio 2022 or 2026.'
 }
@@ -64,24 +67,39 @@ Write-Host "Using $generator ($vs)"
 if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"
 }
+if ($UsePreparedResources) {
+    $expectedVersion = '#define PVZP_VERSION "{0}"' -f $releaseVersion
+    if ((Get-Content -LiteralPath (Join-Path $build 'ProjectVersion.h')) -cnotcontains $expectedVersion) {
+        throw "Windows client version does not match $releaseVersion."
+    }
+}
 
 $buildOptions = @()
 if ($OutputDirectory) {
     $buildOptions = @('--', "/p:OutDir=$outputDir\")
 }
-& $cmake --build $build --config $Configuration --parallel @buildOptions
+$parallel = @('--parallel')
+if ($ParallelJobs -gt 0) { $parallel += $ParallelJobs }
+& $cmake --build $build --config $Configuration @parallel @buildOptions
 if ($LASTEXITCODE -ne 0) {
     throw "CMake build failed with exit code $LASTEXITCODE"
 }
 
 $cargo = (Get-Command cargo -ErrorAction Stop).Source
 $manifest = Join-Path $root 'server\Cargo.toml'
-$relayTarget = Join-Path $root 'server\target'
-& $cargo build --locked --release --bin pvz-relay-prototype --manifest-path $manifest --target-dir $relayTarget
+$relayTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'server\target' }
+$windowsTarget = 'x86_64-pc-windows-msvc'
+$prototypeArgs = @()
+$prototypeDir = Join-Path $relayTarget 'release'
+if ($UsePreparedResources) {
+    $prototypeArgs = @('--target', $windowsTarget)
+    $prototypeDir = Join-Path $relayTarget "$windowsTarget\release"
+}
+& $cargo build --locked --release --bin pvz-relay-prototype --manifest-path $manifest --target-dir $relayTarget @prototypeArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Rust LAN room service build failed with exit code $LASTEXITCODE"
 }
-Copy-Item -LiteralPath (Join-Path $relayTarget 'release\pvz-relay-prototype.exe') -Destination $outputDir -Force
+Copy-Item -LiteralPath (Join-Path $prototypeDir 'pvz-relay-prototype.exe') -Destination $outputDir -Force
 $modImages = Join-Path $outputDir 'mod_assets\images'
 New-Item -ItemType Directory -Path $modImages -Force | Out-Null
 foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
@@ -89,7 +107,6 @@ foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
 }
 
 if ($Configuration -eq 'Release') {
-    $windowsTarget = 'x86_64-pc-windows-msvc'
     $previousRustFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
     $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
     try {
