@@ -141,7 +141,7 @@ try {
     $venv = Join-Path $cache 'font-tools'
     $python = Join-Path $venv 'Scripts/python.exe'
     if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { Invoke-Checked python @('-m', 'venv', $venv) }
-    Invoke-Checked $python @('-m', 'pip', 'install', '--disable-pip-version-check', '--only-binary=:all:', 'Pillow==13.0.0')
+    Invoke-Checked $python @('-m', 'pip', 'install', '--disable-pip-version-check', '--only-binary=:all:', 'Pillow>=12.0.0,<13')
     $packageTool = Join-Path $PSScriptRoot 'Package-Release-Mirror.py'
     Invoke-Checked $python @($packageTool, 'extract-source', $sourceZip, $source)
     Invoke-Checked $python @((Join-Path $PSScriptRoot 'Prepare-Steam-Chinese.py'), $source,
