@@ -9,7 +9,8 @@ param(
     [string]$ReleasesDir = 'C:\Users\Administrator\Desktop\PVZ\releases',
     [string]$ServerDir = 'C:\Users\Administrator\Desktop\PVZ',
     [string]$ServiceName = 'PvZRelayServer',
-    [string]$ResourceZip = 'C:\Users\Administrator\release-inputs\zh-CN-steam-1096-v1.zip'
+    [string]$ResourceZip = 'C:\Users\Administrator\release-inputs\zh-CN-steam-1096-v1.zip',
+    [switch]$IncludeHdTextures
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,6 +96,19 @@ try {
     Set-Acl -LiteralPath $temporaryResources -AclObject $acl
     Write-Host "Release staging: $staging"
 
+    if ($IncludeHdTextures) {
+        $hdConfig = Get-Content -LiteralPath config/release-hd-source.json -Raw | ConvertFrom-Json -AsHashtable
+        $hdSha256 = $hdConfig.sha256
+        if ($hdSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid pinned hd.pak SHA-256.' }
+        $hdPak = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ResourceZip))) 'hd.pak'
+        if (-not (Test-Path -LiteralPath $hdPak -PathType Leaf)) { throw "Missing Runner HD resource: $hdPak" }
+        $stagedHdPak = Join-Path $temporaryResources 'hd.pak'
+        [IO.File]::Copy($hdPak, $stagedHdPak)
+        if ((Get-FileHash -LiteralPath $stagedHdPak -Algorithm SHA256).Hash -ine $hdSha256) {
+            throw "Runner hd.pak SHA-256 mismatch: $hdPak"
+        }
+    }
+
     $archive = Get-Content -LiteralPath config/release-chinese-source.json -Raw | ConvertFrom-Json -AsHashtable
     $expected = $archive.archives[$archive.default]
     if ($expected -cnotmatch '\A[0-9a-f]{64}\z' -or $archive.default -cnotmatch '\Azh-CN-[A-Za-z0-9._-]+\.zip\z') {
@@ -146,11 +160,20 @@ try {
     Invoke-Checked $python @($packageTool, 'extract-source', $sourceZip, $source)
     Invoke-Checked $python @((Join-Path $PSScriptRoot 'Prepare-Steam-Chinese.py'), $source,
         (Join-Path $source 'font.ttf'), '--output', $resources)
+    if ($IncludeHdTextures) {
+        Move-Item -LiteralPath $stagedHdPak -Destination (Join-Path $resources 'hd.pak')
+    }
     & (Join-Path $PSScriptRoot 'Build-Release.ps1') -PreparedResources $resources -StagingDirectory $staging `
-        -NativeBuildRoot $native -Python $python
+        -NativeBuildRoot $native -Python $python -IncludeHdTextures:$IncludeHdTextures
 
     $apk = Join-Path $staging 'pvz-relay-android-arm64-v8a-full.apk'
-    Invoke-Checked $python @($packageTool, 'check-android', $apk)
+    if ($IncludeHdTextures) {
+        $windowsZip = Join-Path $staging 'pvz-relay-windows-x64-full.zip'
+        Invoke-Checked $python @($packageTool, 'check-hd-release', $windowsZip, $apk, $hdSha256)
+        Write-Output "Verified hd.pak SHA-256 in Windows ZIP and Android APK: $hdSha256"
+    } else {
+        Invoke-Checked $python @($packageTool, 'check-android', $apk)
+    }
     $signing = Invoke-Checked (Join-Path $buildTools 'apksigner.bat') @('verify', '--print-certs', $apk)
     $signers = @($signing | ForEach-Object {
         if ($_ -match '^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$') { $Matches[1] }

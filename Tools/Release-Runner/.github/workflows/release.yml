@@ -58,6 +58,7 @@ jobs:
           [[ $(git cat-file -t "$sha") == commit ]]
           git merge-base --is-ancestor "$sha" HEAD
           git cat-file -e "$sha:Tools/Scripts/Invoke-RunnerRelease.ps1"
+          git cat-file -e "$sha:config/release-hd-source.json"
           version=$(git show "$sha:VERSION" | tr -d '\r')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
           if [[ "$DRY_RUN" == false || -n "$RELEASE_TAG" ]]; then
@@ -127,7 +128,7 @@ jobs:
             [Environment]::SetEnvironmentVariable("RELEASE_$name", $null)
           }
           ./Tools/Scripts/Invoke-RunnerRelease.ps1 -SourceSha $env:SOURCE_SHA -ReleaseTag $env:RELEASE_TAG `
-            -DryRun:($env:DRY_RUN -ceq 'true') -SyncGameConfig:($env:SYNC_GAME_CONFIG -ceq 'true')
+            -DryRun:($env:DRY_RUN -ceq 'true') -SyncGameConfig:($env:SYNC_GAME_CONFIG -ceq 'true') -IncludeHdTextures
 
   release-links:
     name: Publish the GitHub Release download links

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import sys
@@ -94,7 +95,16 @@ def write_entry(archive, name, source):
         shutil.copyfileobj(source, output)
 
 
-def check_android(apk):
+def check_hd_entry(archive, expected_sha256):
+    digest = hashlib.sha256()
+    with archive.open("hd.pak") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected_sha256:
+        raise ValueError(f"hd.pak SHA-256 mismatch in {archive.filename or 'bundled Android resources'}")
+
+
+def check_android(apk, hd_sha256=None):
     with ZipFile(apk) as android, android.open("assets/pvz-game-resources.zip") as packed:
         with tempfile.TemporaryFile() as nested:
             shutil.copyfileobj(packed, nested)
@@ -103,6 +113,14 @@ def check_android(apk):
                 check_resources(
                     {name: entry.file_size for name, entry in files.items()}, lambda name: resources.read(files[name])
                 )
+                if hd_sha256 is not None:
+                    check_hd_entry(resources, hd_sha256)
+
+
+def check_hd_release(windows_zip, apk, expected_sha256):
+    with ZipFile(windows_zip) as windows:
+        check_hd_entry(windows, expected_sha256)
+    check_android(apk, expected_sha256)
 
 
 if __name__ == "__main__":
@@ -114,5 +132,8 @@ if __name__ == "__main__":
         package_windows(*paths)
     elif mode == "check-android":
         check_android(*paths)
+    elif mode == "check-hd-release":
+        windows_zip, apk, expected_sha256 = args
+        check_hd_release(Path(windows_zip), Path(apk), expected_sha256)
     else:
         raise SystemExit(f"Unknown operation: {mode}")

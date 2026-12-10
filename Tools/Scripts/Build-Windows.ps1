@@ -63,6 +63,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt') -PathType 
 Write-Host "Using $generator ($vs)"
 & $cmake -S $source -B $build -G $generator -A x64 `
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF' `
+    '-DVCPKG_MANIFEST_INSTALL:BOOL=ON' `
     '-DPVZ_RELAY_RELEASE_VERSION:STRING='
 if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"

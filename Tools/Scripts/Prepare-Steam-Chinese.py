@@ -39,7 +39,7 @@ def write_strings(text, properties):
     })
 
 
-def write_atlas(font, characters, stroke, color, output):
+def write_atlas(font, font_2x, characters, stroke, color, output):
     from PIL import Image
 
     glyphs = []
@@ -60,6 +60,7 @@ def write_atlas(font, characters, stroke, color, output):
         raise ValueError("glyph atlas exceeds 2048 pixels in height")
 
     atlas = Image.new("RGBA", (columns * cell_width, rows * cell_height))
+    atlas_2x = Image.new("RGBA", (atlas.width * 2, atlas.height * 2))
     rects = []
     offsets = []
     for index, (mask, left, top) in enumerate(glyphs):
@@ -70,7 +71,17 @@ def write_atlas(font, characters, stroke, color, output):
         atlas.paste(glyph, (x, y))
         rects.append(f"({x}, {y}, {mask.width}, {mask.height})")
         offsets.append((left, top))
+
+        mask_2x, (left_2x, top_2x) = font_2x.getmask2(characters[index], mode="L", anchor="ls", stroke_width=stroke * 2)
+        opacity = Image.new("L", (mask.width * 2, mask.height * 2))
+        pixels = Image.frombytes("L", mask_2x.size, bytes(mask_2x))
+        # Anchor the high-resolution raster in its original glyph box. Keep layout and glyph bounds at 1x.
+        opacity.paste(pixels, (left_2x - 2 * left, top_2x - 2 * top))
+        glyph_2x = Image.new("RGBA", opacity.size, color)
+        glyph_2x.putalpha(opacity)
+        atlas_2x.paste(glyph_2x, (x * 2, y * 2))
     atlas.save(output)
+    atlas_2x.save(output.parent / "hd-fonts" / output.name)
     return rects, offsets
 
 
@@ -87,6 +98,7 @@ def write_font(path, original, ttf, characters):
     size = int(point_size[1])
     ascent = int(layer_ascent[1])
     font = ImageFont.truetype(ttf, size)
+    font_2x = ImageFont.truetype(ttf, size * 2)
     widths = ", ".join(str(round(font.getlength(char))) for char in characters)
     commands = ["Define LocalCharacters (" + ", ".join(f"'{char}'" for char in characters) + ");"]
 
@@ -97,7 +109,7 @@ def write_font(path, original, ttf, characters):
 
     for layer, stroke, color in layers:
         atlas = f"{path.stem.lower()}-{layer.lower()}.png"
-        rects, offsets = write_atlas(font, characters, stroke, color, path.with_name(atlas))
+        rects, offsets = write_atlas(font, font_2x, characters, stroke, color, path.with_name(atlas))
         positions = ", ".join(f"({left}, {ascent + top})" for left, top in offsets)
         commands.extend((
             f"CreateLayer {layer};",
@@ -117,6 +129,7 @@ def prepare(source, ttf, output, refresh=False):
     data = output / "data"
     properties = output / "properties"
     data.mkdir()
+    (data / "hd-fonts").mkdir()
     properties.mkdir()
     if not refresh:
         shutil.copyfile(source / "main.pak", output / "main.pak")

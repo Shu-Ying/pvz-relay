@@ -725,7 +725,8 @@ impl Session {
             || !state.phases[self.endpoint.seat].is_some_and(|phase| {
                 matches!(
                     phase.phase,
-                    Phase::Intro | Phase::Playing | Phase::Settling | Phase::Transition
+                    Phase::Choosing | Phase::Draft | Phase::Intro | Phase::Playing |
+                        Phase::Settling | Phase::Transition
                 )
             })
         {

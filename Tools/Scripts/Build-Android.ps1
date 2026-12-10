@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$IncludeHdTextures)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -58,6 +58,7 @@ if ($rustTargets -notcontains 'aarch64-linux-android') {
     throw 'Install the Rust target with: rustup target add aarch64-linux-android'
 }
 
+$hdGradleOption = if ($IncludeHdTextures) { @('-PpvzIncludeHdTextures=true') } else { @() }
 $previousVcpkg = $env:VCPKG_ROOT
 $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
 Push-Location -LiteralPath $android
@@ -65,7 +66,7 @@ try {
     $env:VCPKG_ROOT = $androidVcpkg
     $env:PVZ_RELAY_RELEASE_VERSION = $releaseVersion
     & $gradle ':app:assembleRelease' '--max-workers=2' '--no-daemon' '--no-configuration-cache' `
-        '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir"
+        '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir" @hdGradleOption
     if ($LASTEXITCODE -ne 0) {
         throw "Android build failed with exit code $LASTEXITCODE."
     }

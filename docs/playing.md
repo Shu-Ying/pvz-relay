@@ -119,9 +119,14 @@ spectatorReturn=SPACE
 
 [Display]
 showHealthBars=true
+sharpen_mode=auto
 ```
 
 `slot1` 至 `slot10` 每项可绑定一个键，或用 `|` 指定第二个键。`NONE` 可禁用该项，`NONE|键名` 表示仅启用备用键。缺少配置项时使用默认值。单局切换血条的状态随游戏进程保留，重启时重新读取 `showHealthBars`。
+
+宽屏时，两侧显示扩展栏，原界面和草坪居中显示。在游戏菜单勾选或取消「画面锐化」会立即应用，并保存为 `sharpen_mode=on` 或 `off`。设为 `auto` 后重启可恢复自动策略。启动时启用并找到高清贴图就默认关闭锐化，回退到原版贴图时默认开启。
+
+可另外安装 2× 高清贴图。Windows 放在 `main.pak` 同级，Android 支持通过资源管理页导入。 [高清贴图与打包说明](hd-textures.md)
 
 ## 一键发布包游玩
 

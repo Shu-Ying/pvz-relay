@@ -86,11 +86,12 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 
 在 Host 主线程用 `Board::CoopHotspots()` 取可点热区，热区类型对应 InputCmd 的 3、4、5。代际 ID 和漂流木 `netId` 必须随对应的画面帧同步，切换 `boardEpoch` 时清除。2P 通过 `RelayClient::SendCoopInput()` 发操作，`TakeCoopInputReceipt()` 返回指令结果与状态版本。HUD 和光标可分别从 `CoopHud()`、`CoopPeerCursor()` 读取。正式画面由 `RelaySpectatorView::CaptureCoopRaw` / `EncodeCoopRaw`（后台压缩线程）与 `SendCoopFrame()` 发送，2P 在 `CoopStageWidget` 通过后台 `CoopFrameDecoder` 解码并在 60+ FPS 下做坐标与 `animTime` 插值渲染；外部观战端在 `Board::Draw` 叠加只读 `CoopHudView::DrawDualHud` 与 `DrawPerkVoteOverlay`。
 
-### 合作画面帧二进制布局（`CoopVersion = 1`）
+### 合作画面帧二进制布局
 
-- 帧信道允许发送阶段：`Intro`、`Playing`、`Settling`、`Transition`（单帧上限 `32,936 B`，不含 20 B `match + boardEpoch + sequence` 外层帧头）。
-- 压缩封装：`'C','Z', CoopVersion(u8=1), rawSize(u16 LE)` + zlib `Z_BEST_SPEED` 载荷（仅在严格小于未压缩体积时启用）；未压缩帧以 `'C','F', CoopVersion(u8=1)` 开头，不校验构建提交哈希。
+- 帧信道允许发送阶段为 `Choosing`、`Draft`、`Intro`、`Playing`、`Settling`、`Transition`（单帧上限 `32,936 B`，不含 20 B `match + boardEpoch + sequence` 外层帧头）。
+- 开场帧使用版本 2，战斗帧使用版本 1。压缩帧由 `'C','Z', version(u8), rawSize(u16 LE)` 和 zlib `Z_BEST_SPEED` 载荷组成，仅在严格小于未压缩体积时启用。未压缩帧以 `'C','F', version(u8)` 开头，不校验构建提交哈希。
 - 固定头（33 B）：`'C','F', version(u8), boardEpoch(u64), hostTick(u32), frameSeq(u32), background(u8), poolCounter(u32), wave(u8), waveCount(u8), waveProgress(u8), zombossWarningRow(i8), truncatedCritical(u16), truncatedDecorative(u16), hotspotCount(u8), audioCount(u8), drawableCount(u16)`。
+- 版本 2 在固定头与变长区之间增加 6 B 开场状态 `boardX:i16 + revealTick:u16 + revealCard:u8 + chooserVisible:u8`。2P 用镜头横坐标和街道僵尸图元绘制原版预览，用揭晓刻数和结果绘制同一抽取动画，并在 1P 的选卡界面开放后显示操作控件。旧版房间服务只从 `Intro` 开始转发画面。
 - 变长区顺序：
   1. `Environment`（雾、酸雨、闪电夜、全泳池漂流木、下雪溜冰）
   2. `HotspotEntry[hotspotCount]`：每项 15 B（`action:u8 + stableId:u64 + x:i16 + y:i16 + radius:u16`）

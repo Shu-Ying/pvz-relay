@@ -10,6 +10,8 @@ AGENTS.md
 /docs/lan-relay-handoff.md
 __pycache__/
 /main.pak
+hd.pak
+hd_override/
 /properties/
 /server/target/
 *.rlib

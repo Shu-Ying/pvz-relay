@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$PreparedResources,
     [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$StagingDirectory,
     [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$NativeBuildRoot,
-    [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$Python
+    [Parameter(Mandatory, ParameterSetName = 'Runner')][string]$Python,
+    [switch]$IncludeHdTextures
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +35,17 @@ if (-not (Test-Path -LiteralPath $fontDir -PathType Container) -or
 $windowsResources = @((Join-Path $resourceDir 'main.pak'), (Join-Path $resourceDir 'properties'), $fontDir)
 $resourceFiles = @(Get-Item -LiteralPath $windowsResources[0]) +
     @(Get-ChildItem -LiteralPath $windowsResources[1..2] -Recurse -File)
+
+$hdGradleOption = @()
+if ($IncludeHdTextures) {
+    $hdPak = Join-Path $resourceDir 'hd.pak'
+    if (-not (Test-Path -LiteralPath $hdPak -PathType Leaf) -or (Get-Item -LiteralPath $hdPak).Length -eq 0) {
+        throw "Missing or empty HD resource pack: $hdPak"
+    }
+    $windowsResources += $hdPak
+    $resourceFiles += Get-Item -LiteralPath $hdPak
+    $hdGradleOption = @('-PpvzIncludeHdTextures=true')
+}
 
 $release = if ($runnerBuild) { $StagingDirectory } else { Join-Path $root 'release' }
 $resourcesName = "zh-CN-$version.zip"
@@ -141,7 +153,7 @@ if (-not $WindowsOnly) {
                 '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz')
         }
         & $gradle ':app:assembleRelease' '--max-workers=2' '--no-daemon' '--no-configuration-cache' `
-            '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir" @runnerGradleOptions
+            '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir" @hdGradleOption @runnerGradleOptions
         if ($LASTEXITCODE -ne 0) {
             throw "Android build failed with exit code $LASTEXITCODE."
         }
