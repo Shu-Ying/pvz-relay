@@ -118,7 +118,8 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     let health: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-    let mut expected_health = json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false});
+    let mut expected_health = json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false,
+        "coop_enabled":true, "coop_version":crate::coop::VERSION, "coop_capabilities":crate::coop::CAPABILITIES});
     if let Some(version) = option_env!("PVZ_RELAY_RELEASE_VERSION") {
         expected_health["release_version"] = json!(version);
     }
@@ -492,4 +493,109 @@ impl Peer {
             .unwrap()
             .unwrap()
     }
+}
+
+#[tokio::test]
+async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
+    use crate::coop::{self, Header, Kind, Phase};
+
+    async fn binary(peer: &mut Peer) -> Vec<u8> {
+        timeout(Duration::from_secs(3), async {
+            loop {
+                match peer.0.next().await.unwrap().unwrap() {
+                    Message::Binary(data) => return data.to_vec(),
+                    Message::Ping(_) => peer.0.flush().await.unwrap(),
+                    message => panic!("unexpected coop message: {message:?}"),
+                }
+            }
+        }).await.unwrap()
+    }
+
+    async fn side(game: &mut Peer, address: std::net::SocketAddr, room: &str, role: &str, frame: bool) -> (Peer, u64) {
+        let ticket = game.request(json!({
+            "type": "coop_ticket", "match_id": 1, "seat": 1,
+            "role": role, "channel": if frame { "F" } else { "C" },
+            "version": coop::VERSION, "capabilities": coop::CAPABILITIES,
+        })).await;
+        let mut peer = Peer::connect(&format!("ws://{address}/coop{}", if frame { "/frame" } else { "" })).await;
+        let mut bind = vec![coop::VERSION];
+        bind.extend(coop::CAPABILITIES.to_le_bytes());
+        bind.extend(room.bytes());
+        bind.extend(ticket["ticket"].as_str().unwrap().bytes());
+        peer.0.send(Message::binary(bind)).await.unwrap();
+        let reply = binary(&mut peer).await;
+        assert_eq!(reply.len(), 13);
+        (peer, u64::from_le_bytes(reply[5..].try_into().unwrap()))
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = tokio::spawn(super::serve(listener, Settings::parse(
+        br#"{"server_password":"server-secret","spectate_enabled":true}"#,
+    ).unwrap()));
+    let game = format!("ws://{address}/game");
+    let mut host = Peer::authenticated(&game).await;
+    let mut guest = Peer::authenticated(&game).await;
+    let created = host.request(create("host-coop")).await;
+    let room = created["room_id"].as_str().unwrap();
+    assert_eq!(guest.request(join(room, "guest-coop", "7077")).await["type"], "joined");
+    for peer in [&mut host, &mut guest] {
+        assert_eq!(peer.command("COOP_CAP 1 1").await, "COOP_CAPABLE 1 1\n");
+    }
+    let roster = host.command("SYNC").await;
+    let id = |seat: usize| roster.lines().find_map(|line| {
+        line.strip_prefix(&format!("MEMBER {seat} ")).and_then(|tail| tail.split_ascii_whitespace().next())
+    }).unwrap();
+    assert_eq!(host.command(&format!("COOP_INVITE 2 {}", id(2))).await, "OK\n");
+    assert_eq!(guest.command(&format!("COOP_REPLY 1 {}", id(1))).await, "OK\n");
+    assert_eq!(host.command("START").await, "OK\n");
+    assert_eq!(guest.command("LOAD 1").await, "ERR COOP_ROLE\n");
+    assert_eq!(host.command("LOAD 1").await, "OK\n");
+    let choose = host.command("SYNC").await;
+    let tier = choose.lines().find(|line| line.starts_with("AUGMENT ")).unwrap().split_ascii_whitespace().nth(4).unwrap();
+    assert_eq!(host.command(&format!("AUGMENT 1 1 {tier} 1 0 3 -")).await, "OK\n");
+    assert_eq!(host.command("PICK 1").await, "OK\n");
+
+    let (mut primary, p1_gen) = side(&mut host, address, room, "P1", false).await;
+    let (mut partner, p2_gen) = side(&mut guest, address, room, "P2", false).await;
+    binary(&mut primary).await; // Bootstrap.
+    assert_eq!(Header::read(&binary(&mut primary).await).unwrap().conn_gen, p2_gen);
+    binary(&mut partner).await; // Bootstrap.
+    let control = |kind, phase, revision, conn_gen, cmd_seq| Header {
+        kind, phase, match_id: 1, board_epoch: 1, round_revision: revision, conn_gen, cmd_seq,
+    };
+    for (i, phase) in [Phase::Loading, Phase::Choosing, Phase::Intro, Phase::Playing].into_iter().enumerate() {
+        let header = control(Kind::PhaseSync, phase, i as u32 + 1, p1_gen, 0);
+        primary.0.send(Message::binary(header.write(&[]))).await.unwrap();
+        assert_eq!(Header::read(&binary(&mut partner).await), Some(header));
+    }
+
+    let (mut sender, _) = side(&mut host, address, room, "P1", true).await;
+    let (mut stalled_viewer, _) = side(&mut guest, address, room, "P2", true).await;
+    let (burst_sent, burst_ready) = tokio::sync::oneshot::channel();
+    let publisher = tokio::spawn(async move {
+        let mut ready = Some(burst_sent);
+        for seq in 1_u32..=80 {
+            let mut frame = vec![42; coop::MAX_FRAME];
+            frame[..8].copy_from_slice(&1_u64.to_le_bytes());
+            frame[8..16].copy_from_slice(&1_u64.to_le_bytes());
+            frame[16..20].copy_from_slice(&seq.to_le_bytes());
+            sender.0.send(Message::binary(frame)).await.unwrap();
+            if seq == 16 { ready.take().unwrap().send(()).unwrap(); }
+            tokio::time::sleep(Duration::from_millis(6)).await;
+        }
+        // Keep the physical lane alive until the control round trip is checked.
+        std::future::pending::<()>().await;
+    });
+    timeout(Duration::from_secs(3), burst_ready).await.unwrap().unwrap();
+    let command = control(Kind::InputCmd, Phase::Playing, 4, p2_gen, 77);
+    partner.0.send(Message::binary(command.write(&[0]))).await.unwrap();
+    assert_eq!(Header::read(&binary(&mut primary).await), Some(command));
+    let ack = control(Kind::InputAck, Phase::Playing, 4, p1_gen, 77);
+    let result = [0, 1, 0, 0, 0, 0, 0, 0, 0];
+    primary.0.send(Message::binary(ack.write(&result))).await.unwrap();
+    assert_eq!(binary(&mut partner).await, ack.write(&result));
+    assert_eq!(binary(&mut stalled_viewer).await.len(), coop::MAX_FRAME);
+    publisher.abort();
+    service.abort();
 }

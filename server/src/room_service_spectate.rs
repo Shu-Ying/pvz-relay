@@ -162,8 +162,19 @@ pub(super) struct SpectateStats {
     pub tx: usize,
 }
 
+struct CoopUdp {
+    session: crate::coop::Session,
+    address: std::net::SocketAddr,
+    seen: Instant,
+    upload: Upload,
+    ingress: Bandwidth,
+    sending: Option<(crate::coop::Frame, usize)>,
+}
+
 pub(super) struct SpectateHub {
     socket: Option<UdpSocket>,
+    coop: std::collections::BTreeMap<[u8; TOKEN_BYTES], CoopUdp>,
+    coop_cursor: usize,
     match_id: u64,
     members: [Option<Participant>; SEATS],
     source_sequences: [u32; SEATS],
@@ -180,6 +191,8 @@ impl SpectateHub {
             .filter(|socket| socket.set_nonblocking(true).is_ok());
         Self {
             socket,
+            coop: std::collections::BTreeMap::new(),
+            coop_cursor: 0,
             match_id: 0,
             members: std::array::from_fn(|_| None),
             source_sequences: [0; SEATS],
@@ -328,12 +341,83 @@ impl SpectateHub {
         })
     }
 
+    pub(super) fn port(&self) -> Option<u16> {
+        Some(self.socket.as_ref()?.local_addr().ok()?.port())
+    }
+
+    fn receive_coop(&mut self, state: &RoomState, packet: &[u8], address: std::net::SocketAddr, now: Instant) {
+        use crate::{coop::{Channel, Role}, spectate_wire::{COOP_HEARTBEAT, COOP_READY}};
+        let Some(token) = packet.get(1..UPLOAD_FRAGMENT_OFFSET).and_then(|bytes| <[u8; TOKEN_BYTES]>::try_from(bytes).ok()) else {
+            return;
+        };
+        if packet[0] == COOP_HEARTBEAT && packet.len() == UPLOAD_FRAGMENT_OFFSET {
+            let entry = self.coop.entry(token);
+            let client = match entry {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let Some(session) = state.coop_hub.bind(&crate::game_config::hex(&token), Channel::Frame, now) else { return };
+                    if session.role() == Role::Spectator { return; }
+                    entry.insert(CoopUdp {
+                        session, address, seen: now, upload: Upload::default(),
+                        ingress: Bandwidth::new(now, INGRESS_BURST, INGRESS_RATE), sending: None,
+                    })
+                }
+            };
+            if client.address == address && client.session.is_current() {
+                client.seen = now;
+                let mut reply = [COOP_READY; UPLOAD_FRAGMENT_OFFSET];
+                reply[1..].copy_from_slice(&token);
+                if let Some(socket) = &self.socket {
+                    let _ = socket.send_to(&reply, address);
+                }
+            }
+        } else if let Some(client) = self.coop.get_mut(&token)
+            && client.address == address && client.session.role() == Role::P1 && client.session.is_current()
+            && let Some(fragment) = fragment(packet, UPLOAD_FRAGMENT_OFFSET)
+            && let Some(parts) = client.upload.receive(fragment, &mut client.ingress, now)
+        {
+            client.session.send_frame(&parts.concat());
+        }
+    }
+
+    fn send_coop_fragments(&mut self) {
+        use crate::spectate_wire::{COOP_DOWNLOAD, MAX_FRAGMENT};
+        let Some(socket) = &self.socket else { return };
+        let count = self.coop.len();
+        if count == 0 { return; }
+        for (index, (token, client)) in self.coop.iter_mut().enumerate() {
+            if index == self.coop_cursor && client.sending.is_none() {
+                client.sending = client.session.poll_frame().map(|frame| (frame, 0));
+            }
+            if client.sending.as_ref().is_some_and(|(frame, _)| !client.session.frame_current(frame)) {
+                client.sending = None;
+            }
+            if let Some((frame, offset)) = &mut client.sending {
+                let frame = &frame.payload;
+                let length = (frame.len() - *offset).min(MAX_FRAGMENT);
+                let mut packet = Vec::with_capacity(UPLOAD_FRAGMENT_OFFSET + 6 + length);
+                packet.push(COOP_DOWNLOAD);
+                packet.extend(token);
+                packet.extend(&frame[16..20]);
+                packet.extend([(*offset / MAX_FRAGMENT) as u8, frame.len().div_ceil(MAX_FRAGMENT) as u8]);
+                packet.extend(&frame[*offset..*offset + length]);
+                *offset += length;
+                if socket.send_to(&packet, client.address).is_err() || *offset == frame.len() {
+                    client.sending = None;
+                }
+            }
+        }
+        self.coop_cursor = (self.coop_cursor + 1) % count;
+    }
+
     pub(super) fn poll(
         &mut self,
         state: &RoomState,
         now: Instant,
     ) -> (bool, Option<SpectateStats>) {
         self.synchronize(state);
+        self.coop.retain(|_, client| client.session.is_current() && now.duration_since(client.seen) < Duration::from_secs(5));
+        if self.coop_cursor >= self.coop.len() { self.coop_cursor = 0; }
         let mut datagram = [0; MAX_DATAGRAM + 1];
         for _ in 0..UDP_RECEIVE_LIMIT {
             let Some((size, address)) = self
@@ -344,7 +428,9 @@ impl SpectateHub {
                 break;
             };
             let packet = &datagram[..size];
-            if let Some(index) = self.lan_sender(packet, address, now) {
+            if size <= MAX_DATAGRAM && matches!(packet.first(), Some(&crate::spectate_wire::COOP_HEARTBEAT | &crate::spectate_wire::COOP_UPLOAD)) {
+                self.receive_coop(state, packet, address, now);
+            } else if let Some(index) = self.lan_sender(packet, address, now) {
                 self.receive(index, packet, now);
             }
         }
@@ -353,7 +439,8 @@ impl SpectateHub {
                 break;
             }
         }
-        let pending = self
+        self.send_coop_fragments();
+        let pending = !self.coop.is_empty() || self
             .members
             .iter()
             .flatten()

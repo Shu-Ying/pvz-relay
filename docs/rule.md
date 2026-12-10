@@ -8,7 +8,17 @@
 
 ### 1.1 座位与接力机制 (2–4 人)
 * **座位顺序**：`Seat 1 -> Seat 2 -> ... -> Seat N`（`Seat N` 为守底位）。
-* **服务端权威排表**：进关前由服务端一次性生成整关波次表并统一下发，所有座位获得**完全一致**的每波僵尸数量与类型；各座位按本地战斗进度独立推进波次，并按地形规则独立抽取出场行。
+* **服务端按座位排表**：每关准备时，服务端按已占用槽位的顺序锁定座位梯度，并向每个座位下发自己的整关波次表。各座位按本地战斗进度独立推进波次，按地形规则抽取出场行。开战前进出房间或换座会刷新座位卡片。空槽不计入顺序，最后一个已占用座位为守底位。
+* **座位梯度**：`dist = (player_count - 1) - seat_index`，其中 `seat_index` 是从 0 起算的已占用座位排名。2 人局采用 `1 → 0`，3 人局采用 `2 → 1 → 0`，4 人局采用 `3 → 2 → 1 → 0`，单人房采用 `0`。
+
+  | 距守底位 | 刷怪预算倍率 | 精英权重倍率 | 每关额外开局阳光 | 卡槽冷却缩短 |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 3 | 2.0× | 1.6× | 200 | 15% |
+  | 2 | 1.5× | 1.35× | 125 | 8% |
+  | 1 | 1.2× | 1.15× | 75 | 0% |
+  | 0 | 1.0× | 1.0× | 0 | 0% |
+
+  `seatModifiers` 按距离从 0 到 3 配置。每关阳光重置后，将座位阳光加到基础开局阳光，储备阳光海克斯照常结算。卡槽冷却与适用的海克斯、星级和全泳池水生增益按剩余比例叠乘，最低为基础冷却的 25%，且至少 1 游戏刻。第一波按物理槽位额外等待 `firstTickOffsetPerSeat`，默认每后移一槽加 200 游戏刻（约 2 秒）。
 * **人数血量加成**：第 1 关使用基础血量；从第 2 关起按本关开战时锁定的参战人数缩放，每多 1 人，首次生成的僵尸**本体血量增加基础值的 5%**（防具使用基础血量；跨座位接力沿用交接时剩余本体与防具血量）。
 * **漏怪传递**：`Seat 1..(N-1)` 漏过的僵尸不触发游戏结束，直接传递至 `Seat (i+1)` 的**同一行**：
   * **传递范围**：所有能触发左侧失守线的僵尸均向后传递（含普通/防具怪、撑杆、海豚、舞王及伴舞、橄榄球、未自爆的小丑、跳跳、折返后的矿工、梯子、投篮、冰车、雪橇队员、巨人及小鬼、气球等）；仅天然不触碰失守线的机制怪（蹦极、逃跑的雪人、中途自爆的小丑）与地下钻行阶段的矿工不触发传递。
@@ -203,7 +213,7 @@ fn base_wave_budget(stage: &StageConfig, wave_index: u32) -> f32 {
 
 ```
 
-普通、困难和极难每关前 5 波按原整数点数的 75% 结算，从后半段第一波的 100% 线性增加到最后一波的 120%。中间波使用原点数，快速难度各波倍率为 100%。先将原点数乘以波次倍率并四舍五入，再应用旗帜波倍率。热更新字段为各难度下的 `earlyBudgetMultiplier` 和 `finalBudgetMultiplier`。
+普通、困难和极难每关前 5 波按原整数点数的 75% 结算，从后半段第一波的 100% 线性增加到最后一波的 120%。中间波使用原点数，快速难度各波倍率为 100%。先将原点数乘以波次倍率并四舍五入，再应用旗帜波倍率。热更新字段为各难度下的 `earlyBudgetMultiplier` 和 `finalBudgetMultiplier`。在波次预算取整前乘本座位的 `budget_mult`，在波次、地形、冰道与关卡进度筛完候选池后再放大池内精英的权重。铁桶、铁门、潜水和路障加报纸变种等 T2.5 敌人保持原权重，红眼巨人继续使用独立的红眼权重。列阵关以该倍率缩放每波数量，沿用各波原有的候选池。僵王关由首领逻辑安排出怪。
 
 困难和极难在同一关内每经过一波旗帜，后续波次新刷出的僵尸分别累计增加 3% 和 5% 的本体生命与护甲。第 11 波获得第一档，第 21 波获得第二档，进入新关后重新计数。盲盒外壳沿用独立的壳生命值。
 
@@ -211,12 +221,12 @@ fn base_wave_budget(stage: &StageConfig, wave_index: u32) -> f32 {
 // 整关预生成循环外初始化：
 bobsled_unlock_wave = None
 
-function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave):
+function generate_wave(stage_cfg, wave_index, diff_cfg, seat, &mut bobsled_unlock_wave):
     is_flag_wave = (wave_index % 10 == 0)
     budget = ceil(base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier)
-    budget = round(budget * wave_budget_multiplier)
+    budget = round(budget * wave_budget_multiplier * seat.budget_mult)
     if is_flag_wave:
-        budget = ceil(budget * 2.5) // 旗帜大波强膨胀
+        budget = ceil(budget * flag_budget_multiplier) // 旗帜大波，默认 3.0×
 
     result = []
     if is_flag_wave:
@@ -237,12 +247,12 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, &mut bobsled_unlock_wave
         if valid_pool.is_empty():
             break
 
-        // 权重不衰减；红眼独立缩放，其余显式按 z.is_elite 判定（T2.5 不吃精英倍率）
+        // z.weight 为关卡进度和变体调整后的权重
         picked = weighted_random_pick(valid_pool, |z| {
             if z.id == GigaGargantuar {
                 max(1, floor(z.weight * diff_cfg.giga_weight_multiplier))
             } else if z.is_elite {
-                floor(z.weight * diff_cfg.elite_weight_multiplier)
+                round(max(1, floor(z.weight * diff_cfg.elite_weight_multiplier)) * seat.elite_weight_mult)
             } else {
                 z.weight
             }

@@ -71,16 +71,15 @@ struct Ticket {
 }
 
 impl Service {
+    #[cfg(test)]
     pub fn new(limits: Limits) -> Self {
-        Self {
-            limits,
-            tickets: Mutex::default(),
-            global: Arc::new(Mutex::new(GlobalBudget::new(
-                limits.global_bytes,
-                limits.max_frame_bytes() + FRAME_HEADER,
-                Instant::now(),
-            ))),
-        }
+        Self::with_budget(limits, Arc::new(Mutex::new(GlobalBudget::new(
+            limits.global_bytes, limits.max_frame_bytes() + FRAME_HEADER, Instant::now(),
+        ))))
+    }
+
+    pub fn with_budget(limits: Limits, global: Arc<Mutex<GlobalBudget>>) -> Self {
+        Self { limits, tickets: Mutex::default(), global }
     }
 
     pub fn issue(

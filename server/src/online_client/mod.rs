@@ -1,3 +1,4 @@
+mod coop;
 mod game_config;
 mod net;
 mod peer;

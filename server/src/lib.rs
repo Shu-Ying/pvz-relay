@@ -1,4 +1,5 @@
 pub mod boss_zomboss;
+pub mod coop;
 pub mod game_config;
 pub mod network;
 #[cfg(test)]

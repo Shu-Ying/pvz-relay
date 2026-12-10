@@ -41,8 +41,8 @@ impl Bucket {
 
 pub(super) struct GlobalBudget {
     bucket: Bucket,
-    waiting: BTreeSet<(Instant, u64)>,
-    active: BTreeMap<u64, (Instant, Instant)>,
+    waiting: BTreeSet<(bool, Instant, u64)>,
+    active: BTreeMap<u64, (bool, Instant, Instant)>,
 }
 
 impl GlobalBudget {
@@ -55,25 +55,25 @@ impl GlobalBudget {
     }
 
     fn remove(&mut self, id: u64) {
-        if let Some((entered, _)) = self.active.remove(&id) {
-            self.waiting.remove(&(entered, id));
+        if let Some((spectator, entered, _)) = self.active.remove(&id) {
+            self.waiting.remove(&(spectator, entered, id));
         }
     }
 
-    fn try_take(&mut self, id: u64, bytes: usize, now: Instant) -> bool {
-        while let Some(&(_, first)) = self.waiting.first() {
-            if now.saturating_duration_since(self.active[&first].1) < Duration::from_millis(250) {
+    fn try_take(&mut self, id: u64, bytes: usize, now: Instant, spectator: bool) -> bool {
+        while let Some(&(_, _, first)) = self.waiting.first() {
+            if now.saturating_duration_since(self.active[&first].2) < Duration::from_millis(250) {
                 break;
             }
             self.remove(first);
         }
-        if let Some((_, last_poll)) = self.active.get_mut(&id) {
+        if let Some((_, _, last_poll)) = self.active.get_mut(&id) {
             *last_poll = now;
         } else {
-            self.active.insert(id, (now, now));
-            self.waiting.insert((now, id));
+            self.active.insert(id, (spectator, now, now));
+            self.waiting.insert((spectator, now, id));
         }
-        if self.waiting.first().is_some_and(|&(_, first)| first == id)
+        if self.waiting.first().is_some_and(|&(_, _, first)| first == id)
             && self.bucket.allows(bytes, now)
         {
             self.remove(id);
@@ -90,6 +90,7 @@ pub(super) struct ViewerBudget {
     local: Bucket,
     global: Arc<Mutex<GlobalBudget>>,
     queued: bool,
+    spectator: bool,
 }
 
 impl ViewerBudget {
@@ -105,7 +106,14 @@ impl ViewerBudget {
             local: Bucket::new(rate, burst, now),
             global,
             queued: false,
+            spectator: true,
         }
+    }
+
+    pub fn coop(id: u64, rate: u64, burst: usize, global: Arc<Mutex<GlobalBudget>>, now: Instant) -> Self {
+        let mut budget = Self::new(id, rate, burst, global, now);
+        budget.spectator = false;
+        budget
     }
 
     pub fn try_take(&mut self, bytes: usize, now: Instant) -> bool {
@@ -113,7 +121,7 @@ impl ViewerBudget {
             self.clear_wait();
             return false;
         }
-        let allowed = self.global.lock().unwrap().try_take(self.id, bytes, now);
+        let allowed = self.global.lock().unwrap().try_take(self.id, bytes, now, self.spectator);
         self.queued = !allowed;
         if allowed {
             self.local.take(bytes);
@@ -151,6 +159,21 @@ mod tests {
         assert!(!first.try_take(100, refill));
         assert!(second.try_take(100, refill));
         assert!(first.try_take(100, refill + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn co_op_frames_take_shared_credit_before_waiting_spectators() {
+        let now = Instant::now();
+        let global = Arc::new(Mutex::new(GlobalBudget::new(1024 * 1024, 1024, now)));
+        let mut spectator = ViewerBudget::new(1, 1024 * 1024, 1024, global.clone(), now);
+        let mut partner = ViewerBudget::coop(2, 96 * 1024, 1024, global, now);
+        assert!(spectator.try_take(1024, now));
+        assert!(!spectator.try_take(1024, now + Duration::from_micros(10)));
+        assert!(!partner.try_take(1024, now + Duration::from_micros(20)));
+        let refunded = now + Duration::from_millis(1);
+        assert!(!spectator.try_take(1024, refunded));
+        assert!(partner.try_take(1024, refunded));
+        assert!(spectator.try_take(1024, refunded + Duration::from_millis(1)));
     }
 
     #[test]

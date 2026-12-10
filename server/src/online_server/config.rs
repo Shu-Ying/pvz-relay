@@ -16,6 +16,8 @@ struct FileSettings {
     max_rooms: usize,
     server_password: Option<String>,
     spectate_enabled: bool,
+    coop_enabled: bool,
+    coop_pair_bytes_per_sec: u64,
     spectate_per_viewer_bytes_per_sec: u64,
     spectate_global_bytes_per_sec: u64,
     spectate_publish_bytes_per_sec: u64,
@@ -31,6 +33,8 @@ impl Default for FileSettings {
             max_rooms: 32,
             server_password: None,
             spectate_enabled: false,
+            coop_enabled: true,
+            coop_pair_bytes_per_sec: 96 * 1024,
             spectate_per_viewer_bytes_per_sec: 128 * 1024,
             spectate_global_bytes_per_sec: 1024 * 1024,
             spectate_publish_bytes_per_sec: 128 * 1024,
@@ -46,6 +50,8 @@ pub(super) struct Settings {
     pub max_rooms: usize,
     pub empty_room_ttl: Duration,
     pub spectate: Option<Limits>,
+    pub coop_pair_rate: Option<u64>,
+    pub frame_budget_rate: u64,
     pub version_path: Option<PathBuf>,
     password: Option<Digest>,
 }
@@ -77,11 +83,19 @@ impl Settings {
         if !(1..=3600).contains(&settings.empty_room_ttl_seconds) {
             return Err(invalid("empty_room_ttl_seconds must be between 1 and 3600"));
         }
+        if !(90 * 1024..=100 * 1024).contains(&settings.coop_pair_bytes_per_sec) {
+            return Err(invalid("coop_pair_bytes_per_sec must be between 90 and 100 KiB/s"));
+        }
+        let frame_budget_rate = if settings.coop_enabled {
+            settings.spectate_global_bytes_per_sec.min(1024 * 1024)
+        } else {
+            settings.spectate_global_bytes_per_sec
+        };
         let limits = Limits {
             publisher_bytes: settings.spectate_publish_bytes_per_sec,
             publisher_fps: settings.spectate_publish_max_fps,
             viewer_bytes: settings.spectate_per_viewer_bytes_per_sec,
-            global_bytes: settings.spectate_global_bytes_per_sec,
+            global_bytes: frame_budget_rate,
         };
         if limits.viewer_bytes == 0 || limits.global_bytes == 0 || limits.publisher_bytes == 0 {
             return Err(invalid("spectate bandwidth limits must be nonzero"));
@@ -112,6 +126,8 @@ impl Settings {
             max_rooms: settings.max_rooms,
             empty_room_ttl: Duration::from_secs(settings.empty_room_ttl_seconds),
             spectate: settings.spectate_enabled.then_some(limits),
+            coop_pair_rate: settings.coop_enabled.then_some(settings.coop_pair_bytes_per_sec),
+            frame_budget_rate,
             version_path,
             password: settings
                 .server_password

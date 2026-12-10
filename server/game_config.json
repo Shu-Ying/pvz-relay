@@ -1,6 +1,62 @@
 {
   "shock_internal_cooldown_sec": 7.0,
   "shock_chain_buildup_ratio": 0.0,
+  "zombie_mechanics": {
+    "ice_track_move_bonus_percent": 35,
+    "football_moving_armor_reduction_percent": 35,
+    "pole_run_ticks": 180,
+    "pole_break_damage": 800,
+    "ladder_count": 2,
+    "ladder_climb_speed_percent": 50,
+    "newspaper_lunge_windup_ticks": 8,
+    "newspaper_lunge_air_ticks": 22,
+    "newspaper_lunge_landing_ticks": 8,
+    "newspaper_lunge_distance_pixels": 80,
+    "newspaper_lunge_height_pixels": 24,
+    "newspaper_bite_speed_per_stack_percent": 5,
+    "newspaper_bite_damage_per_stack_percent": 5,
+    "pogo_projectile_evade_height_percent": 68,
+    "dancer_share_percent": 45,
+    "jack_countdown_ticks": 150,
+    "jack_forced_health_percent": 30,
+    "jack_risk_start_tiles": 2,
+    "jack_risk_check_ticks": 25,
+    "jack_risk_start_bp": 100,
+    "jack_risk_step_bp": 100,
+    "jack_risk_max_bp": 3500,
+    "catapult_empty_speed_percent": 50,
+    "dolphin_jump_tiles": 2,
+    "iron_door": {
+      "hits_per_reflection": 7,
+      "normal_damage": 40,
+      "cold_damage": 40,
+      "fire_damage": 55,
+      "poison_damage": 35,
+      "shock_damage": 40,
+      "ground_damage": 60,
+      "frost_damage": 55,
+      "ground_max_hits": 4,
+      "slow_ticks": 300,
+      "slow_interval_percent": 35,
+      "burn_ticks": 300,
+      "burn_damage_per_second": 10,
+      "poison_ticks": 400,
+      "poison_damage_per_second": 8,
+      "poison_max_stacks": 2,
+      "paralysis_ticks": 80,
+      "frost_trail_speed_percent": 35
+    },
+    "bungee": {
+      "interceptedHealthRatio": 0.35,
+      "releaseDelayTicks": 100,
+      "weightByDifficulty": {
+        "fast": {"light": 100, "medium": 45, "heavy": 12},
+        "normal": {"light": 100, "medium": 65, "heavy": 25},
+        "hard": {"light": 100, "medium": 80, "heavy": 45},
+        "extreme": {"light": 100, "medium": 100, "heavy": 65}
+      }
+    }
+  },
   "element_resistance": {
     "enabledDifficulties": ["hard", "extreme"],
     "durationSec": 15.0,
@@ -1228,7 +1284,13 @@
       "percentPerLevel": 0
     }
   },
-  "openingSun": {"base": 50, "seatBonus": [0, 15, 20, 25], "hexCap": 175},
+  "openingSun": {"base": 50, "hexCap": 175},
+  "seatModifiers": [
+    {"budget_mult": 1.0, "elite_weight_mult": 1.0, "bonus_sun": 0, "seed_cd_reduction": 0.0},
+    {"budget_mult": 1.2, "elite_weight_mult": 1.15, "bonus_sun": 75, "seed_cd_reduction": 0.0},
+    {"budget_mult": 1.5, "elite_weight_mult": 1.35, "bonus_sun": 125, "seed_cd_reduction": 0.08},
+    {"budget_mult": 2.0, "elite_weight_mult": 1.6, "bonus_sun": 200, "seed_cd_reduction": 0.15}
+  ],
   "waves": {
     "flagHealthBonus": {"hardPerFlag": 0.03, "extremePerFlag": 0.05},
     "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.03},
@@ -1241,8 +1303,7 @@
     "flagBudgetMultiplier": 3.0,
     "seatBuffer": {
       "firstTickOffsetPerSeat": 200,
-      "earlyWaveCount": 5,
-      "earlyIntervalBonusPercentPerSeat": 8
+      "earlyWaveCount": 5
     },
     "lateAssault": {
       "minProgress": 0.55,

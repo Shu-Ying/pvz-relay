@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crate::game_config::GameConfig;
+use crate::coop;
+use crate::game_config::{GameConfig, SeatModifiers};
+use rand::{Rng, SeedableRng, rngs::StdRng};
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
@@ -31,6 +33,7 @@ mod v4;
 pub use transport::serve;
 
 const HEARTBEAT: Duration = Duration::from_secs(6);
+const PARTNER_TAKEOVER: Duration = Duration::from_secs(30);
 const WAITING_RESERVATION: Duration = Duration::from_secs(15);
 const MATCH_RESERVATION: Duration = Duration::from_secs(30);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -178,6 +181,9 @@ impl PlayerProgress {
 }
 
 struct Member {
+    partner: Option<Box<Member>>,
+    coop_capable: bool,
+    coop_departed: bool,
     id: u64,
     key: String,
     identity: String,
@@ -205,7 +211,7 @@ struct Member {
     plant_picks: u8,
     notice: Option<RoomError>,
     progress: Option<PlayerProgress>,
-    element_credits: BTreeMap<(u64, BreachId, Option<u64>), i8>,
+    element_credits: BTreeMap<(u64, BreachId, Option<u64>), (i8, bool)>,
     results_capable: bool,
 }
 
@@ -250,6 +256,11 @@ struct CharmKillXp {
     xp_amount: u32,
 }
 
+struct SeatStage {
+    modifiers: SeatModifiers,
+    waves: Vec<Vec<ZombieSpawn>>,
+}
+
 struct RunState {
     stages: Vec<StageConfig>,
     active_enemy_hexes: Vec<&'static str>,
@@ -259,7 +270,7 @@ struct RunState {
     mutators: StageMutators,
     results: RunResults,
     stage_index: usize,
-    waves: Vec<Vec<ZombieSpawn>>,
+    seats: [Option<SeatStage>; 4],
     yeti_spawned: u8,
     yeti_event: Option<YetiEvent>,
     yeti_killed_this_stage: bool,
@@ -352,6 +363,9 @@ pub struct RoomState {
     mowing_seats: [Option<SeatId>; 7],
     last_load_timeout: Option<u64>,
     swaps: Vec<(SeatId, SeatId)>,
+    coop_invites: BTreeMap<u64, u64>,
+    pub(crate) coop_hub: coop::Hub,
+    pub(crate) coop_enabled: bool,
     kicked_identities: BTreeSet<String>,
     kicked_keys: BTreeMap<String, Option<Instant>>,
     kicked_connections: BTreeSet<u64>,
@@ -507,6 +521,9 @@ impl RoomState {
             mowing_seats: [None; 7],
             last_load_timeout: None,
             swaps: Vec::new(),
+            coop_invites: BTreeMap::new(),
+            coop_hub: coop::Hub::default(),
+            coop_enabled: true,
             kicked_identities: BTreeSet::new(),
             kicked_keys: BTreeMap::new(),
             kicked_connections: BTreeSet::new(),
@@ -549,7 +566,9 @@ impl RoomState {
     ) -> Result<(), RoomError> {
         self.tick(now);
         self.ensure_open()?;
-        self.attach_member(connection, admission, now)
+        let result = self.attach_member(connection, admission, now);
+        self.update_coop(now);
+        result
     }
 
     fn ensure_open(&self) -> Result<(), RoomError> {
@@ -592,6 +611,10 @@ impl RoomState {
                     self.reattach(seat, connection, now);
                     return Ok(());
                 }
+                if let Some(seat) = self.partner_matching(|partner| partner.key == key && partner.identity == identity) {
+                    self.reattach_partner(seat, connection, now);
+                    return Ok(());
+                }
                 if self.phase != Phase::Waiting {
                     return Err("STARTED");
                 }
@@ -605,7 +628,8 @@ impl RoomState {
                     .members
                     .iter()
                     .flatten()
-                    .any(|member| member.key == key || member.identity == identity)
+                    .any(|member| member.key == key || member.identity == identity
+                        || member.partner.as_ref().is_some_and(|p| p.key == key || p.identity == identity))
                 {
                     return Err("SESSION");
                 }
@@ -620,10 +644,13 @@ impl RoomState {
                 if self.kicked_keys.contains_key(key) {
                     return Err("KICKED");
                 }
-                let seat = self
-                    .seat_matching(|member| member.key == key)
-                    .ok_or("SESSION")?;
-                self.reattach(seat, connection, now);
+                if let Some(seat) = self.seat_matching(|member| member.key == key) {
+                    self.reattach(seat, connection, now);
+                } else if let Some(seat) = self.partner_matching(|partner| partner.key == key) {
+                    self.reattach_partner(seat, connection, now);
+                } else {
+                    return Err("SESSION");
+                }
             }
         }
         Ok(())
@@ -632,6 +659,7 @@ impl RoomState {
     fn reattach(&mut self, seat: SeatId, connection: u64, now: Instant) {
         let member = self.member_mut(seat);
         member.connection = Some(connection);
+        member.coop_capable = false;
         member.last_traffic = now;
         member.disconnected_at = None;
         member.hosted_resume_until = None;
@@ -666,7 +694,13 @@ impl RoomState {
             };
         };
         self.member_mut(seat).last_traffic = now;
-        let host = self.member(seat).host;
+        let member = self.member(seat);
+        if member.partner.is_some() && !member.coop_capable
+            && !matches!(command, RoomCommand::Ping | RoomCommand::Close | RoomCommand::Leave)
+        {
+            return Err("VERSION");
+        }
+        let host = member.host;
         match command {
             RoomCommand::Ping => return Ok("PONG\n".into()),
             RoomCommand::Sync(results, defeat_scene) => {
@@ -676,7 +710,7 @@ impl RoomState {
                 if results {
                     self.enable_results_for(seat);
                 }
-                return Ok(self.sync(seat, results, defeat_scene, now));
+                return Ok(self.sync(seat, connection, results, defeat_scene, now));
             }
             RoomCommand::AckElementCredit(match_id, from, sequence, child) => {
                 let match_id = match_id.parse().map_err(|_| "INVALID")?;
@@ -781,11 +815,14 @@ impl RoomState {
                 if seat == target {
                     return Err("SEAT");
                 }
-                let kicked = self.members[target - 1].take().ok_or("SEAT")?;
-                self.kicked_identities.insert(kicked.identity);
+                let mut kicked = self.members[target - 1].take().ok_or("SEAT")?;
+                let partner = kicked.partner.take().map(|member| *member);
                 let expires = self.settings.port.is_none().then(|| now + MATCH_RESERVATION);
-                self.kicked_keys.insert(kicked.key, expires);
-                self.kicked_connections.extend(kicked.connection);
+                for member in std::iter::once(kicked).chain(partner) {
+                    self.kicked_identities.insert(member.identity);
+                    self.kicked_keys.insert(member.key, expires);
+                    self.kicked_connections.extend(member.connection);
+                }
                 self.clear_swap_for(target);
             }
             RoomCommand::Start => {
@@ -911,7 +948,7 @@ impl RoomState {
             }
             RoomCommand::Waves(id) => {
                 self.require_match(id)?;
-                return Ok(self.waves_reply());
+                return Ok(self.waves_reply(seat));
             }
             RoomCommand::Cancel(id) => {
                 require_host(host)?;
@@ -1057,7 +1094,7 @@ impl RoomState {
                     let source = source.parse().map_err(|_| "INVALID")?;
                     let owner = owner.parse().map_err(|_| "INVALID")?;
                     let report = ElementKill { parent, child, pyro: *action == "PYROKILL", pyro_reaction, source, owner, experience: *experience == "1", star: *star == "1" };
-                    let Ok((kind, amount, experience, star)) = self.combat.as_mut().expect("active match")
+                    let Ok((kind, amount, experience, star, partner_effect)) = self.combat.as_mut().expect("active match")
                         .record_remote_element_kill(seat, report) else {
                             return Ok(format!("REJECT {request}\n"));
                         };
@@ -1067,7 +1104,7 @@ impl RoomState {
                     let mut killed_yeti = false;
                     if let Some(member) = self.members.get_mut(owner - 1).and_then(Option::as_mut) {
                         if star {
-                            member.element_credits.insert(credit, source);
+                            member.element_credits.insert(credit, (source, partner_effect));
                         }
                         if playing && experience
                             && let Some(progress) = &mut member.progress
@@ -1348,7 +1385,7 @@ impl RoomState {
                 member.as_ref().map(|member| (index + 1, member.name.clone(), member.results_capable))
             })),
             stage_index: 0,
-            waves: Vec::new(),
+            seats: std::array::from_fn(|_| None),
             yeti_spawned: 0,
             yeti_event: None,
             yeti_killed_this_stage: false,
@@ -1370,15 +1407,22 @@ impl RoomState {
         Ok(())
     }
 
+    fn occupied_seats(&self) -> impl DoubleEndedIterator<Item = SeatId> + '_ {
+        self.members.iter().enumerate().filter_map(|(index, slot)| slot.as_ref().map(|_| index + 1))
+    }
+
+    fn seat_modifiers(&self, seat: SeatId) -> SeatModifiers {
+        if let Some(run) = &self.run {
+            return run.seats[seat - 1].as_ref().expect("occupied stage seat").modifiers;
+        }
+        let distance = self.occupied_seats().rev().position(|other| other == seat).expect("occupied room seat");
+        self.game_config.seat_modifiers(distance)
+    }
+
     fn prepare_stage(&mut self, now: Instant, is_first_stage: bool) {
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-        let active_seats: Vec<usize> = self
-            .members
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, slot)| slot.as_ref().map(|_| idx + 1))
-            .collect();
+        let active_seats: Vec<_> = self.occupied_seats().collect();
         let stage_participants = active_seats.len().max(1);
         let (stage_cfg, yeti_event, pending_yeti, pending_lightning, pending_sunflower) = {
             let run = self.run.as_mut().expect("active run");
@@ -1405,25 +1449,37 @@ impl RoomState {
                 stage_cfg.map = StageMap::Roof;
             }
             let lightning_night = run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT);
-            run.waves = if column_mode {
-                generate_column_waves(&mut rng, &self.game_config)
-            } else {
-                generate_room_waves(&stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool, run.mutators.active_mutator_id() == Some(SNOW_SKATING), lightning_night, &mut rng, &self.game_config)
-            };
-            run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
-            run.enemy_hex_vote = None;
-            if run.active_enemy_hexes.contains(&"steel_reinforcement") {
-                crate::stage::reinforce_stage_waves(&mut run.waves, &mut rng);
-            }
-            if full_pool {
-                crate::stage::enforce_full_pool_waves(&mut run.waves);
-            }
-            crate::stage::limit_wave_payloads(&mut run.waves);
             let is_boss_stage = run.stage_index + 1 == run.stages.len()
                 && self.game_config.boolean(&["boss_zomboss", "enabled"], true);
+            let wave_seed = rng.random();
+            run.seats = std::array::from_fn(|_| None);
+            for (distance, &seat) in active_seats.iter().rev().enumerate() {
+                let modifiers = self.game_config.seat_modifiers(distance);
+                let mut wave_rng = StdRng::seed_from_u64(wave_seed);
+                let mut waves = if is_boss_stage {
+                    Vec::new()
+                } else if column_mode {
+                    generate_column_waves(&mut wave_rng, &self.game_config, modifiers)
+                } else {
+                    generate_room_waves(
+                        &stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool,
+                        run.mutators.active_mutator_id() == Some(SNOW_SKATING), lightning_night,
+                        &mut wave_rng, &self.game_config, modifiers,
+                    )
+                };
+                if run.active_enemy_hexes.contains(&"steel_reinforcement") {
+                    crate::stage::reinforce_stage_waves(&mut waves, &mut wave_rng);
+                }
+                if full_pool {
+                    crate::stage::enforce_full_pool_waves(&mut waves);
+                }
+                crate::stage::limit_wave_payloads(&mut waves);
+                run.seats[seat - 1] = Some(SeatStage { modifiers, waves });
+            }
+            run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
+            run.enemy_hex_vote = None;
             if is_boss_stage {
                 stage_cfg.map = StageMap::Roof;
-                run.waves.clear();
                 run.yeti_event = None;
                 run.boss = Some(crate::boss_zomboss::BossState::new(
                     &self.game_config,
@@ -1483,6 +1539,9 @@ impl RoomState {
             .collect();
         for (index, slot) in self.members.iter_mut().enumerate() {
             if let Some(member) = slot {
+                if member.partner.as_ref().is_some_and(|partner| partner.coop_departed) {
+                    member.partner = None;
+                }
                 member.loaded = false;
                 member.picked = false;
                 member.loadout_preview = None;
@@ -1583,6 +1642,9 @@ impl RoomState {
                 if release_offline && !member.host && !member.online() {
                     *slot = None;
                 } else {
+                    if member.partner.as_ref().is_some_and(|partner| partner.coop_departed) {
+                        member.partner = None;
+                    }
                     member.ready = false;
                     member.loaded = false;
                     member.picked = false;
@@ -1627,7 +1689,11 @@ impl RoomState {
     }
 
     fn leave(&mut self, seat: SeatId, now: Instant) {
-        self.remove_member(seat);
+        if self.combat.is_some() && self.member(seat).partner.is_some() {
+            // End the run and release the Board, keeping the partner's login in this room.
+            self.return_to_waiting(false);
+        }
+        self.remove_member(seat, now);
         if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
             self.return_to_waiting(false);
         } else if self.combat.is_some() {
@@ -1636,8 +1702,15 @@ impl RoomState {
         }
     }
 
-    fn remove_member(&mut self, seat: SeatId) {
-        self.members[seat - 1] = None;
+    fn remove_member(&mut self, seat: SeatId, now: Instant) {
+        let member = self.members[seat - 1].take();
+        if self.phase == Phase::Waiting && let Some(mut partner) = member.and_then(|member| member.partner) {
+            if !partner.online() {
+                partner.disconnected_at = Some(now);
+                partner.hosted_resume_until = self.settings.port.is_none().then_some(now + WAITING_RESERVATION);
+            }
+            self.members[seat - 1] = Some(*partner);
+        }
         self.advance_mowers(seat, MAX_MOWER_MASK);
         self.clear_swap_for(seat);
         if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
@@ -1834,6 +1907,11 @@ impl RoomState {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        self.tick_room(now);
+        self.update_coop(now);
+    }
+
+    fn tick_room(&mut self, now: Instant) {
         if self.phase == Phase::Closed {
             return;
         }
@@ -1847,6 +1925,13 @@ impl RoomState {
                 if member.online() && now >= silence {
                     self.mark_offline(seat, silence);
                 }
+            }
+        }
+        for partner in self.members.iter_mut().flatten().filter_map(|member| member.partner.as_deref_mut()) {
+            let silence = partner.last_traffic + HEARTBEAT;
+            if partner.online() && now >= silence {
+                partner.connection = None;
+                partner.disconnected_at = Some(silence);
             }
         }
         self.tick_enemy_hex(now);
@@ -1868,7 +1953,7 @@ impl RoomState {
                             self.phase = Phase::Closed;
                             return;
                         }
-                        self.members[seat - 1] = None;
+                        self.remove_member(seat, now);
                     }
                 }
             }
@@ -1919,8 +2004,8 @@ impl RoomState {
                     .hosted_resume_until
                     .is_some_and(|deadline| now >= deadline)
             }) {
-                if self.phase == Phase::Playing {
-                    self.remove_member(seat);
+                if self.phase == Phase::Playing && self.member(seat).partner.is_none() {
+                    self.remove_member(seat, now);
                     self.finish(now, 'A');
                 } else {
                     self.leave(seat, now);
@@ -1951,7 +2036,7 @@ impl RoomState {
 
     #[cfg(feature = "online-server")]
     pub(crate) fn is_attached(&self, connection: u64) -> bool {
-        self.connection_seat(connection).is_some()
+        self.connection_seat(connection).is_some() || self.partner_connection_seat(connection).is_some()
     }
 
     #[cfg(feature = "online-server")]
@@ -1991,6 +2076,12 @@ impl RoomState {
     }
 
     fn release_expired_guests(&mut self, now: Instant) -> bool {
+        if let Some(seat) = self.seat_matching(|member| {
+            !member.host && member.partner.is_some() && member.expired(now, MATCH_RESERVATION)
+        }) {
+            self.leave(seat, now);
+            return true;
+        }
         let mut released = false;
         let combat = self.combat.as_mut().expect("active match");
         for (index, slot) in self.members.iter_mut().enumerate() {
@@ -2011,7 +2102,12 @@ impl RoomState {
         if let Some(seat) = self.connection_seat(connection) {
             self.mark_offline(seat, now);
             self.update_defeat_report(now);
+        } else if let Some(seat) = self.partner_connection_seat(connection) {
+            let partner = self.member_mut(seat).partner.as_deref_mut().expect("partner connection");
+            partner.connection = None;
+            partner.disconnected_at = Some(now);
         }
+        self.update_coop(now);
     }
 
     fn mark_offline(&mut self, seat: SeatId, now: Instant) {
@@ -2036,6 +2132,175 @@ impl RoomState {
                 .set_match_online(seat, false)
                 .expect("active match seat");
         }
+    }
+
+    fn partner_matching(&self, predicate: impl Fn(&Member) -> bool) -> Option<SeatId> {
+        self.members.iter().position(|slot| {
+            slot.as_ref().and_then(|member| member.partner.as_deref())
+                .is_some_and(|partner| !partner.coop_departed && predicate(partner))
+        }).map(|index| index + 1)
+    }
+
+    fn partner_connection_seat(&self, connection: u64) -> Option<SeatId> {
+        self.partner_matching(|p| p.connection == Some(connection))
+    }
+
+    fn reattach_partner(&mut self, seat: SeatId, connection: u64, now: Instant) {
+        let partner = self.member_mut(seat).partner.as_deref_mut().expect("reserved partner");
+        partner.connection = Some(connection);
+        partner.coop_capable = false;
+        partner.last_traffic = now;
+        partner.disconnected_at = None;
+        partner.hosted_resume_until = None;
+    }
+
+    fn update_coop(&mut self, now: Instant) {
+        let active = self.phase != Phase::Closed && self.combat.is_some();
+        let match_id = if active { self.match_id } else { 0 };
+        let seats = std::array::from_fn(|index| {
+            self.members.get(index).and_then(Option::as_ref).map_or_else(coop::Seat::default, |member| coop::Seat {
+                primary: member.connection,
+                partner: member.partner.as_ref().filter(|p| p.coop_capable).and_then(|partner| partner.connection),
+                partner_id: member.partner.as_ref().map(|partner| partner.id),
+            })
+        });
+        self.coop_hub.update(match_id, seats, now);
+        if self.phase == Phase::Waiting {
+            let members = &self.members;
+            let available = |id| members.iter().flatten().any(|m| m.id == id && m.online() && m.partner.is_none());
+            self.coop_invites.retain(|from, to| available(*from) && available(*to));
+        } else {
+            self.coop_invites.clear();
+        }
+    }
+
+    pub(crate) fn coop_ticket(
+        &mut self, actor: u64, seat: usize, role: coop::Role, channel: coop::Channel, match_id: u64, now: Instant,
+    ) -> Result<String, RoomError> {
+        self.tick(now);
+        if !self.coop_enabled {
+            return Err("COOP_DISABLED");
+        }
+        self.coop_hub.issue(actor, seat, role, channel, match_id, now).ok_or("COOP_TICKET")
+    }
+
+    fn coop_command(
+        &mut self, connection: u64, parts: &[&str], now: Instant,
+    ) -> Result<String, RoomError> {
+        if !self.coop_enabled {
+            return Err("COOP_DISABLED");
+        }
+        if let Some(seat) = self.partner_connection_seat(connection) {
+            match parts {
+                ["COOP_CAP", "1", "1"] => {
+                    self.member_mut(seat).partner.as_mut().unwrap().coop_capable = true;
+                    return Ok("COOP_CAPABLE 1 1\n".into());
+                }
+                ["COOP_LEAVE"] => {
+                    self.require_waiting()?;
+                    self.split_coop_seat(seat)?;
+                }
+                ["SYNC", ..] => {
+                    if !self.member(seat).partner.as_ref().unwrap().coop_capable {
+                        return Err("VERSION");
+                    }
+                    return Ok(self.sync(seat, connection, false, false, now));
+                }
+                ["PING"] => return Ok("PONG\n".into()),
+                ["LEAVE"] => {
+                    if self.combat.is_some() {
+                        let partner = self.member_mut(seat).partner.as_mut().unwrap();
+                        partner.connection = None;
+                        partner.coop_departed = true;
+                        partner.disconnected_at = Some(now);
+                    } else {
+                        self.member_mut(seat).partner = None;
+                    }
+                    return Ok("LEFT\n".into());
+                }
+                ["AVATAR", avatar] => self.member_mut(seat).partner.as_mut().unwrap().avatar = parse_avatar(avatar)?,
+                ["COOP_TICKET", channel, role, target, match_id] => {
+                    return self.coop_ticket_reply(connection, channel, role, target, match_id, now);
+                }
+                _ => return Err("COOP_ROLE"),
+            }
+            return Ok("OK\n".into());
+        }
+        let seat = self.connection_seat(connection).ok_or("SESSION")?;
+        if parts == ["COOP_CAP", "1", "1"] {
+            self.member_mut(seat).coop_capable = true;
+            return Ok("COOP_CAPABLE 1 1\n".into());
+        }
+        if !self.member(seat).coop_capable {
+            return Err("COOP_VERSION");
+        }
+        if let ["COOP_TICKET", channel, role, target, match_id] = parts {
+            return self.coop_ticket_reply(connection, channel, role, target, match_id, now);
+        }
+        self.require_waiting()?;
+        match parts {
+            ["COOP_INVITE", target, id] => {
+                let target = self.parse_target(target, id)?;
+                let member = self.member(seat);
+                let guest = self.member(target);
+                if seat == target || member.partner.is_some() || guest.partner.is_some() || !guest.online() || !guest.coop_capable {
+                    return Err("COOP_PAIR");
+                }
+                if self.coop_invites.iter().any(|(from, to)| [*from, *to].contains(&member.id) || [*from, *to].contains(&guest.id)) {
+                    return Err("COOP_INVITE");
+                }
+                self.coop_invites.insert(member.id, guest.id);
+            }
+            ["COOP_REPLY", answer @ ("0" | "1"), inviter] => {
+                let inviter = inviter.parse::<u64>().map_err(|_| "COOP_INVITE")?;
+                if self.coop_invites.get(&inviter) != Some(&self.member(seat).id) {
+                    return Err("COOP_INVITE");
+                }
+                let from = self.seat_matching(|member| member.id == inviter && member.online()).ok_or("COOP_INVITE")?;
+                if *answer == "1" {
+                    let (primary, guest) = if self.member(seat).host { (seat, from) } else { (from, seat) };
+                    if self.member(primary).partner.is_some() || self.member(guest).partner.is_some() || self.member(guest).host {
+                        return Err("COOP_PAIR");
+                    }
+                    let mut partner = self.members[guest - 1].take().ok_or("COOP_PAIR")?;
+                    partner.ready = false;
+                    self.member_mut(primary).ready = false;
+                    self.member_mut(primary).partner = Some(Box::new(partner));
+                    self.clear_swap_for(primary);
+                    self.clear_swap_for(guest);
+                }
+                self.coop_invites.remove(&inviter);
+            }
+            ["COOP_CANCEL"] => { let inviter = self.member(seat).id; self.coop_invites.remove(&inviter); }
+            ["COOP_LEAVE"] => self.split_coop_seat(seat)?,
+            _ => return Err("COMMAND"),
+        }
+        Ok("OK\n".into())
+    }
+
+    fn split_coop_seat(&mut self, seat: SeatId) -> Result<(), RoomError> {
+        if self.member(seat).partner.is_none() {
+            return Err("COOP_PAIR");
+        }
+        let vacant = self.members.iter().position(Option::is_none).ok_or("FULL")?;
+        let member = self.member_mut(seat);
+        member.ready = false;
+        let mut partner = member.partner.take().expect("checked partner");
+        partner.ready = false;
+        if self.settings.port.is_none() {
+            partner.hosted_resume_until = partner.disconnected_at.map(|at| at + WAITING_RESERVATION);
+        }
+        self.members[vacant] = Some(*partner);
+        Ok(())
+    }
+
+    fn coop_ticket_reply(&mut self, connection: u64, channel: &str, role: &str, seat: &str, match_id: &str, now: Instant) -> Result<String, RoomError> {
+        let lane = coop::Channel::parse(channel).ok_or("INVALID")?;
+        let role = coop::Role::parse(role).ok_or("INVALID")?;
+        let seat = self.parse_seat(seat)?;
+        let match_id = match_id.parse().map_err(|_| "INVALID")?;
+        let token = self.coop_ticket(connection, seat, role, lane, match_id, now)?;
+        Ok(format!("COOP_TICKET {channel} {seat} {match_id} {token}\n"))
     }
 
     fn parse_seat(&self, seat: &str) -> Result<SeatId, RoomError> {
@@ -2139,6 +2404,9 @@ fn prepare_member(
     let avatar = parse_avatar(avatar)?;
     validate_hex(name_hex, MAX_NAME_BYTES, false)?;
     Ok(Member {
+        partner: None,
+        coop_capable: false,
+        coop_departed: false,
         id: connection,
         key: key.into(),
         identity: identity.into(),

@@ -185,8 +185,11 @@ impl RoomState {
         let id = vote.candidates[selected];
         run.active_enemy_hexes.push(id);
         if id == "steel_reinforcement" {
-            crate::stage::reinforce_stage_waves(&mut run.waves, &mut rand::rng());
-            crate::stage::limit_wave_payloads(&mut run.waves);
+            let mut rng = rand::rng();
+            for stage in run.seats.iter_mut().flatten() {
+                crate::stage::reinforce_stage_waves(&mut stage.waves, &mut rng);
+                crate::stage::limit_wave_payloads(&mut stage.waves);
+            }
         }
     }
 

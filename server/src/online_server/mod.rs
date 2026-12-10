@@ -1,4 +1,5 @@
 mod config;
+mod coop_transport;
 mod game_config;
 mod protocol;
 mod rooms;
@@ -11,7 +12,7 @@ mod tests;
 
 use std::{
     io,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -44,11 +45,13 @@ pub async fn run() -> io::Result<()> {
 async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
-    let rooms = Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl).with_game_config(
-        crate::game_config::config_path()?,
-    ));
+    let rooms = Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl)
+        .with_coop(settings.coop_pair_rate.is_some()).with_game_config(crate::game_config::config_path()?));
     rooms.config.latest();
-    let spectate = settings.spectate.map(spectate::Service::new).map(Arc::new);
+    let burst = settings.spectate.map_or(0, |limits| limits.max_frame_bytes() + spectate::FRAME_HEADER)
+        .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });
+    let global = Arc::new(Mutex::new(spectate_budget::GlobalBudget::new(settings.frame_budget_rate, burst, Instant::now())));
+    let spectate = settings.spectate.map(|limits| spectate::Service::with_budget(limits, global.clone())).map(Arc::new);
     let settings = Arc::new(settings);
     let mut next_connection = 0_u64;
     let mut sweep = interval(Duration::from_millis(250));
@@ -71,8 +74,9 @@ async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
                 let rooms = Arc::clone(&rooms);
                 let slots = Arc::clone(&slots);
                 let spectate = spectate.clone();
+                let global = global.clone();
                 tokio::spawn(async move {
-                    transport::handle(socket, connection, permit, &slots, &settings, &rooms, spectate.as_deref()).await;
+                    transport::handle(socket, connection, permit, &slots, &settings, &rooms, spectate.as_deref(), global).await;
                 });
             }
         }

@@ -192,7 +192,7 @@ impl RoomState {
             ("RESUME", [key]) => RoomAdmission::Resume { key },
             _ => return Err("COMMAND"),
         };
-        self.attach_member(connection, admission, now)
+        self.admit(connection, admission, now)
     }
 
     pub(super) fn discovery(&self) -> Option<String> {
@@ -225,8 +225,19 @@ impl RoomState {
     /// Apply a V4 command from an attached connection and encode the reply.
     pub fn command(&mut self, connection: u64, parts: &[&str], now: Instant) -> String {
         self.tick(now);
-        self.try_command(connection, RoomCommand::parse(parts), now)
-            .unwrap_or_else(error_reply)
+        let side = self.partner_connection_seat(connection);
+        if let Some(seat) = side {
+            self.member_mut(seat).partner.as_mut().unwrap().last_traffic = now;
+        }
+        let reply = if self.phase != Phase::Closed
+            && (side.is_some() || parts.first().is_some_and(|command| command.starts_with("COOP_")))
+        {
+            self.coop_command(connection, parts, now)
+        } else {
+            self.try_command(connection, RoomCommand::parse(parts), now)
+        };
+        self.update_coop(now);
+        reply.unwrap_or_else(error_reply)
     }
 
     pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str]) -> Result<(), RoomError> {
@@ -360,17 +371,26 @@ impl RoomState {
         Ok(())
     }
 
-    pub(super) fn waves_reply(&self) -> String {
+    pub(super) fn waves_reply(&self, seat: SeatId) -> String {
         let mut reply = String::new();
-        if let Some(run) = &self.run {
-            append_waves(&mut reply, &run.waves);
+        if let Some(stage) = self.run.as_ref().and_then(|run| run.seats[seat - 1].as_ref()) {
+            append_waves(&mut reply, &stage.waves);
         }
         reply.push_str("OK\n");
         reply
     }
 
-    pub(super) fn sync(&mut self, seat: SeatId, results: bool, defeat_scene: bool, now: Instant) -> String {
+    pub(super) fn sync(&mut self, seat: SeatId, connection: u64, results: bool, defeat_scene: bool, now: Instant) -> String {
         let mut reply = String::new();
+        let is_partner = self.partner_connection_seat(connection) == Some(seat);
+        let coop = self.coop_enabled && (is_partner || self.member(seat).coop_capable);
+        if coop {
+            let member = self.member(seat);
+            let role = if is_partner { 2 } else if member.partner.is_some() { 1 } else { 0 };
+            let outgoing = self.coop_invites.get(&member.id).copied().unwrap_or(0);
+            let incoming = self.coop_invites.iter().find_map(|(&from, &to)| (to == member.id).then_some(from)).unwrap_or(0);
+            writeln!(reply, "COOP_SELF {role} {outgoing} {incoming}").expect("string writer");
+        }
         for (index, member) in self
             .members
             .iter()
@@ -391,12 +411,26 @@ impl RoomState {
             if self.phase == Phase::Choosing && let Some(preview) = &member.loadout_preview {
                 write!(reply, " LOADOUT {preview} {}", u8::from(member.picked)).expect("string writer");
             }
-            reply.push('\n');
+            let modifiers = self.seat_modifiers(index + 1);
+            writeln!(
+                reply, " SEAT_MODIFIERS {} {} {} {}",
+                modifiers.budget_mult, modifiers.elite_weight_mult, modifiers.bonus_sun, modifiers.seed_cd_reduction,
+            ).expect("string writer");
+            if coop && let Some(partner) = &member.partner {
+                let link_offline = self.combat.as_ref().and_then(|_| self.coop_hub.partner_offline_since(index + 1));
+                let offline_since = partner.disconnected_at.into_iter().chain(link_offline).min();
+                let takeover = offline_since.is_some_and(|at| now >= at + super::PARTNER_TAKEOVER);
+                writeln!(reply, "COOP_SEAT {} 1 {} {} {} {} {}", index + 1, partner.id,
+                    u8::from(partner.online() && offline_since.is_none()), u8::from(takeover), partner.avatar, partner.name
+                ).expect("string writer");
+            } else if coop && member.coop_capable {
+                writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 -", index + 1).expect("string writer");
+            }
         }
         let (swap_from, swap_to) = self.swap_for(seat).unwrap_or((0, 0));
         let result = self.phase.result();
         let host = self.host_seat().expect("joined host");
-        let password = if seat == host {
+        let password = if seat == host && !is_partner {
             &self.settings.password
         } else {
             "-"
@@ -425,7 +459,7 @@ impl RoomState {
             self.id,
         )
         .expect("string writer");
-        if let Some(progress) = &self.member(seat).progress {
+        if !is_partner && let Some(progress) = &self.member(seat).progress {
             let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
             let (level, experience) = progress.level_and_experience(difficulty);
             write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
@@ -444,17 +478,28 @@ impl RoomState {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
         }
         reply.push('\n');
-        for (&(match_id, id, child), &source) in self.member(seat).element_credits.iter().take(32) {
+        if coop && let Some(stage) = self.run.as_ref().and_then(|run| run.seats[seat - 1].as_ref()) {
+            let base = self.game_config.int(&["openingSun", "base"], 50, 0, 1000);
+            writeln!(reply, "COOP_SUN {} {base} {}", self.match_id, stage.modifiers.bonus_sun).expect("string writer");
+        }
+        if is_partner {
+            reply.push_str("OK\n");
+            return reply;
+        }
+        for (&(match_id, id, child), &(source, partner_effect)) in self.member(seat).element_credits.iter().take(32) {
+            let operator = if partner_effect { " 2" } else { "" };
             if let Some(child) = child {
-                writeln!(reply, "POISON_CREDIT {match_id} {} {} {child} {source}", id.seat, id.sequence)
+                writeln!(reply, "POISON_CREDIT {match_id} {} {} {child} {source}{operator}", id.seat, id.sequence)
                     .expect("string writer");
             } else {
-                writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}", id.seat, id.sequence)
+                writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}{operator}", id.seat, id.sequence)
                     .expect("string writer");
             }
         }
         if let Some(run) = &self.run {
-            let opening_sun = self.game_config.seat_opening_sun(seat.saturating_sub(1));
+            let seat_stage = run.seats[seat - 1].as_ref().expect("occupied stage seat");
+            let opening_sun = self.game_config.int(&["openingSun", "base"], 50, 0, 1000)
+                + seat_stage.modifiers.bonus_sun;
             writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
             let stage = run.current_stage();
             let (yeti_wave, yeti_seat) = run
@@ -472,7 +517,7 @@ impl RoomState {
                 stage.map.rows(),
                 u8::from(run.mutators.active_mutator_id() == Some(super::LIGHTNING_NIGHT)),
                 run.stage_participants,
-                run.waves.len(),
+                seat_stage.waves.len(),
                 yeti_wave,
                 yeti_seat,
                 run.lightning_seq,
@@ -489,7 +534,7 @@ impl RoomState {
             )
             .expect("string writer");
             if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
-                append_waves(&mut reply, &run.waves);
+                append_waves(&mut reply, &seat_stage.waves);
             }
             if let Some(boss) = &run.boss {
                 writeln!(reply, "{}", boss.sync_line(self.match_id)).expect("string writer");

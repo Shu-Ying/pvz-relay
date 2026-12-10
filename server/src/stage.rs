@@ -1,4 +1,4 @@
-use crate::game_config::GameConfig;
+use crate::game_config::{GameConfig, SeatModifiers};
 use rand::Rng;
 
 // Matches ZombieType in client/src/ConstEnums.h.
@@ -526,7 +526,8 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
             cost: config.int(&field("cost"), default.cost as i32, 1, 10_000) as u32,
             weight: config.int(&field("weight"), default.weight as i32, 0, 1_000_000) as u32,
             min_wave: config.int(&field("minWave"), default.min_wave as i32, 1, 100) as u32,
-            is_elite: config.boolean(&field("elite"), default.is_elite),
+            // The first recipe is the T2.5 Cone + Newspaper variant.
+            is_elite: index != 0 && config.boolean(&field("elite"), default.is_elite),
             ..default
         })
     });
@@ -578,86 +579,55 @@ pub fn generate_stage_waves(
     progress: f32,
     rng: &mut impl Rng,
 ) -> Vec<Vec<ZombieSpawn>> {
-    generate_configured_stage_waves(stage_cfg, stage_cfg.zombie_pool, diff_cfg, progress, DEFAULT_FLAG_BUDGET_MULTIPLIER, false, rng, &GameConfig::empty())
+    generate_configured_stage_waves(stage_cfg, stage_cfg.zombie_pool, diff_cfg, progress, DEFAULT_FLAG_BUDGET_MULTIPLIER, false, rng, &GameConfig::empty(), SeatModifiers::STANDARD)
 }
 
-pub(crate) fn generate_column_waves(rng: &mut impl Rng, config: &GameConfig) -> Vec<Vec<ZombieSpawn>> {
+pub(crate) fn generate_column_waves(
+    rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
+) -> Vec<Vec<ZombieSpawn>> {
     let wave_count = config.int(&["stage_mutators", COLUMN_LIKE_YOU_SEE_EM, "waveCount"], 25, 20, 30) as usize;
     let mut waves = Vec::with_capacity(wave_count);
-    for w in 1..=wave_count {
-        let count = if w <= 2 {
-            rng.random_range(6..=12)
-        } else if w <= 7 {
-            rng.random_range(18..=28)
-        } else if w == 8 {
-            rng.random_range(100..=115)
-        } else if w <= 15 {
-            rng.random_range(32..=42)
-        } else if w == 16 {
-            rng.random_range(130..=145)
-        } else if w < wave_count {
-            rng.random_range(40..=50)
-        } else {
-            rng.random_range(160..=180)
+    for wave in 1..=wave_count {
+        // This stage uses a zombie count instead of a cost budget. Each pool
+        // retains the same unlock schedule and relative weights at 1x.
+        let (count, weights): (_, &[(u32, u64)]) = match wave {
+            1..=2 => (rng.random_range(6..=12), &[(ZOMBIE_NORMAL, 120), (ZOMBIE_TRAFFIC_CONE, 80)]),
+            3..=7 => (rng.random_range(18..=28), &[(ZOMBIE_NORMAL, 80), (ZOMBIE_TRAFFIC_CONE, 70),
+                (ZOMBIE_PAIL, 30), (ZOMBIE_LADDER, 10), (ZOMBIE_POGO, 10)]),
+            8 => (rng.random_range(100..=115), &[(ZOMBIE_NORMAL, 50), (ZOMBIE_TRAFFIC_CONE, 50),
+                (ZOMBIE_PAIL, 50), (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 16), (ZOMBIE_POGO, 14)]),
+            9..=15 => (rng.random_range(32..=42), &[(ZOMBIE_NORMAL, 40), (ZOMBIE_TRAFFIC_CONE, 60),
+                (ZOMBIE_PAIL, 40), (ZOMBIE_FOOTBALL, 24), (ZOMBIE_LADDER, 20), (ZOMBIE_POGO, 8), (ZOMBIE_ZAMBONI, 8)]),
+            16 => (rng.random_range(130..=145), &[(ZOMBIE_NORMAL, 40), (ZOMBIE_TRAFFIC_CONE, 50),
+                (ZOMBIE_PAIL, 60), (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 14), (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 6)]),
+            w if w < wave_count => (rng.random_range(40..=50), &[(ZOMBIE_TRAFFIC_CONE, 60), (ZOMBIE_PAIL, 80),
+                (ZOMBIE_FOOTBALL, 24), (ZOMBIE_LADDER, 20), (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 6)]),
+            _ => (rng.random_range(160..=180), &[(ZOMBIE_TRAFFIC_CONE, 64), (ZOMBIE_PAIL, 80),
+                (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 12), (ZOMBIE_POGO, 10), (ZOMBIE_GARGANTUAR, 10), (ZOMBIE_REDEYE_GARGANTUAR, 4)]),
         };
-        let mut wave = Vec::with_capacity(count.min(MAX_WAVE_ENTRIES));
-        for _ in 0..count.min(MAX_WAVE_ENTRIES) {
-            let roll = rng.random_range(0..100);
-            let kind = if w <= 2 {
-                if roll < 60 { ZOMBIE_NORMAL } else { ZOMBIE_TRAFFIC_CONE }
-            } else if w <= 7 {
-                if roll < 40 { ZOMBIE_NORMAL }
-                else if roll < 75 { ZOMBIE_TRAFFIC_CONE }
-                else if roll < 90 { ZOMBIE_PAIL }
-                else if rng.random_bool(0.5) { ZOMBIE_LADDER } else { ZOMBIE_POGO }
-            } else if w == 8 {
-                if roll < 25 { ZOMBIE_NORMAL }
-                else if roll < 50 { ZOMBIE_TRAFFIC_CONE }
-                else if roll < 75 { ZOMBIE_PAIL }
-                else if roll < 85 { ZOMBIE_FOOTBALL }
-                else if roll < 93 { ZOMBIE_LADDER }
-                else { ZOMBIE_POGO }
-            } else if w <= 15 {
-                if roll < 25 { ZOMBIE_NORMAL }
-                else if roll < 50 { ZOMBIE_TRAFFIC_CONE }
-                else if roll < 75 { ZOMBIE_PAIL }
-                else if roll < 83 { ZOMBIE_FOOTBALL }
-                else if roll < 90 { ZOMBIE_LADDER }
-                else if roll < 96 { ZOMBIE_POGO }
-                else { ZOMBIE_ZAMBONI }
-            } else if w == 16 {
-                if roll < 20 { ZOMBIE_NORMAL }
-                else if roll < 45 { ZOMBIE_TRAFFIC_CONE }
-                else if roll < 75 { ZOMBIE_PAIL }
-                else if roll < 85 { ZOMBIE_FOOTBALL }
-                else if roll < 92 { ZOMBIE_LADDER }
-                else if roll < 97 { ZOMBIE_JACK_IN_THE_BOX }
-                else { ZOMBIE_GARGANTUAR }
-            } else if w < wave_count {
-                if roll < 30 { ZOMBIE_TRAFFIC_CONE }
-                else if roll < 70 { ZOMBIE_PAIL }
-                else if roll < 82 { ZOMBIE_FOOTBALL }
-                else if roll < 90 { ZOMBIE_LADDER }
-                else if roll < 96 { ZOMBIE_JACK_IN_THE_BOX }
-                else { ZOMBIE_GARGANTUAR }
-            } else {
-                if roll < 32 { ZOMBIE_TRAFFIC_CONE }
-                else if roll < 72 { ZOMBIE_PAIL }
-                else if roll < 82 { ZOMBIE_FOOTBALL }
-                else if roll < 89 { ZOMBIE_LADDER }
-                else if roll < 94 { ZOMBIE_POGO }
-                else if roll < 98 { ZOMBIE_GARGANTUAR }
-                else { ZOMBIE_REDEYE_GARGANTUAR }
-            };
-            wave.push(ZombieSpawn { kind, armor: NO_SPAWN_ARMOR });
-        }
-        waves.push(wave);
+        let candidates: Vec<_> = weights.iter().map(|&(id, weight)| {
+            let zombie = *zombie_config(id).expect("column pool zombie");
+            (zombie, seat_elite_weight(zombie, weight, seat))
+        }).collect();
+        let count = ((count as f32 * seat.budget_mult).round() as usize).min(MAX_WAVE_ENTRIES);
+        waves.push((0..count).map(|_| {
+            let kind = pick_weighted_spawn(candidates.iter().copied(), rng).expect("column pool").id;
+            ZombieSpawn { kind, armor: NO_SPAWN_ARMOR }
+        }).collect());
     }
     waves
 }
 
+fn seat_elite_weight(zombie: ZombieConfig, weight: u64, seat: SeatModifiers) -> u64 {
+    if zombie.is_elite && zombie.id != ZOMBIE_REDEYE_GARGANTUAR {
+        (weight as f64 * f64::from(seat.elite_weight_mult)).round().max(1.0) as u64
+    } else {
+        weight
+    }
+}
+
 pub(crate) fn generate_room_waves(
-    stage_cfg: &StageConfig, stage_key: &str, difficulty: Difficulty, progress: f32, giant_toss_arena: bool, full_pool: bool, snow_skating: bool, lightning_night: bool, rng: &mut impl Rng, config: &GameConfig,
+    stage_cfg: &StageConfig, stage_key: &str, difficulty: Difficulty, progress: f32, giant_toss_arena: bool, full_pool: bool, snow_skating: bool, lightning_night: bool, rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
     let mut diff = difficulty.config();
     let key = difficulty.config_key();
@@ -668,10 +638,10 @@ pub(crate) fn generate_room_waves(
     diff.giga_weight_multiplier = config.float(&["waves", "difficulty", key, "gigaWeightMultiplier"], diff.giga_weight_multiplier, 0.0, 100.0);
     let flag_multiplier = config.float(&["waves", "flagBudgetMultiplier"], DEFAULT_FLAG_BUDGET_MULTIPLIER, 0.0, 100.0);
     if full_pool {
-        return generate_configured_stage_waves(stage_cfg, FULL_POOL_ZOMBIES, diff, progress, flag_multiplier, false, rng, config);
+        return generate_configured_stage_waves(stage_cfg, FULL_POOL_ZOMBIES, diff, progress, flag_multiplier, false, rng, config, seat);
     }
     if giant_toss_arena {
-        return generate_configured_stage_waves(stage_cfg, GIANT_TOSS_POOL, diff, progress, flag_multiplier, true, rng, config);
+        return generate_configured_stage_waves(stage_cfg, GIANT_TOSS_POOL, diff, progress, flag_multiplier, true, rng, config, seat);
     }
     if snow_skating {
         let mut pool = stage_cfg.zombie_pool.to_vec();
@@ -679,7 +649,7 @@ pub(crate) fn generate_room_waves(
         if !pool.contains(&ZOMBIE_BOBSLED) {
             pool.push(ZOMBIE_BOBSLED);
         }
-        return generate_stage_waves_with_snow(stage_cfg, &pool, diff, progress, flag_multiplier, false, rng, config, true);
+        return generate_stage_waves_with_snow(stage_cfg, &pool, diff, progress, flag_multiplier, false, rng, config, true, seat);
     }
     let custom_pool = config.value(&["waves", "stages", key, stage_key, "zombiePool"])
         .and_then(serde_json::Value::as_array)
@@ -700,21 +670,21 @@ pub(crate) fn generate_room_waves(
     if lightning_night && stage_cfg.map != StageMap::Roof && !base_pool.contains(&ZOMBIE_DIGGER) {
         let mut expanded = base_pool.to_vec();
         expanded.push(ZOMBIE_DIGGER);
-        return generate_configured_stage_waves(stage_cfg, &expanded, diff, progress, flag_multiplier, false, rng, config);
+        return generate_configured_stage_waves(stage_cfg, &expanded, diff, progress, flag_multiplier, false, rng, config, seat);
     }
-    generate_configured_stage_waves(stage_cfg, base_pool, diff, progress, flag_multiplier, false, rng, config)
+    generate_configured_stage_waves(stage_cfg, base_pool, diff, progress, flag_multiplier, false, rng, config, seat)
 }
 
 fn generate_configured_stage_waves(
     stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
-    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig,
+    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
-    generate_stage_waves_with_snow(stage_cfg, pool, diff_cfg, progress, flag_multiplier, giant_toss_arena, rng, config, false)
+    generate_stage_waves_with_snow(stage_cfg, pool, diff_cfg, progress, flag_multiplier, giant_toss_arena, rng, config, false, seat)
 }
 
 fn generate_stage_waves_with_snow(
     stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
-    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, snow_skating: bool,
+    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, snow_skating: bool, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
     let total_waves = stage_cfg.total_waves();
     let mut waves = Vec::with_capacity(total_waves as usize);
@@ -765,7 +735,7 @@ fn generate_stage_waves_with_snow(
             let late_progress = wave_index.saturating_sub(late_start) as f32 / late_span as f32;
             1.0 + late_progress * (diff_cfg.final_budget_multiplier - 1.0)
         };
-        let mut budget = (base_budget * budget_multiplier).round() as u32;
+        let mut budget = (base_budget * budget_multiplier * seat.budget_mult).round() as u32;
         if is_flag_wave {
             budget = ((budget as f32) * flag_multiplier).ceil() as u32;
         }
@@ -780,7 +750,7 @@ fn generate_stage_waves_with_snow(
             wave_index >= z.min_wave &&
                 (z.row_type != RowConstraint::WaterOnly || stage_cfg.map.is_six_row()) &&
                 (!z.requires_ice_trail || bobsled_unlock_wave.is_some_and(|unlock| wave_index >= unlock))
-        }).collect();
+        }).map(|(z, weight)| (z, seat_elite_weight(z, weight, seat))).collect();
         if giant_toss_arena {
             let escort = wave_pool.iter().filter(|(z, _)| is_giant_toss_escort(z.id)).min_by_key(|(z, _)| z.cost);
             let cheapest_giant = wave_pool.iter().filter(|(z, _)| is_giant(z.id)).min_by_key(|(z, _)| z.cost);
@@ -1021,11 +991,34 @@ mod progression_tests {
     use rand::{SeedableRng, rngs::StdRng};
 
     #[test]
+    fn seat_elite_weight_leaves_tier_two_and_a_half_and_redeyes_at_baseline() {
+        let config = GameConfig::parse(br#"{"variants":[null,{"elite":true}]}"#).unwrap();
+        let seat = config.seat_modifiers(3);
+        for id in [ZOMBIE_PAIL, ZOMBIE_DOOR, ZOMBIE_SNORKEL, ZOMBIE_REDEYE_GARGANTUAR] {
+            assert_eq!(seat_elite_weight(*zombie_config(id).unwrap(), 100, seat), 100);
+        }
+        assert_eq!(seat_elite_weight(*zombie_config(ZOMBIE_FOOTBALL).unwrap(), 100, seat), 160);
+
+        let stage = &stages_for_difficulty(Difficulty::Hard)[0];
+        let pool = stage_candidates(stage, stage.zombie_pool, Difficulty::Hard.config(), 0.2, &config);
+        let (recipe, weight) = pool.iter().find(|(z, _)| z.armor == ARMORED_SPAWNS[0].1.armor).unwrap();
+        assert_eq!(seat_elite_weight(*recipe, *weight, seat), *weight);
+
+        let mut rng = StdRng::seed_from_u64(1);
+        let waves = generate_room_waves(stage, "1", Difficulty::Hard, 0.0, false, false, false, false,
+            &mut rng, &config, seat);
+        assert!(!waves[0].is_empty());
+        assert!(waves[0].iter().all(|spawn| {
+            spawn.armor == NO_SPAWN_ARMOR && zombie_config(spawn.kind).unwrap().min_wave == 1
+        }));
+    }
+
+    #[test]
     fn giant_toss_arena_keeps_warmup_pure_then_pairs_every_giant() {
         let mut rng = StdRng::seed_from_u64(67);
         for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
             for stage in stages_for_difficulty(difficulty) {
-                let mut waves = generate_room_waves(stage, "2", difficulty, 0.75, true, false, false, false, &mut rng, &GameConfig::empty());
+                let mut waves = generate_room_waves(stage, "2", difficulty, 0.75, true, false, false, false, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
                 reinforce_stage_waves(&mut waves, &mut rng);
                 limit_wave_payloads(&mut waves);
                 for (index, wave) in waves.iter().enumerate() {
@@ -1151,7 +1144,7 @@ mod progression_tests {
     fn full_pool_converts_flag_waves_and_preserves_duck_armor() {
         let mut rng = StdRng::seed_from_u64(41);
         let stage = StageConfig { map: StageMap::Pool, ..HARD_STAGES[0] };
-        let mut waves = generate_room_waves(&stage, "1", Difficulty::Hard, 0.5, false, true, false, false, &mut rng, &GameConfig::empty());
+        let mut waves = generate_room_waves(&stage, "1", Difficulty::Hard, 0.5, false, true, false, false, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
         let armored = SpawnArmor { helm_type: Some(BUCKET), extra_helm_type: Some(CONE), shield_type: None };
         waves[0].push(ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: armored });
         enforce_full_pool_waves(&mut waves);
@@ -1183,11 +1176,11 @@ mod progression_tests {
     fn lightning_night_adds_digger_except_on_roof() {
         let mut rng = StdRng::seed_from_u64(99);
         let day_stage = StageConfig { map: StageMap::Day, ..NORMAL_STAGES[0] };
-        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &GameConfig::empty());
+        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
         assert!(day_waves.iter().skip(4).flatten().any(|z| z.kind == ZOMBIE_DIGGER));
 
         let roof_stage = StageConfig { map: StageMap::Roof, ..NORMAL_STAGES[5] };
-        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &GameConfig::empty());
+        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
         assert!(roof_waves.iter().flatten().all(|z| z.kind != ZOMBIE_DIGGER));
     }
 }

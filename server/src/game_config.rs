@@ -15,19 +15,31 @@ pub fn config_path() -> io::Result<std::path::PathBuf> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeatModifiers {
+    pub budget_mult: f32,
+    pub elite_weight_mult: f32,
+    pub bonus_sun: i32,
+    pub seed_cd_reduction: f32,
+}
+
+impl SeatModifiers {
+    pub const STANDARD: Self = Self {
+        budget_mult: 1.0,
+        elite_weight_mult: 1.0,
+        bonus_sun: 0,
+        seed_cd_reduction: 0.0,
+    };
+}
+
 #[test]
-fn opening_sun_uses_legacy_step_only_when_explicit_and_valid() {
-    for (json, expected) in [
-        (r#"{}"#, [50, 65, 70, 75]),
-        (r#"{"openingSun":{"base":100}}"#, [100, 115, 120, 125]),
-        (r#"{"openingSun":{"hexCap":175}}"#, [50, 65, 70, 75]),
-        (r#"{"openingSun":{"seatStep":-1}}"#, [50, 65, 70, 75]),
-        (r#"{"openingSun":{"seatStep":25}}"#, [50, 75, 100, 125]),
-        (r#"{"openingSun":{"seatStep":25,"seatBonus":[0,15,20,25]}}"#, [50, 65, 70, 75]),
-    ] {
-        let config = GameConfig::parse(json.as_bytes()).unwrap();
-        assert_eq!(std::array::from_fn(|seat| config.seat_opening_sun(seat)), expected);
-    }
+fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
+    let config = GameConfig::parse(br#"{"seatModifiers":[{},{},{"bonus_sun":150,"seed_cd_reduction":2}]}"#).unwrap();
+    assert_eq!(config.seat_modifiers(0), SeatModifiers::STANDARD);
+    assert_eq!(config.seat_modifiers(1).bonus_sun, 75);
+    assert_eq!(config.seat_modifiers(2).bonus_sun, 150);
+    assert_eq!(config.seat_modifiers(2).seed_cd_reduction, 0.08);
+    assert_eq!(config.seat_modifiers(3).budget_mult, 2.0);
 }
 
 pub struct GameConfig {
@@ -122,21 +134,20 @@ impl GameConfig {
             .map_or(difficulty >= 2, |items| items.iter().any(|item| item.as_str() == Some(*key)))
     }
 
-    pub fn seat_opening_sun(&self, seat_index: usize) -> i32 {
-        let base = self.int(&["openingSun", "base"], 50, 0, 1000);
-        let bonus = self.value(&["openingSun", "seatBonus"])
-            .and_then(Value::as_array)
-            .and_then(|bonuses| bonuses.get(seat_index.min(bonuses.len().saturating_sub(1))))
-            .and_then(Value::as_i64)
-            .filter(|bonus| (0..=1000).contains(bonus));
-        let seat = seat_index.min(3);
-        let fallback = || {
-            self.value(&["openingSun", "seatStep"])
-                .and_then(Value::as_i64)
-                .filter(|step| (0..=1000).contains(step))
-                .map_or([0, 15, 20, 25][seat], |step| seat as i32 * step as i32)
+    pub(crate) fn seat_modifiers(&self, distance: usize) -> SeatModifiers {
+        let (defaults, index) = match distance {
+            0 => (SeatModifiers::STANDARD, "0"),
+            1 => (SeatModifiers { budget_mult: 1.2, elite_weight_mult: 1.15, bonus_sun: 75, seed_cd_reduction: 0.0 }, "1"),
+            2 => (SeatModifiers { budget_mult: 1.5, elite_weight_mult: 1.35, bonus_sun: 125, seed_cd_reduction: 0.08 }, "2"),
+            _ => (SeatModifiers { budget_mult: 2.0, elite_weight_mult: 1.6, bonus_sun: 200, seed_cd_reduction: 0.15 }, "3"),
         };
-        base + bonus.map_or_else(fallback, |bonus| bonus as i32)
+        let field = |key| ["seatModifiers", index, key];
+        SeatModifiers {
+            budget_mult: self.float(&field("budget_mult"), defaults.budget_mult, 0.01, 100.0),
+            elite_weight_mult: self.float(&field("elite_weight_mult"), defaults.elite_weight_mult, 0.01, 100.0),
+            bonus_sun: self.int(&field("bonus_sun"), defaults.bonus_sun, 0, 1000),
+            seed_cd_reduction: self.float(&field("seed_cd_reduction"), defaults.seed_cd_reduction, 0.0, 0.99),
+        }
     }
 
     pub fn blind_box_health(&self) -> i32 {
@@ -205,17 +216,6 @@ mod client_api {
             matches!(difficulty, 2 | 3),
             |config| config.element_resistance_enabled(difficulty),
         ))
-    }
-
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn pvz_game_config_seat_opening_sun(
-        config: *const GameConfig,
-        seat_index: usize,
-    ) -> i32 {
-        match unsafe { config.as_ref() } {
-            Some(config) => config.seat_opening_sun(seat_index),
-            None => GameConfig::empty().seat_opening_sun(seat_index),
-        }
     }
 
     #[unsafe(no_mangle)]

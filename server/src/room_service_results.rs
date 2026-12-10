@@ -8,7 +8,7 @@ use crate::room::{BreachId, Room, SeatId};
 
 use super::{Phase, RoomState};
 
-pub(super) const STAGE_CLEAR_DISPLAY: Duration = Duration::from_millis(2500);
+pub(super) const STAGE_CLEAR_DISPLAY: Duration = Duration::from_secs(5);
 pub(super) const DEFEAT_SCENE_DISPLAY: Duration = Duration::from_secs(11);
 pub(super) const RUN_RESULTS_DISPLAY: Duration = Duration::from_secs(10);
 pub(super) const DEFEAT_REPORT_WINDOW: Duration = Duration::from_millis(1500);

@@ -39,6 +39,14 @@ pub(super) enum Request {
     SpectateTicket {
         match_id: u64,
     },
+    CoopTicket {
+        match_id: u64,
+        seat: usize,
+        role: String,
+        channel: String,
+        version: u8,
+        capabilities: u32,
+    },
 }
 
 #[derive(Serialize)]
@@ -62,6 +70,9 @@ pub(super) enum Reply {
     SpectateTicket {
         ticket: String,
     },
+    CoopTicket {
+        ticket: String,
+    },
     Error {
         code: RoomError,
     },
@@ -75,6 +86,9 @@ pub(super) struct Health {
     pub release_version: Option<&'static str>,
     pub requires_password: bool,
     pub spectate_enabled: bool,
+    pub coop_enabled: bool,
+    pub coop_version: u8,
+    pub coop_capabilities: u32,
 }
 
 #[derive(Deserialize, Serialize)]

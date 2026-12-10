@@ -1,0 +1,140 @@
+#include "../../client/src/Lawn/System/RelayCoop.h"
+#include "../../client/src/Lawn/System/RelayCoopFrameMath.h"
+#include "../../client/src/Lawn/System/PlantStarSave.h"
+#include "../../client/src/SexyAppFramework/Common.h"
+
+#include <cassert>
+
+using namespace RelayCoop;
+
+// The standalone test does not initialize the game logger.
+void Sexy::DispatchLogLn(SexyLogPriority, std::string_view) {}
+
+constexpr auto ChooseRoll(int choice)
+{
+	return [choice](int count) { return choice < count ? choice : -1; };
+}
+
+static_assert(ResolvePerkVote(2, 2, true, false, 3, ChooseRoll(0)) == 2);
+static_assert(ResolvePerkVote(2, 1, true, false, 3, ChooseRoll(0)) == -1);
+static_assert(ResolvePerkVote(2, 1, true, true, 3, ChooseRoll(0)) == 2);
+static_assert(ResolvePerkVote(2, 1, true, true, 3, ChooseRoll(1)) == 1);
+static_assert(ResolvePerkVote(-1, 1, true, true, 3, ChooseRoll(0)) == 1);
+static_assert(ResolvePerkVote(-1, -1, true, true, 3, ChooseRoll(2)) == 2);
+static_assert(ResolvePerkVote(2, -1, false, false, 3, ChooseRoll(0)) == 2);
+static_assert(ResolvePerkVote(-1, -1, true, true, 0, ChooseRoll(0)) == -1);
+
+int main(int argc, char** argv)
+{
+	if (argc != 2)
+		return 2;
+	const Header header{Kind::DualHudState, Phase::Draft, 8, 8, 10, 19, 0};
+	DualHudState hud;
+	hud.stateVersion = 5;
+	hud.p1Sun = 125;
+	hud.p2Sun = 75;
+	hud.butterCooldownTicks = 4500;
+	hud.voteRemainingMs = 1234;
+	hud.voteRevision = 8;
+	hud.p1Vote = 1;
+	hud.p2Vote = 2;
+	hud.voteOptions = {"damage", "plant-health", "seed-cooldown"};
+	hud.loadoutRevision = 19;
+	hud.seedPool = {0, 1, 48};
+	hud.readyMask = 2;
+	hud.slots = {{0, Role::P1, 0, 1, 255, 1, 1, 50, 100, 200, 4, 6, 11},
+		{1, Role::P2, 0, 48, 2, 1, 2, 100, 0, 200, 0, 1, 22}};
+
+	const auto payload = EncodeHud(hud);
+	const auto packet = Encode(header, payload);
+	const auto decodedHeader = DecodeHeader(packet);
+	assert(decodedHeader && decodedHeader->kind == header.kind && decodedHeader->boardEpoch == header.boardEpoch);
+	const auto decodedHud = DecodeHud(std::string_view(packet).substr(HeaderBytes));
+	assert(decodedHud && EncodeHud(*decodedHud) == payload);
+	for (size_t size = 0; size < payload.size(); ++size)
+		assert(!DecodeHud(std::string_view(payload).substr(0, size)));
+	auto invalid = hud;
+	invalid.slots[1].owner = Role::P1;
+	assert(!DecodeHud(EncodeHud(invalid)));
+	invalid = hud;
+	invalid.p2Vote = 3;
+	assert(!DecodeHud(EncodeHud(invalid)));
+
+	const CursorState cursor{8, 5, 9, 0, 321};
+	assert(DecodeCursor(EncodeCursor(cursor)) == cursor);
+	assert(!DecodeCursor(EncodeCursor({9, 5, 9, 0, 321})));
+	assert(!DecodeCursor(EncodeCursor({8, 5, 9, 2, 321})));
+
+	const auto dir = std::filesystem::path(argv[1]);
+	if (!std::filesystem::create_directory(dir))
+		return 3;
+	const auto first = dir / "p1.json";
+	const auto second = dir / "p2.json";
+	PlantStarSave primary;
+	primary.Load(first);
+	primary.RecordStat("peashooter", "damageDealt", 5);
+	primary.Save();
+
+	PlantStarSave partner;
+	partner.Load(second);
+	const PlantStarSave::Counters delta{{"peashooter", {{"damageDealt", 17}}}};
+	assert(partner.ApplyCoopBatch("lan-room-1", 1, delta));
+	assert(partner.ApplyCoopBatch("lan-room-1", 1, delta));
+	assert(partner.GetStat("peashooter", "damageDealt") == 17);
+
+	PlantStarSave reloaded;
+	reloaded.Load(second);
+	assert(reloaded.ApplyCoopBatch("lan-room-1", 1, delta));
+	assert(reloaded.GetStat("peashooter", "damageDealt") == 17);
+	assert(reloaded.ApplyCoopBatch("lan-room-1", 2, delta));
+	assert(reloaded.GetStat("peashooter", "damageDealt") == 34);
+	assert(primary.GetStat("peashooter", "damageDealt") == 5);
+
+	// Phase 3: 4-tier priority budget (particles dropped before zombies/plants/hotspots).
+	{
+		using namespace RelayCoopFrame;
+		std::vector<BudgetCandidate> candidates{
+			{0, Priority::Low, 100},
+			{1, Priority::High, 80},
+			{2, Priority::Medium, 60},
+			{3, Priority::Low, 100},
+			{4, Priority::Critical, 50}
+		};
+		const auto packed = PackPriorityBudget(candidates, 200);
+		assert(packed.truncatedCritical == 0);
+		assert(packed.truncatedDecorative == 2);
+		assert(packed.acceptedIndices.size() == 3);
+		assert(packed.acceptedIndices[0] == 4);
+		assert(packed.acceptedIndices[1] == 1);
+		assert(packed.acceptedIndices[2] == 2);
+	}
+
+	// Phase 3: cyclic animTime interpolation & discontinuity snap.
+	{
+		using namespace RelayCoopFrame;
+		const float wrapped = InterpolateAnimTime(0.95f, 0.05f, true, 0.5f);
+		assert(std::abs(wrapped - 0.0f) < 0.001f || std::abs(wrapped - 1.0f) < 0.001f);
+		assert(ShouldSnapEntity(100.0f, 100.0f, 105.0f, 100.0f, true, 1, 1));
+		assert(ShouldSnapEntity(100.0f, 100.0f, 200.0f, 100.0f, false, 1, 1));
+		assert(ShouldSnapEntity(100.0f, 100.0f, 105.0f, 100.0f, false, 1, 2));
+		assert(!ShouldSnapEntity(100.0f, 100.0f, 120.0f, 100.0f, false, 1, 1));
+	}
+
+	// Phase 3: hotspot short-window history & boardEpoch audio tracker.
+	{
+		using namespace RelayCoopFrame;
+		HotspotHistory history;
+		history.Record(10, 1000, {HotspotEntry{3, 42, 320, 240, 30}});
+		assert(history.Find(10, 3, 42, 1200) != nullptr);
+		assert(history.Find(10, 3, 42, 1800) == nullptr);
+		assert(history.FindByCoords(10, 3, 332, 245, 1200) != nullptr);
+
+		AudioEpochTracker audio;
+		assert(audio.ResetIfEpochChanged(100));
+		assert(audio.Accept(100, 1));
+		assert(!audio.Accept(100, 1));
+		assert(!audio.Accept(99, 2));
+		assert(audio.ResetIfEpochChanged(101));
+		assert(audio.Accept(101, 1));
+	}
+}

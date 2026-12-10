@@ -314,6 +314,9 @@ const MAX_POISON_CHILDREN: usize = 64;
 const MAX_DERIVED_PYRO_PER_RECEIPT: usize = 4096;
 const HYPNO_SHROOM_SEED: i8 = 12;
 const DAMAGE_SCALE: u64 = 10_000;
+const RELAY_ZOMBIE_P2_CHARM: u32 = 1 << 6;
+const RELAY_ZOMBIE_P2_ELEMENT: u32 = 1 << 30;
+const RELAY_ZOMBIE_P2_PYRO: u32 = 1 << 31;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ElementState {
@@ -781,8 +784,19 @@ impl Room {
         &mut self,
         seat: SeatId,
         report: ElementKill,
-    ) -> Result<(u32, u32, bool, bool), Error> {
+    ) -> Result<(u32, u32, bool, bool, bool), Error> {
         let receipt = self.receipts.get_mut(&report.parent).ok_or(Error::UnknownDelivery)?;
+        let partner_effect = if report.pyro_reaction.is_some() {
+            let from_charmed_jalapeno = report.source == HYPNO_SHROOM_SEED
+                && receipt.zombie.kind == crate::stage::ZOMBIE_JALAPENO_HEAD
+                && receipt.zombie.mind_controlled;
+            let flag = if from_charmed_jalapeno { RELAY_ZOMBIE_P2_CHARM } else { RELAY_ZOMBIE_P2_ELEMENT };
+            receipt.zombie.flags & flag != 0
+        } else if report.pyro {
+            receipt.zombie.flags & RELAY_ZOMBIE_P2_PYRO != 0
+        } else {
+            receipt.zombie.flags & RELAY_ZOMBIE_P2_ELEMENT != 0
+        };
         let max_children = if let Some(reaction) = report.pyro_reaction {
             let Some((target, _, _)) = report.child else {
                 return Err(Error::UnknownDelivery);
@@ -820,7 +834,7 @@ impl Room {
             (kind, amount, &mut receipt.element_kill)
         };
         let (experience, star) = credit.award(report);
-        Ok((kind, amount, experience, star))
+        Ok((kind, amount, experience, star, partner_effect))
     }
 
     pub(crate) fn record_remote_burn_damage(

@@ -1,5 +1,6 @@
 use std::{
     io::{self, Cursor},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -26,7 +27,7 @@ use super::{
     config::Settings,
     protocol::{Health, Reply, Request, VERSION},
     rooms::{Membership, Rooms},
-    spectate,
+    coop_transport, spectate, spectate_budget::GlobalBudget,
 };
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -41,13 +42,17 @@ const MAX_REQUESTS_PER_SECOND: u16 = 128;
 pub(super) struct Slots {
     game: Semaphore,
     spectate: Semaphore,
+    coop_control: Semaphore,
+    coop_frame: Semaphore,
 }
 
 impl Slots {
     pub fn new(max_rooms: usize) -> Self {
         Self {
-            game: Semaphore::new(max_rooms * 4 + 32),
+            game: Semaphore::new(max_rooms * 8 + 32),
             spectate: Semaphore::new(max_rooms * 4 + 16),
+            coop_control: Semaphore::new(max_rooms * 12 + 16),
+            coop_frame: Semaphore::new(max_rooms * 8 + 16),
         }
     }
 }
@@ -56,6 +61,8 @@ impl Slots {
 enum Route {
     Game,
     Spectate,
+    CoopControl,
+    CoopFrame,
 }
 
 impl Route {
@@ -63,6 +70,8 @@ impl Route {
         match self {
             Self::Game => "/game",
             Self::Spectate => "/spectate",
+            Self::CoopControl => "/coop",
+            Self::CoopFrame => "/coop/frame",
         }
     }
 }
@@ -78,6 +87,7 @@ pub(super) async fn handle(
     settings: &Settings,
     rooms: &Rooms,
     spectate: Option<&spectate::Service>,
+    global: Arc<Mutex<GlobalBudget>>,
 ) {
     let _ = socket.set_nodelay(true);
     let Ok(Ok(Some((mut ws, route, _slot)))) =
@@ -93,6 +103,12 @@ pub(super) async fn handle(
         Route::Spectate => {
             if let Some(spectate) = spectate {
                 spectate::serve(ws, connection, spectate, settings.min_protocol()).await;
+            }
+        }
+        Route::CoopControl | Route::CoopFrame => {
+            let channel = if matches!(route, Route::CoopControl) { crate::coop::Channel::Control } else { crate::coop::Channel::Frame };
+            if let Some(rate) = settings.coop_pair_rate {
+                coop_transport::serve(ws, rooms, connection, channel, rate, global).await;
             }
         }
     }
@@ -147,6 +163,9 @@ async fn accept<'a>(
                 release_version: option_env!("PVZ_RELAY_RELEASE_VERSION"),
                 requires_password: settings.requires_password(),
                 spectate_enabled: settings.spectate.is_some(),
+                coop_enabled: settings.coop_pair_rate.is_some(),
+                coop_version: crate::coop::VERSION,
+                coop_capabilities: crate::coop::CAPABILITIES,
             })?;
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -204,6 +223,8 @@ async fn accept<'a>(
         Some("/spectate") if settings.spectate.is_some() => {
             (Route::Spectate, &slots.spectate, spectate::MAX_PAYLOAD)
         }
+        Some("/coop") if settings.coop_pair_rate.is_some() => (Route::CoopControl, &slots.coop_control, crate::coop::MAX_CONTROL),
+        Some("/coop/frame") if settings.coop_pair_rate.is_some() => (Route::CoopFrame, &slots.coop_frame, crate::coop::MAX_FRAME),
         _ => {
             write
                 .write_all(
@@ -377,6 +398,16 @@ fn dispatch(
                 .issue(member.spectate_hub(), connection, match_id, now)
                 .ok_or("MATCH")?;
             return Ok(Reply::SpectateTicket { ticket });
+        }
+        Request::CoopTicket { match_id, seat, role, channel, version, capabilities } => {
+            if version != crate::coop::VERSION || capabilities & crate::coop::CAPABILITIES == 0 {
+                return Err("COOP_VERSION");
+            }
+            let member = membership.as_ref().ok_or("SESSION")?;
+            let role = crate::coop::Role::parse(&role).ok_or("INVALID")?;
+            let channel = crate::coop::Channel::parse(&channel).ok_or("INVALID")?;
+            let ticket = member.coop_ticket(seat, role, channel, match_id, now)?;
+            return Ok(Reply::CoopTicket { ticket });
         }
         _ if membership.is_some() => return Err("ALREADY_IN_ROOM"),
         Request::Create {

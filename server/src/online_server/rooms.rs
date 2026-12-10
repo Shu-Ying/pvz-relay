@@ -18,6 +18,7 @@ pub(super) struct Rooms {
     rooms: Mutex<BTreeMap<String, RoomHandle>>,
     pub config: super::game_config::Store,
     max_rooms: usize,
+    coop_enabled: bool,
     empty_ttl: Duration,
 }
 
@@ -41,8 +42,20 @@ impl Rooms {
             rooms: Mutex::default(),
             config: Default::default(),
             max_rooms,
+            coop_enabled: true,
             empty_ttl,
         }
+    }
+
+    pub fn with_coop(mut self, enabled: bool) -> Self {
+        self.coop_enabled = enabled;
+        self
+    }
+
+    pub fn coop_hub(&self, id: &str) -> Option<crate::coop::Hub> {
+        let room = self.rooms.lock().unwrap().get(id)?.clone();
+        let room = room.lock().unwrap();
+        (!room.retired && room.state.coop_enabled).then(|| room.state.coop_hub.clone())
     }
 
     pub fn with_game_config(mut self, path: std::path::PathBuf) -> Self {
@@ -65,6 +78,7 @@ impl Rooms {
     ) -> Result<(String, Membership), RoomError> {
         let room_id = format!("{:032x}", rand::random::<u128>());
         let mut state = RoomState::with_game_config(room_id.clone(), settings, now, self.config.latest());
+        state.coop_enabled = self.coop_enabled;
         state.admit(connection, RoomAdmission::Host(host), now)?;
         let (sender, revoked) = oneshot::channel();
         let room = Arc::new(Mutex::new(HostedRoom {
@@ -165,6 +179,10 @@ impl Rooms {
 impl Membership {
     pub fn config_hash(&self) -> String {
         self.room.lock().unwrap().state.game_config.hash().to_owned()
+    }
+
+    pub fn coop_ticket(&self, seat: usize, role: crate::coop::Role, channel: crate::coop::Channel, match_id: u64, now: Instant) -> Result<String, RoomError> {
+        self.room.lock().unwrap().state.coop_ticket(self.connection, seat, role, channel, match_id, now)
     }
 
     pub fn spectate_hub(&self) -> Arc<Hub> {

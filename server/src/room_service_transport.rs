@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -215,6 +215,15 @@ impl Service {
             return Ok(());
         }
         let parts: Vec<_> = line.split_ascii_whitespace().collect();
+        if let ["COOP_BIND", "1", "1", ticket] = parts.as_slice() {
+            let session = self.room.lock().unwrap().as_ref()
+                .filter(|room| room.state.id == route.room_id && room.state.settings.port == Some(route.tcp_port))
+                .and_then(|room| room.state.coop_hub.bind(ticket, crate::coop::Channel::Control, Instant::now()));
+            return match session {
+                Some(session) => serve_coop_control(connection, session),
+                None => Ok(()),
+            };
+        }
         let joined = {
             let mut current = self.room.lock().unwrap();
             match current.as_mut().filter(|room| {
@@ -251,7 +260,15 @@ impl Service {
                                         _ => "SPECTATE - 0 0\n".into(),
                                     })
                             } else {
-                                room.state.command(token, &parts, now)
+                                let response = room.state.command(token, &parts, now);
+                                if response.starts_with("COOP_TICKET F ") {
+                                    match room.spectate.port() {
+                                        Some(port) => format!("{} {port}\n", response.trim_end()),
+                                        None => error_reply("COOP_DISABLED"),
+                                    }
+                                } else {
+                                    response
+                                }
                             }
                         }
                         None => closed_reply(&parts).unwrap_or("ERR CLOSED\n").to_owned(),
@@ -278,6 +295,56 @@ impl Service {
         }
         result
     }
+}
+
+fn serve_coop_control(mut stream: BufReader<TcpStream>, session: crate::coop::Session) -> io::Result<()> {
+    stream.get_mut().set_read_timeout(Some(Duration::from_millis(12)))?;
+    stream.get_mut().set_write_timeout(Some(Duration::from_millis(1500)))?;
+    let mut hello = vec![crate::coop::VERSION];
+    hello.extend(crate::coop::CAPABILITIES.to_le_bytes());
+    hello.extend(session.generation.to_le_bytes());
+    stream.get_mut().write_all(&hello)?;
+    let mut pending = Vec::new();
+    let mut buffer = [0; crate::coop::MAX_CONTROL + 4];
+    let mut last_input = Instant::now();
+    let mut rate_start = last_input;
+    let mut count = 0;
+    while session.is_current() && last_input.elapsed() < Duration::from_secs(15) {
+        for _ in 0..8 {
+            let Some(data) = session.poll_control() else { break };
+            stream.get_mut().write_all(&(data.len() as u32).to_le_bytes())?;
+            stream.get_mut().write_all(&data)?;
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(size) => {
+                pending.extend_from_slice(&buffer[..size]);
+                last_input = Instant::now();
+            }
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+            Err(error) => return Err(error),
+        }
+        let now = Instant::now();
+        if now.duration_since(rate_start) >= Duration::from_secs(1) {
+            rate_start = now;
+            count = 0;
+        }
+        let mut consumed = 0;
+        while let Some(header) = pending.get(consumed..consumed + 4) {
+            let length = u32::from_le_bytes(header.try_into().unwrap()) as usize;
+            if length > crate::coop::MAX_CONTROL {
+                return Ok(());
+            }
+            let Some(data) = pending.get(consumed + 4..consumed + 4 + length) else { break };
+            count += 1;
+            if count > 128 || (length != 0 && !session.send_control(data)) {
+                return Ok(());
+            }
+            consumed += 4 + length;
+        }
+        pending.drain(..consumed);
+    }
+    Ok(())
 }
 
 struct ConnectionRoute {

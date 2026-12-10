@@ -1,6 +1,6 @@
 # 公网托管服务部署与验收
 
-`pvz-relay-server` 在 Windows 或 Linux 托管多房间对局。Windows 和 Android 都可创建公网房间。服务在同一个 TCP 端口提供 `/health`、对局控制 `/game` 和可选的观战 `/spectate`。客户端通过两条独立的 WebSocket 连接收发对局命令和观战快照。
+`pvz-relay-server` 在 Windows 或 Linux 托管多房间对局。Windows 和 Android 都可创建公网房间。服务在同一个 TCP 端口提供 `/health`、对局控制 `/game`、可选的观战 `/spectate`，以及合作模式的 `/coop` 和 `/coop/frame`。每条 WebSocket 路径使用独立连接。
 
 ## 下载或构建
 
@@ -30,7 +30,9 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
   "spectate_per_viewer_bytes_per_sec": 131072,
   "spectate_global_bytes_per_sec": 1048576,
   "spectate_publish_bytes_per_sec": 131072,
-  "spectate_publish_max_fps": 60
+  "spectate_publish_max_fps": 60,
+  "coop_enabled": true,
+  "coop_pair_bytes_per_sec": 98304
 }
 ```
 
@@ -43,6 +45,8 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
 | `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 60。现有配置显式设为 30 时，改成 60 并重启服务后生效。 |
+| `coop_enabled` | 开启合作邀请和两条合作侧链，默认为 `true`。健康响应包含 `coop_enabled`、`coop_version` 和 `coop_capabilities`。 |
+| `coop_pair_bytes_per_sec` | 每对合作的公网画面出站上限，默认 96 KiB/s，可设为 90–100 KiB/s。合作与外部观战共用出站预算，开启合作时总预算最高为 1 MiB/s。 |
 
 字节率必须为正整数。出站限额包含每个二进制快照的 18 字节应用头，按实发的每份副本计费，允许最多一个最大帧的突发额度。测量时扣除 WebSocket、TLS、TCP 开销和控制消息。每帧上传载荷上限为 32,956 字节，受发布与出站预算共同限制。出站预算必须容纳应用头和载荷，预算过小时装不下实际快照。
 
@@ -54,11 +58,11 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 
 ## Caddy、HTTPS 与防火墙
 
-将测试子域名的 DNS 指向 Caddy 所在机器。下例假设 Caddy 与 Rust 服务在同一台主机。改用 `pvz.diuse.work` 时，把匹配器和 `handle` 放入该域名已有的站点块，保留站点的其他路由。`handle` 直接转发原路径，两个 WebSocket 路径都由 Caddy 处理升级。 [Caddy WebSocket 反代](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
+将测试子域名的 DNS 指向 Caddy 所在机器。下例假设 Caddy 与 Rust 服务在同一台主机。改用 `pvz.diuse.work` 时，把匹配器和 `handle` 放入该域名已有的站点块，保留站点的其他路由。`handle` 直接转发原路径，所有 WebSocket 路径均由 Caddy 处理升级。 [Caddy WebSocket 反代](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
 
 ```caddyfile
 relay-test.example.com {
-    @relay path /health /game /spectate /config /version.json
+    @relay path /health /game /spectate /coop /coop/frame /config /version.json
     handle @relay {
         reverse_proxy 127.0.0.1:8766
     }
@@ -115,6 +119,10 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 `*_hex` 是 UTF-8 的小写十六进制编码。房间口令省略或设为 `-` 表示无口令。`identity` 是安装标识，使用 1–128 个 ASCII 字母、数字、连字符或下划线，`avatar` 为 0–4。JSON 层失败返回 `{"type":"error","code":"..."}`，例如 `SERVER_PASSWORD`、`VERSION`、`SERVER_FULL`、`FULL` 或 `SESSION`。恢复凭证仅用于原服务器和房间，应避免复制到日志或邀请文本。
 
 在房间内，每隔不到 6 秒发送 `SYNC` 或应用层 `PING`。等待室断线席位保留 15 秒，对局内保留 30 秒。房主主动离开或保留期结束后，在线席位中编号最小者接任。无人在线但仍有可恢复席位时，首个恢复者接任。战斗期间房主退席后，其他在线玩家继续同一局。加载和选卡期间退回等待室。最后一个席位释放后开始空房计时，回收后可再次建房。
+
+### 合作侧链
+
+`/game` 负责房间会话及合作票据。`/coop` 承载有序控制。`/coop/frame` 保留最新待发帧，面向座内 2P。外部观众用独立只读票据订阅合作控制状态，原观战画面仍走 `/spectate`。合作画面优先使用共享出站额度，达到单对限额时降帧。启用两条合作路由后，可用同一代理分别限制接收画面和控制，确认限制画面时控制收发仍可推进。 [合作协议](coop-seat-protocol.md)
 
 ### `/spectate` 观战 WebSocket
 
