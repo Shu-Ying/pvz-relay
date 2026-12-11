@@ -97,6 +97,7 @@ impl StageMutators {
             .filter(|entry| entry.enabled && (entry.min_stage..=entry.max_stage).contains(&stage))
             .filter(|entry| entry.id != LIGHTNING_NIGHT || (map != StageMap::Fog && self.lightning_nights < lightning_limit))
             .filter(|entry| entry.id != crate::stage::SNOW_SKATING || crate::stage::snow_skating_map_allowed(map, snow_allow_fog))
+            .filter(|entry| entry.id != crate::stage::WATERWAY_TRACKS || map == StageMap::Day)
             .filter_map(|entry| {
                 let weight = *self.mutator_weights.get(&entry.id)?;
                 (weight.is_finite() && weight > 0.0).then_some((&entry.id, weight))

@@ -1,6 +1,7 @@
 #include "../../client/src/Lawn/System/RelayCoop.h"
 #include "../../client/src/Lawn/System/RelayCoopFrameMath.h"
 #include "../../client/src/Lawn/System/PlantStarSave.h"
+#include "../../client/src/Lawn/Widget/CoopHudLayout.h"
 #include "../../client/src/SexyAppFramework/Common.h"
 
 #include <cassert>
@@ -23,6 +24,40 @@ static_assert(ResolvePerkVote(-1, 1, true, true, 3, ChooseRoll(0)) == 1);
 static_assert(ResolvePerkVote(-1, -1, true, true, 3, ChooseRoll(2)) == 2);
 static_assert(ResolvePerkVote(2, -1, false, false, 3, ChooseRoll(0)) == 2);
 static_assert(ResolvePerkVote(-1, -1, true, true, 0, ChooseRoll(0)) == -1);
+
+constexpr bool CoopHudFits()
+{
+	using namespace CoopHudLayout;
+	for (const int margin : {0, 8, 28, 100, 150})
+	{
+		for (int count = 6; count <= 11; ++count)
+		{
+			const auto layout = ForViewport(count, -margin, 800 + margin);
+			const int menuRight = layout.RightAnchor(MenuX + MenuWidth);
+			if (layout.p1Count + layout.p2Count != count ||
+				layout.BankWidth(0) + layout.BankX(0) > layout.ToolX(0) ||
+				layout.ToolX(0) + ToolWidth + layout.coopGap != layout.BankX(1) ||
+				layout.BankWidth(1) + layout.BankX(1) > layout.ToolX(1) ||
+				layout.End() + 12 > menuRight - MenuWidth || menuRight > layout.screenRight ||
+				layout.coopGap < 16 || layout.coopGap > 32 ||
+				layout.cardPitch < 40 || layout.cardPitch > CardWidth ||
+				layout.BankX(0) != 12 - margin ||
+				layout.SoloShift() != -std::clamp(margin - 12, 0, 100))
+				return false;
+			for (int owner = 0; owner < 2; ++owner)
+			{
+				const int cards = owner ? layout.p2Count : layout.p1Count;
+				for (int order = 0; order < cards; ++order)
+					if (layout.CardX(owner, order) < layout.BankX(owner) + SunWidth ||
+						layout.CardX(owner, order) + layout.cardPitch > layout.BankX(owner) + layout.BankWidth(owner) - EndCapWidth ||
+						(order + 1 < cards && layout.CardX(owner, order) + layout.cardPitch > layout.CardX(owner, order + 1)))
+						return false;
+			}
+		}
+	}
+	return ForViewport(11, -100, 900).cardPitch == CardWidth && ForViewport(11, -100, 900).coopGap == 32;
+}
+static_assert(CoopHudFits());
 
 int main(int argc, char** argv)
 {
@@ -58,6 +93,20 @@ int main(int argc, char** argv)
 	assert(!DecodeHud(EncodeHud(invalid)));
 	invalid = hud;
 	invalid.p2Vote = 3;
+	assert(!DecodeHud(EncodeHud(invalid)));
+	hud.voteOptions.clear();
+	hud.plantOptions = {0, 1, 2};
+	hud.plantRound = 1;
+	hud.plantRounds = 3;
+	hud.progress = DualHudState::Progress{7, 20, 10, 62, 40, 2, 0, 2, 4};
+	const auto extended = EncodeHud(hud);
+	const auto decodedExtended = DecodeHud(extended);
+	assert(decodedExtended && EncodeHud(*decodedExtended) == extended);
+	invalid = hud;
+	invalid.progress->wave = 21;
+	assert(!DecodeHud(EncodeHud(invalid)));
+	invalid = hud;
+	invalid.plantOptions[0] = 255;
 	assert(!DecodeHud(EncodeHud(invalid)));
 
 	const CursorState cursor{8, 5, 9, 0, 321};

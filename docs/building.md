@@ -64,7 +64,7 @@ rustup target add aarch64-linux-android
 .\Tools\Scripts\Build-Android.ps1
 ```
 
-脚本将简体中文游戏资源内置到签名的 arm64 Release APK，输出到 `release/植物大战僵尸联机版.apk`。安装后首次启动会自动解包。
+脚本将简体中文游戏资源和 `local/zh-CN/hd.pak` 内置到签名的 arm64 Release APK，输出到 `release/植物大战僵尸联机版.apk`。安装后首次启动会自动解包。 [本地高清资源打包](hd-textures.md#本地打包)
 
 ## Android 发布签名
 
@@ -81,7 +81,7 @@ keyPassword=密钥密码
 
 也可设置 `PVZP_KEYSTORE_FILE`、`PVZP_KEYSTORE_PASSWORD`、`PVZP_KEY_ALIAS`、`PVZP_KEY_PASSWORD`。设置任意一项时，四项均从环境变量读取。密钥和密码应通过安全渠道保管。
 
-本地脚本和发布工作流使用同一个 [Gradle 版本号](../client/android/app/build.gradle)。首个正式包的 `versionCode` 为 1，以后每次发布 Android 新版本前递增，并提交到客户端仓库后更新主仓库的子模块指针。标签推送和手动发布在私有仓库调度已签名的 Release APK。服务器支持本地 Keystore 与 `keystore.properties`，也支持在私有仓库存放签名 Secrets。 [私有 Runner 签名配置](../Tools/Release-Runner/README.md#选择一种-android-签名方式)
+本地脚本和发布工作流使用同一个 [Gradle 版本号](../client/android/app/build.gradle)。首个正式包的 `versionCode` 为 1，以后每次发布 Android 新版本前递增，并提交到客户端仓库后更新主仓库的子模块指针。GitHub Actions 使用一次性证书构建裸 APK，CNB 组装后用正式 PKCS12 重新签名。本地构建用下述签名配置。 [CNB 配置](cnb/README.md)
 
 ## 一键生成发布产物
 
@@ -96,6 +96,8 @@ keyPassword=密钥密码
 | `pvz-relay-server-windows-x64-<版本>.exe` | Windows x64 公网托管服务端，独立部署。 |
 | `zh-CN-<版本>.zip` | 本地已生成的游戏资源包。只生成资源 ZIP 时，运行 `./Tools/Scripts/Build-Release.ps1 -ResourcesOnly`。 |
 
+本地发布的 Windows ZIP、Android APK 和中文资源 ZIP 默认包含 `local/zh-CN/hd.pak`。 [本地高清资源打包](hd-textures.md#本地打包)
+
 需要用当前工作区源码编译指定版本时，双击 [Build-Version.bat](../Tools/Build-Version.bat) 输入版本号，或运行 `./Tools/Build-Version.bat 1.0.4`。它使用相同的工具链、签名和中文资源，在隔离目录构建，保留当前源码的未提交改动。产物写入 `release/version-builds/<版本>/<构建编号>/`，其中 Android 包命名为 `pvz-android-arm64-<版本>.apk`。根目录 `VERSION`、常规构建目录和已有发布包保留原状。
 
-Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。私有 Runner 的完整包、清单生成和双端验收见[版本分发与主服切换](update-design.md)。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。
+Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。完整包、清单生成和双端验收见[版本分发与主服切换](update-design.md)。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。

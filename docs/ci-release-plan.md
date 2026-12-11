@@ -1,22 +1,22 @@
-# GitHub Actions 与 Windows、Android 发布
+# GitHub Actions 与 CNB 发布
 
-公开主仓库的 [CI and Release Dispatch](../.github/workflows/ci-release.yml) 在分支推送、`v*` 标签推送、Pull Request 和手动运行时使用 GitHub 托管 Ubuntu Runner。Clippy 和测试覆盖全部 Cargo 功能。格式检查报告既有差异，供逐步清理。推送附注标签或从受信任的 ref 手动运行时，校验通过后才向私有仓库发送发布请求。
-
-[私有发布 workflow](../Tools/Release-Runner/.github/workflows/release.yml) 在 GitHub 托管 Runner 校验公开提交和标签，然后由 Windows 自建 Runner 依次构建 Windows x64 客户端、LAN 房间服务、公网服务端和 Android arm64 APK。Windows ZIP 和 APK 都内置该版本的中文游戏资源，GitHub Release 提供镜像下载链接。 [仓库和 Runner 配置](../Tools/Release-Runner/README.md)
+[CI and Cloud Release](../.github/workflows/ci-release.yml) 在 GitHub 托管 Ubuntu Runner 上运行 Rust 检查。正式发版由主仓库 `main` 上可达的 `v<版本>` 附注标签触发，版本须与 `VERSION` 一致。Windows 客户端和服务端在 GitHub 托管 Windows Runner 上构建，Android 裸 APK 在 GitHub 托管 Ubuntu Runner 上构建。三个文件上传完成后，GitHub 发布当前标签的 Release 并调用 CNB 的 `api_trigger`。
 
 ## CI 产物
 
 | 文件 | 位置和用途 |
 | --- | --- |
-| `pvz-relay-windows-x64-full.zip` | 自建 Runner staging，正式发布复制到镜像。包含 `pvz-portable.exe`、`pvz-relay-prototype.exe`、完整中文资源、`mod_assets/` 和许可证。 |
-| `pvz-relay-android-arm64-v8a-full.apk` | 自建 Runner staging，正式发布复制到镜像。通过 `apksigner` 和包名、版本、ABI 校验。 |
-| `pvz-relay-server-windows-x64.exe` | 自建 Runner staging，正式发布用于替换线上 `pvz-relay-server.exe`。 |
-| `version.json`、`mirror-provenance.json` | 自建 Runner staging。前者正式发布时原子替换镜像目录的当前清单，后者记录提交、协议和产物哈希。 |
+| `pvz-relay-windows-x64-bare.zip` | GitHub Release。含 Windows 客户端、局域网房间服务、数值基线、模组资源和许可证。 |
+| `pvz-relay-android-arm64-v8a-bare.apk` | GitHub Release。使用一次性证书签名的 Android Release 变体，专供 CNB 组装。 |
+| `pvz-relay-server-windows-x64.exe` | GitHub Release。独立公网服务端，由 CNB 推送到主服。 |
+| `pvz-relay-windows-x64-full.zip` | CNB 公开 Release。Windows 玩家安装包。 |
+| `pvz-relay-android-arm64-v8a-full.apk` | CNB 公开 Release。正式证书签名的 Android 玩家安装包。 |
+| `version.json` | CNB 公开 Release 及游戏服务器。包含完整包地址和 SHA-256。 |
 
-客户端有更新时，先提交并推送客户端，再更新主仓库的子模块指针。Windows 构建使用 MSVC x64 与 `x64-windows-static`，Android 使用 JDK 25、SDK Platform 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2 及仓库 Gradle Wrapper。增量缓存位于 `C:\build-cache\pvz-relay`。Linux 公网服务端可按 [部署与源码构建说明](hosted-online-deployment.md#下载或构建) 单独构建。
+客户端有更新时，先提交并推送客户端，再更新主仓库的子模块指针。每次发版核对 [Android versionCode](../client/android/app/build.gradle) 已高于上一版。GitHub 的发布任务也可在已有的附注标签上手动运行。补跑 CNB 可使用原标签和源提交，已上传的同名附件须逐字节一致才能继续。
 
 ## 用户实机验收
 
-1. **部署端**先执行 [Dry Run 验收](../Tools/Release-Runner/README.md#首次-dry-run)，从 staging 取得同批 Windows ZIP、Android APK 和 Windows 服务端。
-2. **Windows 房主与局域网队友**用新目录解压 ZIP，启动 `pvz-portable.exe`，进入「冒险游戏」并创建、加入局域网房间。检查中文资源、入房、准备、开局和结算。同机双开用 `-savedir` 分开存档。 [局域网操作步骤](playing.md#局域网联机)
-3. **部署端**用同批服务端启动测试站点。**Windows 与 Android 验收端**用不同网络验证公网建房、加入、开局和观战。正式发布后再从 GitHub Release 的链接确认镜像下载。 [部署与双端实机步骤](hosted-online-deployment.md)
+1. **发布端**保持线上部署关闭，使用新标签验证 GitHub 的三个裸产物和 CNB 的三个公开附件。 [模板、密钥与服务器设置](cnb/README.md)
+2. **Windows 房主与局域网队友**分别解压完整 ZIP，运行 `pvz-portable.exe`，验证中文字体以及创建、加入、开局和结算。同机双开时用 `-savedir` 分开存档。 [局域网操作步骤](playing.md#局域网联机)
+3. **Android 验收端**用正式 APK 覆盖安装已发布旧版，核对签名兼容、现有存档和首次资源解包。**Windows 与 Android 验收端**在主服切换后从旧客户端检查更新，验证 CNB 跳转、下载和校验，再用新版本验证公网入房、双人合作和观战。 [正式切换与回退](update-design.md)

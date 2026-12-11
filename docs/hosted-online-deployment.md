@@ -4,7 +4,7 @@
 
 ## 下载或构建
 
-私有发布 Runner 的 staging 提供 `pvz-relay-server-windows-x64.exe`，本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。部署时将其改名为 `pvz-relay-server.exe`。Linux 服务端可在目标发行版从源码构建。 [CI 产物位置](ci-release-plan.md#ci-产物)
+GitHub Release 提供 `pvz-relay-server-windows-x64.exe`，本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。手动部署时将其改名为 `pvz-relay-server.exe`。Linux 服务端可在目标发行版从源码构建。 [CI 产物位置](ci-release-plan.md#ci-产物)
 
 从仓库根目录在 Windows PowerShell 执行以下命令。使用 MSVC x64 工具链，独立 EXE 使用静态 CRT。
 
@@ -40,7 +40,7 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 
 | 配置项 | 含义 |
 | --- | --- |
-| `version_file` | 项目主服填正式清单的绝对路径。私有 Windows Runner 使用 `C:/Users/Administrator/Desktop/PVZ/releases/version.json`，Linux 示例为 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
+| `version_file` | 项目主服填正式清单的绝对路径，与部署脚本的 `deploy.json` 一致。Linux 示例为 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
@@ -71,14 +71,7 @@ relay-test.example.com {
 
 将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
 
-如果项目镜像由同一台 Windows Server 上的 Caddy 提供，在正式站点块添加以下路由，Caddy 服务账号需要读取该目录。 [完整包分发与推广](update-design.md)
-
-```caddyfile
-handle_path /releases/* {
-    root * C:/Users/Administrator/Desktop/PVZ/releases
-    file_server
-}
-```
+主服 Caddy 将上述路径转发到 `127.0.0.1:8765`，客户端安装包由 CNB 公开 Release 分发。 [版本分发与主服切换](update-design.md)
 
 没有域名的局域网私服可把 JSON 的 `bind` 改为本机私有 IPv4，例如 `192.168.1.25:8766`。Windows Server 可按可信网段放行 TCP 端口，玩家在服务器列表填 `http://192.168.1.25:8766`。公网上的明文地址还需玩家对该条目显式允许 HTTP/WS，明文连接中的口令可被链路观察者读取。
 
@@ -90,6 +83,35 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 ## 数值配置热更新
 
 把 [基线配置](../server/game_config.example.json) 复制到服务端可执行文件旁并命名为 `game_config.json`，也可以通过 `PVZ_GAME_CONFIG` 指定路径。可从 `{}` 开始，只填写需要覆盖的字段。文件缺失时使用内置默认值，读取或解析失败时继续使用内存中上一份有效快照。部署时先写临时文件，再替换正式文件，服务无需重启。
+
+### 五行前院水道
+
+更新房间服务和所有参战客户端后，可配置 `stage_maps.day.waterways`。它应用于新联机房间的前院关卡，坐标沿用 5 行 9 列的前院网格。默认值为 `null`。以下是可直接用于新房间的最小配置。
+
+```json
+{
+  "stage_maps": {
+    "day": {
+      "waterways": {
+        "terrain": [
+          ["LAND", "LAND", "LAND", "LAND", "POOL", "POOL", "POOL", "LAND", "LAND"],
+          ["LAND", "LAND", "POOL", "POOL", "POOL", "LAND", "LAND", "LAND", "LAND"],
+          ["POOL", "POOL", "POOL", "LAND", "LAND", "LAND", "POOL", "POOL", "POOL"],
+          ["LAND", "LAND", "LAND", "LAND", "LAND", "POOL", "POOL", "LAND", "LAND"],
+          ["LAND", "LAND", "LAND", "LAND", "LAND", "LAND", "LAND", "LAND", "LAND"]
+        ]
+      }
+    }
+  }
+}
+```
+
+`terrain` 按从上到下、从左到右排列。省略 `flow` 时，同一列相连的水格优先流向最近的左侧出口，距离相同优先选靠上的出口。没有左侧出口时流向该段最上方的水格并结束。可提供同样为 5×9 的 `flow` 表，`null` 沿用推算结果，水格可填 `LEFT`、`UP`、`DOWN` 或 `END`。方向必须指向相邻水格，服务会拒绝回路和向右的方向。僵尸在前方半格离开水面时执行垂直流向。
+
+1. 用同版本服务端和两个客户端启动新房间，进入前院。确认水格有波纹和岸沿，睡莲、缠绕水草、海蘑菇只能种在对应水格。第 3 行第 1 列发泳池清洁车，其余行发割草机。
+2. 在第 1 行观察海豚从右侧陆地进水。在第 1 行第 4 列留空时，海豚沿第 5 列转入第 2 行。在第 4 列放普通植物时，观察海豚是否优先起跳并丢失海豚。用高坚果复验撞停后按实际落格决定水陆状态。
+3. 观察潜水僵尸从陆地入水后下潜。要提高普通鸭子救生圈僵尸的出现频率，可调高 `waves.zombies.10.weight`。让割草机和泳池清洁车分别到达水陆交界，确认车体退出后波次可继续。
+4. 可在该关的 `waves.stages.<难度>.<关次>.zombiePool` 加入撑杆（3）、冰车（12）和矿工（17）。观察矿工出生行的首列地形，以及冰车和撑杆触水后的处理。联机时让一只已转行的僵尸从上家进门，确认下家收到的行与进门时一致。
 
 `GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。在线协议版本 18 与客户端一起更新。
 

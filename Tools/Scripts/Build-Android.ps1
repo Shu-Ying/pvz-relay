@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$IncludeHdTextures)
+param([switch]$IncludeHdTextures = $true)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -7,6 +7,7 @@ $releaseVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -En
 $resourceDir = Join-Path $root 'local\zh-CN'
 & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir
 $requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
+if ($IncludeHdTextures) { $requiredResources += 'hd.pak' }
 foreach ($relativePath in $requiredResources) {
     $resource = Join-Path $resourceDir $relativePath
     if (-not (Test-Path -LiteralPath $resource -PathType Leaf) -or (Get-Item -LiteralPath $resource).Length -eq 0) {
@@ -58,15 +59,18 @@ if ($rustTargets -notcontains 'aarch64-linux-android') {
     throw 'Install the Rust target with: rustup target add aarch64-linux-android'
 }
 
-$hdGradleOption = if ($IncludeHdTextures) { @('-PpvzIncludeHdTextures=true') } else { @() }
+$gradleArgs = @(':app:assembleRelease', '--max-workers=2', '--no-daemon', '--no-configuration-cache',
+    '-PusePrebuiltLibs=false', "-PpvzGameResources=$resourceDir")
+if ($IncludeHdTextures) {
+    $gradleArgs += '-PpvzIncludeHdTextures=true'
+}
 $previousVcpkg = $env:VCPKG_ROOT
 $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
 Push-Location -LiteralPath $android
 try {
     $env:VCPKG_ROOT = $androidVcpkg
     $env:PVZ_RELAY_RELEASE_VERSION = $releaseVersion
-    & $gradle ':app:assembleRelease' '--max-workers=2' '--no-daemon' '--no-configuration-cache' `
-        '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir" @hdGradleOption
+    & $gradle @gradleArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Android build failed with exit code $LASTEXITCODE."
     }

@@ -15,16 +15,18 @@ Android 可从启动器的资源管理快捷入口选择「导入高清包」，
 
 ## 本地打包
 
-Windows 和 Android 默认打包原版资源。要把高清包纳入本地构建，在仓库根目录运行对应命令。
+本地打包默认包含 `local/zh-CN/hd.pak`。Windows ZIP 和中文资源 ZIP 将其放在根目录，Android APK 将其放在 `assets/pvz-game-resources.zip` 内。在仓库根目录运行对应命令。
 
 ```powershell
-.\Tools\Scripts\Build-Release.ps1 -WindowsOnly -IncludeHdTextures
-.\Tools\Scripts\Build-Android.ps1 -IncludeHdTextures
+.\Tools\Scripts\Build-Release.ps1
+.\Tools\Scripts\Build-Android.ps1
 ```
+
+在 PowerShell 中传入 `-IncludeHdTextures:$false` 可以生成不带高清包的产物。默认打包时，缺少高清包或文件为空会报错。
 
 ## 正式发布
 
-私有发布工作流的 Windows ZIP 和 Android APK 都内置 `hd.pak`。Runner 从中文源 ZIP 同级目录读取高清包，校验源提交固定的 SHA-256，再校验两份产物中的包内容。 [Runner 资源配置](../Tools/Release-Runner/README.md#准备-runner-高清资源)
+单独将 `hd.pak` 上传到 CNB 的固定资源 Release（例如 `hd-v1`）。Windows 用户下载后放在 `main.pak` 同级目录，Android 用户从资源管理页导入。公开下载地址和 SHA-256 写在固定资源 Release 说明中，高清资源改变时再发布 `hd-v2`。 [高清包发布方法](cnb/README.md#独立发布-hdpak)
 
 ## 验收
 

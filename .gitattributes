@@ -1,3 +1,4 @@
 Tools/Scripts/*-Release-Mirror.sh text eol=lf
+docs/cnb/pvz-releases/*.sh text eol=lf
 *.rs text eol=lf
 *.json text eol=lf

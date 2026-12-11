@@ -102,10 +102,12 @@ impl Difficulty {
         }
     }
 
-    pub fn stage_clear_plant_picks(self) -> u8 {
-        match self {
-            Self::Fast | Self::Normal => 3,
-            Self::Hard | Self::Extreme => 2,
+    pub fn stage_plant_picks(self, is_first_stage: bool, level_ups: u8) -> u8 {
+        match (self, is_first_stage) {
+            (Self::Fast, _) => 5,
+            (_, true) => 4,
+            (Self::Normal, false) => 3 + level_ups,
+            (Self::Hard | Self::Extreme, false) => 2 + level_ups,
         }
     }
 
@@ -332,6 +334,7 @@ const HARD_ROOF_2: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, Z
 const HARD_ROOF_3: &[u32] = &[ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_BUNGEE, ZOMBIE_CATAPULT, ZOMBIE_LADDER, ZOMBIE_POLEVAULTER, ZOMBIE_BALLOON, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_REDEYE_GARGANTUAR];
 
 pub const SNOW_SKATING: &str = "snow_skating";
+pub const WATERWAY_TRACKS: &str = "waterway_tracks";
 
 pub(crate) fn snow_skating_map_allowed(map: StageMap, allow_fog: bool) -> bool {
     matches!(map, StageMap::Day | StageMap::Night | StageMap::Pool) ||
@@ -487,8 +490,15 @@ fn is_heavy(id: u32) -> bool {
     is_giant(id) || matches!(id, ZOMBIE_FOOTBALL | ZOMBIE_ZAMBONI)
 }
 
-fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyConfig, progress: f32, config: &GameConfig) -> Vec<(ZombieConfig, u64)> {
-    let base = pool.iter().filter_map(|&id| zombie_config(id)).map(|&z| {
+fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyConfig, progress: f32, config: &GameConfig, waterway_tracks: bool) -> Vec<(ZombieConfig, u64)> {
+    let waterways = (stage.map == StageMap::Day).then(|| config.day_waterways()).flatten();
+    let mixed_water = waterway_tracks || waterways.is_some_and(|cells| cells.iter().flatten().any(|&cell| cell != 0));
+    let mixed_zombies = [ZOMBIE_DUCKY_TUBE, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER];
+    let added = mixed_zombies.iter().filter(|id| mixed_water && !pool.contains(id));
+    let base = pool.iter().chain(added).filter_map(|&id| zombie_config(id)).filter(|z| {
+        (z.row_type != RowConstraint::WaterOnly || stage.map.is_six_row() || mixed_water) &&
+            (z.id != ZOMBIE_DIGGER || waterway_tracks || waterways.is_none_or(|cells| cells.iter().any(|row| row[0] == 0)))
+    }).map(|&z| {
         let key = z.id.to_string();
         ZombieConfig {
             cost: config.int(&["waves", "zombies", &key, "cost"], z.cost as i32, 1, 10_000) as u32,
@@ -508,7 +518,7 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
         let kind = config.int(&field("kind"), default.id as i32, 0, 10) as u32;
         let kind = if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) { kind } else { default.id };
         let water = kind == ZOMBIE_DUCKY_TUBE;
-        if water && !stage.map.is_six_row() {
+        if water && !stage.map.is_six_row() && !mixed_water {
             return None;
         }
         let armor_id = |name: &'static str, value: Option<u8>, max| {
@@ -649,7 +659,7 @@ pub(crate) fn generate_room_waves(
         if !pool.contains(&ZOMBIE_BOBSLED) {
             pool.push(ZOMBIE_BOBSLED);
         }
-        return generate_stage_waves_with_snow(stage_cfg, &pool, diff, progress, flag_multiplier, false, rng, config, true, seat);
+        return generate_stage_waves_with_snow(stage_cfg, &pool, diff, progress, flag_multiplier, false, rng, config, true, false, seat);
     }
     let custom_pool = config.value(&["waves", "stages", key, stage_key, "zombiePool"])
         .and_then(serde_json::Value::as_array)
@@ -679,19 +689,29 @@ fn generate_configured_stage_waves(
     stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
     giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
-    generate_stage_waves_with_snow(stage_cfg, pool, diff_cfg, progress, flag_multiplier, giant_toss_arena, rng, config, false, seat)
+    generate_stage_waves_with_snow(stage_cfg, pool, diff_cfg, progress, flag_multiplier, giant_toss_arena, rng, config, false, false, seat)
+}
+
+pub(crate) fn generate_waterway_tracks_waves(
+    stage: &StageConfig, difficulty: Difficulty, progress: f32, rng: &mut impl Rng,
+    config: &GameConfig, seat: SeatModifiers,
+) -> Vec<Vec<ZombieSpawn>> {
+    generate_stage_waves_with_snow(stage, FAST_POOL_POOL, difficulty.config(), progress, 1.0,
+        false, rng, config, false, true, seat)
 }
 
 fn generate_stage_waves_with_snow(
     stage_cfg: &StageConfig, pool: &[u32], diff_cfg: DifficultyConfig, progress: f32, flag_multiplier: f32,
-    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, snow_skating: bool, seat: SeatModifiers,
+    giant_toss_arena: bool, rng: &mut impl Rng, config: &GameConfig, snow_skating: bool, waterway_tracks: bool, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
     let total_waves = stage_cfg.total_waves();
     let mut waves = Vec::with_capacity(total_waves as usize);
     let mut bobsled_unlock_wave: Option<u32> = None;
-    let mut stage_pool = stage_candidates(stage_cfg, pool, diff_cfg, progress, config);
+    let mut stage_pool = stage_candidates(stage_cfg, pool, diff_cfg, progress, config, waterway_tracks);
     if snow_skating {
-        stage_pool.retain(|(z, _)| z.row_type != RowConstraint::WaterOnly);
+        if stage_cfg.map.is_six_row() {
+            stage_pool.retain(|(z, _)| z.row_type != RowConstraint::WaterOnly);
+        }
         for (z, weight) in &mut stage_pool {
             if z.id == ZOMBIE_BOBSLED {
                 z.requires_ice_trail = false;
@@ -748,7 +768,6 @@ fn generate_stage_waves_with_snow(
 
         let wave_pool: Vec<_> = stage_pool.iter().copied().filter(|(z, _)| {
             wave_index >= z.min_wave &&
-                (z.row_type != RowConstraint::WaterOnly || stage_cfg.map.is_six_row()) &&
                 (!z.requires_ice_trail || bobsled_unlock_wave.is_some_and(|unlock| wave_index >= unlock))
         }).map(|(z, weight)| (z, seat_elite_weight(z, weight, seat))).collect();
         if giant_toss_arena {
@@ -958,10 +977,13 @@ mod tests {
         assert_eq!(Difficulty::Normal.config().budget_multiplier, 1.1);
         assert_eq!(Difficulty::Hard.config().budget_multiplier, 1.6);
         assert_eq!(Difficulty::Extreme.config().budget_multiplier, 2.3);
-        assert_eq!(Difficulty::Fast.stage_clear_plant_picks(), 3);
-        assert_eq!(Difficulty::Normal.stage_clear_plant_picks(), 3);
-        assert_eq!(Difficulty::Hard.stage_clear_plant_picks(), 2);
-        assert_eq!(Difficulty::Extreme.stage_clear_plant_picks(), 2);
+        assert_eq!(Difficulty::Fast.stage_plant_picks(true, 0), 5);
+        assert_eq!(Difficulty::Fast.stage_plant_picks(false, 0), 5);
+        assert_eq!(Difficulty::Fast.stage_plant_picks(false, 2), 5);
+        assert_eq!(Difficulty::Normal.stage_plant_picks(true, 0), 4);
+        assert_eq!(Difficulty::Normal.stage_plant_picks(false, 2), 5);
+        assert_eq!(Difficulty::Hard.stage_plant_picks(false, 2), 4);
+        assert_eq!(Difficulty::Extreme.stage_plant_picks(false, 2), 4);
         assert_eq!(Difficulty::Fast.stage_clear_augment_picks(), 2);
         assert_eq!(Difficulty::Normal.stage_clear_augment_picks(), 2);
         assert_eq!(Difficulty::Hard.stage_clear_augment_picks(), 1);
@@ -1000,7 +1022,7 @@ mod progression_tests {
         assert_eq!(seat_elite_weight(*zombie_config(ZOMBIE_FOOTBALL).unwrap(), 100, seat), 160);
 
         let stage = &stages_for_difficulty(Difficulty::Hard)[0];
-        let pool = stage_candidates(stage, stage.zombie_pool, Difficulty::Hard.config(), 0.2, &config);
+        let pool = stage_candidates(stage, stage.zombie_pool, Difficulty::Hard.config(), 0.2, &config, false);
         let (recipe, weight) = pool.iter().find(|(z, _)| z.armor == ARMORED_SPAWNS[0].1.armor).unwrap();
         assert_eq!(seat_elite_weight(*recipe, *weight, seat), *weight);
 
@@ -1043,7 +1065,7 @@ mod progression_tests {
     fn late_giants_enter_the_pool_earlier() {
         let stage = HARD_STAGES.last().unwrap();
         for (progress, white, red) in [(0.74, 10, 15), (0.75, 6, 9)] {
-            let candidates = stage_candidates(stage, stage.zombie_pool, Difficulty::Hard.config(), progress, &GameConfig::empty());
+            let candidates = stage_candidates(stage, stage.zombie_pool, Difficulty::Hard.config(), progress, &GameConfig::empty(), false);
             for (kind, expected_wave) in [(ZOMBIE_GARGANTUAR, white), (ZOMBIE_REDEYE_GARGANTUAR, red)] {
                 let (candidate, _) = candidates.iter().find(|(z, _)| z.id == kind).unwrap();
                 assert_eq!(candidate.min_wave, expected_wave);
@@ -1105,7 +1127,7 @@ mod progression_tests {
             let stages = stages_for_difficulty(difficulty);
             let stage = &stages[index];
             let progress = stage_progress(stages, index);
-            let candidates = stage_candidates(stage, stage.zombie_pool, difficulty.config(), progress, &GameConfig::empty());
+            let candidates = stage_candidates(stage, stage.zombie_pool, difficulty.config(), progress, &GameConfig::empty(), false);
             let basic = candidates
                 .iter()
                 .find(|(z, _)| z.id == ZOMBIE_NORMAL && z.armor == NO_SPAWN_ARMOR)

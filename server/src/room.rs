@@ -309,6 +309,8 @@ const ELEMENT_ICE: u8 = 1;
 const ELEMENT_FIRE: u8 = 2;
 const ELEMENT_POISON: u8 = 3;
 const ELEMENT_ACTIVE: u8 = 1;
+const ICE_SHROOM_SEED: i8 = 14;
+const MAX_ICE_SHROOM_FREEZE_TICKS: u16 = 1000;
 const MAX_POISON_EXTENSION: u16 = 300;
 const MAX_POISON_CHILDREN: usize = 64;
 const MAX_DERIVED_PYRO_PER_RECEIPT: usize = 4096;
@@ -385,7 +387,13 @@ impl ElementState {
                 return false;
             }
             return match self.kind {
-                ELEMENT_ICE => self.ticks <= if self.frostbite == 1 { 150 } else { 200 }
+                ELEMENT_ICE => self.ticks <= if self.frostbite == 1 {
+                    150
+                } else if self.trigger_plant == ICE_SHROOM_SEED {
+                    MAX_ICE_SHROOM_FREEZE_TICKS
+                } else {
+                    200
+                }
                     && self.poison_extended_ticks == 0 && !has_dot,
                 ELEMENT_FIRE => self.ticks <= 300 && self.frostbite == 0 && self.poison_extended_ticks == 0,
                 ELEMENT_POISON => self.ticks <= 600 + self.poison_extended_ticks && self.frostbite == 0,

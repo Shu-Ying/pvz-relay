@@ -16,7 +16,7 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
         (seeds.len() <= limit && seeds.iter().all(|seed| *seed <= 49)).then_some(seeds)
     }
     let capacity: usize = slots.parse().ok()?;
-    if !(1..=10).contains(&capacity) || pool.len() > 147 || picked.len() > 60 {
+    if !(1..=11).contains(&capacity) || pool.len() > 147 || picked.len() > capacity * 6 - 1 {
         return None;
     }
     let plants = seed_list(pool, 49)?;
@@ -142,6 +142,23 @@ impl<'a> RoomCommand<'a> {
     }
 }
 
+fn append_augment_drafts(reply: &mut String, match_id: u64, member: &super::Member) {
+    for (idx, slot) in member.augments.iter().enumerate() {
+        let draft = &slot.draft;
+        write!(reply, "AUGMENT {} {} {} {} {} {} {} {} {}", match_id, member.id,
+            idx + 1, slot.tier, u8::from(member.picked), draft.revision, draft.refreshes,
+            draft.status, if draft.selected.is_empty() { "-" } else { &draft.selected })
+            .expect("string writer");
+        for id in &draft.candidates {
+            write!(reply, " {id}").expect("string writer");
+        }
+        for (quality, id) in &draft.rewards {
+            write!(reply, " {quality}:{id}").expect("string writer");
+        }
+        reply.push('\n');
+    }
+}
+
 impl RoomState {
     pub(super) fn handshake_v4(
         &mut self,
@@ -251,10 +268,12 @@ impl RoomState {
         let config = self.game_config.clone();
         let member = self.member(seat);
         let unique_reserve = config.boolean(&["perks", "reserve", "uniquePerQuality"], true);
-        let reserve_qualities = member.earned_augments.iter().cloned()
+        let held_augments = || member.earned_augments.iter().cloned()
             .chain(member.augments.iter().enumerate()
                 .filter(|(index, _)| index + 1 != round)
-                .flat_map(|(_, slot)| slot.earned()))
+                .flat_map(|(_, slot)| slot.earned()));
+        let has_bottomless_pocket = held_augments().any(|(_, id)| id == "bottomless-pocket");
+        let reserve_qualities = held_augments()
             .filter(|(_, id)| id == "reserve")
             .fold(0u8, |mask, (quality, _)| mask | (1 << quality));
         let Some(slot) = round
@@ -272,8 +291,11 @@ impl RoomState {
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
         let valid_quality = |id: &str, quality: u8| {
-            id != "double_magazine"
-                || i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3)
+            match id {
+                "bottomless-pocket" => quality == 3,
+                "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
+                _ => true,
+            }
         };
         let (candidates, encoded_rewards) =
             options.split_at(options.iter().position(|option| option.contains(':')).unwrap_or(options.len()));
@@ -328,6 +350,8 @@ impl RoomState {
         };
         if update.candidates.iter().any(|id| repeats_reserve(id, slot.tier))
             || update.rewards.iter().any(|(quality, id)| repeats_reserve(id, *quality))
+            || has_bottomless_pocket && (update.candidates.iter().any(|id| id == "bottomless-pocket")
+                || update.rewards.iter().any(|(_, id)| id == "bottomless-pocket"))
             || old.status != 0
             || old.revision.checked_add(1) != Some(revision)
         {
@@ -483,6 +507,9 @@ impl RoomState {
             writeln!(reply, "COOP_SUN {} {base} {}", self.match_id, stage.modifiers.bonus_sun).expect("string writer");
         }
         if is_partner {
+            if self.phase == Phase::Choosing {
+                append_augment_drafts(&mut reply, self.match_id, self.member(seat));
+            }
             reply.push_str("OK\n");
             return reply;
         }
@@ -556,20 +583,7 @@ impl RoomState {
                     write!(reply, " {quality}:{id}").expect("string writer");
                 }
                 reply.push('\n');
-                for (idx, slot) in member.augments.iter().enumerate() {
-                    let draft = &slot.draft;
-                    write!(reply, "AUGMENT {} {} {} {} {} {} {} {} {}", self.match_id, member.id,
-                        idx + 1, slot.tier, u8::from(member.picked), draft.revision, draft.refreshes,
-                        draft.status, if draft.selected.is_empty() { "-" } else { &draft.selected })
-                        .expect("string writer");
-                    for id in &draft.candidates {
-                        write!(reply, " {id}").expect("string writer");
-                    }
-                    for (quality, id) in &draft.rewards {
-                        write!(reply, " {quality}:{id}").expect("string writer");
-                    }
-                    reply.push('\n');
-                }
+                append_augment_drafts(&mut reply, self.match_id, member);
             }
         }
         if self.phase == Phase::Playing {

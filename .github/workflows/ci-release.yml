@@ -1,4 +1,4 @@
-name: CI and Release Dispatch
+name: CI and Cloud Release
 
 on:
   push:
@@ -6,15 +6,6 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'Build and stage without changing production'
-        type: boolean
-        default: true
-      sync_game_config:
-        description: 'Back up and replace the live game_config.json during deployment'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -39,16 +30,18 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets --all-features
       - run: cargo +stable test --locked --all-features
 
-  dispatch:
-    name: Request a private Windows release
+  release-source:
+    name: Validate the annotated release tag
     needs: rust
     if: >-
       github.repository == 'Shu-Ying/pvz-relay' &&
-      ((github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')) ||
-       (github.event_name == 'workflow_dispatch' &&
-        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
+      startsWith(github.ref, 'refs/tags/v') &&
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    environment: private-release-dispatch
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      tag: ${{ steps.source.outputs.tag }}
+      version: ${{ steps.source.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -57,36 +50,187 @@ jobs:
       - name: Validate the release source
         id: source
         shell: bash
-        env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           version=$(tr -d '\r' < VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
           sha=$(git rev-parse HEAD)
           git merge-base --is-ancestor "$sha" refs/remotes/origin/main
-          tag=''
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            tag=${GITHUB_REF#refs/tags/}
-          elif [[ "$DRY_RUN" == false ]]; then
-            tag="v$version"
+          tag=${GITHUB_REF#refs/tags/}
+          [[ "$tag" == "v$version" ]]
+          [[ $(git cat-file -t "refs/tags/$tag") == tag ]]
+          [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$sha" ]]
+          printf 'sha=%s\ntag=%s\nversion=%s\n' "$sha" "$tag" "$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Build Windows client and server
+    needs: release-source
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.release-source.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Build and stage
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./Tools/Scripts/Build-Windows.ps1 -Configuration Release -UsePreparedResources -ParallelJobs 2
+          $output = 'build/windows/Release'
+          $stage = New-Item -ItemType Directory 'build/release-client'
+          foreach ($name in @('pvz-portable.exe', 'pvz-relay-prototype.exe', 'game_config.json', 'mod_assets')) {
+            Copy-Item -LiteralPath "$output/$name" -Destination $stage.FullName -Recurse
+          }
+          Get-ChildItem -LiteralPath $output -Filter '*.dll' -File | Copy-Item -Destination $stage.FullName
+          Copy-Item LICENSE,COPYING -Destination $stage.FullName
+          $licenses = New-Item -ItemType Directory (Join-Path $stage.FullName 'LICENSES')
+          Copy-Item client/src/SexyAppFramework/LICENSE (Join-Path $licenses.FullName 'SexyAppFramework.txt')
+          Get-ChildItem build/windows/vcpkg_installed/x64-windows-static/share -Directory | ForEach-Object {
+            $notice = Join-Path $_.FullName 'copyright'
+            if (Test-Path -LiteralPath $notice -PathType Leaf) {
+              Copy-Item -LiteralPath $notice -Destination (Join-Path $licenses.FullName "$($_.Name).txt")
+            }
+          }
+          New-Item -ItemType Directory dist | Out-Null
+          if (Get-ChildItem -LiteralPath $stage.FullName -File -Recurse -Filter '*.pak') {
+            throw 'The Windows bare package contains a PAK.'
+          }
+          python -c "import shutil, sys; shutil.make_archive('dist/pvz-relay-windows-x64-bare', 'zip', sys.argv[1])" $stage.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$output/pvz-relay-server.exe" dist/pvz-relay-server-windows-x64.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-release
+          path: dist/
+          if-no-files-found: error
+
+  android:
+    name: Build Android arm64 APK
+    needs: release-source
+    runs-on: ubuntu-latest
+    env:
+      PVZ_RELAY_RELEASE_VERSION: ${{ needs.release-source.outputs.version }}
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      VCPKG_MAX_CONCURRENCY: '2'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.release-source.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Install native build dependencies
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;4.1.2'
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          git clone https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          baseline=$(jq -er '."default-registry".baseline' client/vcpkg-configuration.json)
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach "$baseline"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      - name: Build the release variant with a disposable signer
+        shell: bash
+        run: |
+          export PVZP_KEYSTORE_FILE="$RUNNER_TEMP/bare-apk.p12"
+          export PVZP_KEYSTORE_PASSWORD=disposable PVZP_KEY_PASSWORD=disposable PVZP_KEY_ALIAS=bare
+          trap 'rm -f -- "$PVZP_KEYSTORE_FILE"' EXIT
+          keytool -genkeypair -keystore "$PVZP_KEYSTORE_FILE" -storetype PKCS12 \
+            -storepass "$PVZP_KEYSTORE_PASSWORD" -keypass "$PVZP_KEY_PASSWORD" \
+            -alias "$PVZP_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=PVZ CI Bare APK'
+          (cd client/android && bash ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache \
+            --max-workers=2 -I ../../Tools/Scripts/Release-BareAndroid.init.gradle \
+            '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz' \
+            -PusePrebuiltLibs=false)
+          mkdir dist
+          apk=client/android/app/build/outputs/apk/release/app-release.apk
+          entries=$(zipinfo -1 "$apk")
+          if grep -Ei '\.pak$|^assets/pvz-game-resources\.zip$' <<< "$entries"; then
+            echo 'The Android bare APK contains game resources.' >&2
+            exit 1
           fi
-          if [[ -n "$tag" ]]; then
-            [[ "$tag" == "v$version" ]]
-            [[ $(git cat-file -t "refs/tags/$tag") == tag ]]
-            [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$sha" ]]
+          cp "$apk" dist/pvz-relay-android-arm64-v8a-bare.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-release
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    name: Publish bare packages to GitHub Release
+    needs: [release-source, windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ needs.release-source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.release-source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '*-release'
+          path: dist
+          merge-multiple: true
+      - name: Publish the three checked assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-source.outputs.tag }}
+        run: |
+          assets=(pvz-relay-windows-x64-bare.zip pvz-relay-android-arm64-v8a-bare.apk pvz-relay-server-windows-x64.exe)
+          for name in "${assets[@]}"; do test -s "dist/$name"; done
+          if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,assets); then
+            git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release-notes.md"
+            base="https://cnb.cool/pvz-relay/pvz-releases/-/releases/download/$RELEASE_TAG"
+            printf '\n### 完整包 / Full packages (CNB)\n\n- [Windows x64](%s/pvz-relay-windows-x64-full.zip)\n- [Android arm64](%s/pvz-relay-android-arm64-v8a-full.apk)\n' "$base" "$base" >> "$RUNNER_TEMP/release-notes.md"
+            flags=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}"
+            release=$(gh release view "$RELEASE_TAG" --json isDraft,assets)
           fi
-          printf 'sha=%s\ntag=%s\n' "$sha" "$tag" >> "$GITHUB_OUTPUT"
-      - name: Dispatch the private workflow on main
+          if [[ $(jq -er '.isDraft | tostring' <<< "$release") == true ]]; then
+            for name in "${assets[@]}"; do gh release upload "$RELEASE_TAG" "dist/$name" --clobber; done
+            gh release edit "$RELEASE_TAG" --draft=false
+          else
+            for name in "${assets[@]}"; do
+              jq -e --arg name "$name" 'any(.assets[]; .name == $name && .size > 0)' <<< "$release" > /dev/null
+            done
+          fi
+
+  cnb:
+    name: Trigger CNB assembly and deployment
+    needs: [release-source, github-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start api_trigger on main
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_RELEASE_DISPATCH_TOKEN }}
-          SOURCE_SHA: ${{ steps.source.outputs.sha }}
-          RELEASE_TAG: ${{ steps.source.outputs.tag }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-          SYNC_GAME_CONFIG: ${{ github.event_name == 'push' || inputs.sync_game_config }}
+          CNB_TRIGGER_TOKEN: ${{ secrets.CNB_TRIGGER_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-source.outputs.tag }}
+          SOURCE_SHA: ${{ needs.release-source.outputs.sha }}
         run: |
-          jq -n --arg source "$SOURCE_SHA" --arg tag "$RELEASE_TAG" \
-            --argjson dry "$DRY_RUN" --argjson sync "$SYNC_GAME_CONFIG" \
-            '{ref: "main", inputs: {source_sha: $source, release_tag: $tag, dry_run: $dry, sync_game_config: $sync}}' |
-            gh api --method POST repos/Shu-Ying/pvz-relay-release/actions/workflows/release.yml/dispatches --input -
-          echo 'Release request sent to Shu-Ying/pvz-relay-release. Check its Actions run for the result.' >> "$GITHUB_STEP_SUMMARY"
+          : "${CNB_TRIGGER_TOKEN:?Set the CNB_TRIGGER_TOKEN GitHub secret}"
+          response=$(jq -n --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" \
+            '{event: "api_trigger", branch: "main", env: {RELEASE_TAG: $tag, SOURCE_SHA: $sha}}' |
+            curl --fail-with-body --silent --show-error --max-time 45 \
+              -H "Authorization: Bearer $CNB_TRIGGER_TOKEN" -H 'Accept: application/json' -H 'Content-Type: application/json' \
+              --data-binary @- https://api.cnb.cool/pvz-relay/pvz-releases/-/build/start)
+          jq -e '.success == true' <<< "$response" > /dev/null
+          jq -r '"CNB build: " + .buildLogUrl' <<< "$response" >> "$GITHUB_STEP_SUMMARY"

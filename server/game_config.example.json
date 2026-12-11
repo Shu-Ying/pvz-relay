@@ -1,6 +1,10 @@
 {
   "shock_internal_cooldown_sec": 7.0,
   "shock_chain_buildup_ratio": 0.0,
+  "ice_shroom": {
+    "freeze_ticks": 450,
+    "chilled_freeze_ticks": 300
+  },
   "zombie_mechanics": {
     "ice_track_move_bonus_percent": 35,
     "football_moving_armor_reduction_percent": 35,
@@ -33,9 +37,6 @@
       "fire_damage": 55,
       "poison_damage": 35,
       "shock_damage": 40,
-      "ground_damage": 60,
-      "frost_damage": 55,
-      "ground_max_hits": 4,
       "slow_ticks": 300,
       "slow_interval_percent": 35,
       "burn_ticks": 300,
@@ -43,8 +44,7 @@
       "poison_ticks": 400,
       "poison_damage_per_second": 8,
       "poison_max_stacks": 2,
-      "paralysis_ticks": 80,
-      "frost_trail_speed_percent": 35
+      "paralysis_ticks": 80
     },
     "bungee": {
       "interceptedHealthRatio": 0.35,
@@ -1114,6 +1114,7 @@
       "cooldownTicks": 100
     },
     "super-glove": {"enabled": true, "weight": 1, "maxLevel": 1, "cooldownTicks": 500},
+    "bottomless-pocket": {"enabled": true, "weight": 1},
     "potato-blazing-mine": {
       "enabled": true,
       "weight": 1,
@@ -2158,6 +2159,11 @@
       "elite": true
     }
   },
+  "stage_maps": {
+    "day": {
+      "waterways": null
+    }
+  },
   "stage_mutators": {
     "portal": {
       "enabled": true,
@@ -2196,6 +2202,10 @@
       "impSpeedBonusPercent": 25,
       "healthThreshold": 0.7
     },
+    "waterway_tracks": {
+      "enabled": true,
+      "weight": 100.0
+    },
     "snow_skating": {
       "enabled": true,
       "weight": 100,
@@ -2209,6 +2219,7 @@
       },
       "durationSeconds": 5,
       "iceMoveBonusPercent": 35,
+      "zombieIceBuildupPercent": 20,
       "bobsledWeightMultiplier": 4,
       "slideColumns": 3,
       "unsupportedIceDamagePercent": 18,

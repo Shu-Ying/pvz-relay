@@ -17,6 +17,7 @@ if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-
 }
 
 $runnerBuild = $PSCmdlet.ParameterSetName -eq 'Runner'
+$bundleHdTextures = $IncludeHdTextures -or (-not $runnerBuild -and -not $PSBoundParameters.ContainsKey('IncludeHdTextures'))
 $resourceDir = if ($runnerBuild) { $PreparedResources } else { Join-Path $root 'local\zh-CN' }
 if (-not $runnerBuild) { & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir }
 $requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
@@ -37,7 +38,7 @@ $resourceFiles = @(Get-Item -LiteralPath $windowsResources[0]) +
     @(Get-ChildItem -LiteralPath $windowsResources[1..2] -Recurse -File)
 
 $hdGradleOption = @()
-if ($IncludeHdTextures) {
+if ($bundleHdTextures) {
     $hdPak = Join-Path $resourceDir 'hd.pak'
     if (-not (Test-Path -LiteralPath $hdPak -PathType Leaf) -or (Get-Item -LiteralPath $hdPak).Length -eq 0) {
         throw "Missing or empty HD resource pack: $hdPak"

@@ -1,0 +1,33 @@
+main:
+  api_trigger:
+    - name: Assemble and publish PVZ Relay
+      runner:
+        cpus: 2
+        tags: cnb:arch:amd64
+      docker:
+        image: ubuntu:24.04
+      lock:
+        key: pvz-release
+        wait: true
+      stages:
+        - name: Install packaging tools
+          script: |
+            apt-get update &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              ca-certificates curl git git-lfs jq openjdk-21-jre-headless \
+              openssh-client python3 python3-pil unzip zip
+        - name: Assemble and verify complete packages
+          imports:
+            - https://cnb.cool/pvz-relay/pvz-secrets/-/blob/main/env.yml
+          script: bash assemble-release.sh
+        - name: Create or update the CNB Release record
+          type: git:release
+          options:
+            tag: ${RELEASE_TAG}
+            title: ${RELEASE_TAG}
+            descriptionFromFile: out/release-notes.md
+            overlying: true
+        - name: Publish and verify attachments, then push the server update
+          imports:
+            - https://cnb.cool/pvz-relay/pvz-secrets/-/blob/main/env.yml
+          script: bash deploy-server.sh

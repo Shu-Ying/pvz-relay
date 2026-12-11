@@ -1815,7 +1815,8 @@ fn coop_pair_uses_one_logical_seat_and_partner_resumes_without_combat_authority(
     assert_eq!(room.seat_modifiers(1).bonus_sun, 125);
     pair(&mut room);
 
-    start(&mut room, now, &[3]);
+    assert_eq!(command(&mut room, 3, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
     for input in ["LOAD 1", "PICK 1", "WAVES 1", "M 1 CLEAR 0", "M 1 KILL 1 0"] {
         assert_eq!(command(&mut room, 2, input, now), "ERR COOP_ROLE\n");
     }
@@ -1824,6 +1825,19 @@ fn coop_pair_uses_one_logical_seat_and_partner_resumes_without_combat_authority(
     assert!(snapshot.contains("COOP_SUN 1 50 75\n"));
     assert!(!snapshot.contains("WAVE "));
     assert!(!snapshot.contains("STATE "));
+    for actor in [1, 3] {
+        assert_eq!(command(&mut room, actor, "LOAD 1", now), "OK\n");
+    }
+    room.member_mut(1).augments[0].tier = 1;
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 1 0 0 - transmutation", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 2 0 1 transmutation transmutation 2:reserve", now), "OK\n");
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.contains("AUGMENT 1 1 1 1 0 2 0 1 transmutation transmutation 2:reserve\n"));
+    assert!(!snapshot.contains("AUGMENT 1 3 "));
+    skip_empty_augment(&mut room, 3, now);
+    for actor in [1, 3] {
+        assert_eq!(command(&mut room, actor, "PICK 1", now), "OK\n");
+    }
 
     room.disconnect(2, now);
     for elapsed in 1..=31 {

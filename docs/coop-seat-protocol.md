@@ -64,6 +64,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 | 9 | RemoveCard | `loadoutRevision:u32 + seed:u8` |
 | 10 | Ready | `loadoutRevision:u32 + ready:u8` |
 | 11 | StatsSaved | `batch:u64`，2P 将计数和防重放凭据写入同一个本地存档后发回 |
+| 12 | ChooseOpeningPlant | `voteRevision:u32 + option:u8`。候选顺序以同版本的 `DualHudState.plantOptions` 为准 |
 
 ### DualHudState 参数
 
@@ -71,13 +72,16 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 
 1. `stateVersion:u64 + p1Sun:u16 + p2Sun:u16 + butterCooldownTicks:u16 + voteRemainingMs:u32 + voteRevision:u32 + p1Vote:u8 + p2Vote:u8`。未投票为 255。
 2. `optionCount:u8`，接每项 `len:u8 + perkId:bytes[len]`，最多 3 项，每个 ID 最长 64 B。
-3. `slotCount:u8`，最多 10 格。每格为 `slotId:u16 + owner:u8 + displayOrder:u8 + seed:u8 + imitater:u8 + charges:u8 + maxCharges:u8 + price:u16 + cooldownTicks:u16 + cooldownTotalTicks:u16 + slotMachineTicks:u16 + flags:u8 + slotVersion:u32`。空卡、无模仿目标为 255。标志位 0 可买且就绪、1 正在冷却、2 使用老虎机、3 为强制卡。
+3. `slotCount:u8`，最多 11 格。每格为 `slotId:u16 + owner:u8 + displayOrder:u8 + seed:u8 + imitater:u8 + charges:u8 + maxCharges:u8 + price:u16 + cooldownTicks:u16 + cooldownTotalTicks:u16 + slotMachineTicks:u16 + flags:u8 + slotVersion:u32`。空卡、无模仿目标为 255。标志位 0 可买且就绪、1 正在冷却、2 使用老虎机、3 为强制卡、4–5 为星级、6 为天选、7 为老虎机大奖。
 4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池最多 49 个植物编号。
+5. 可选尾部 `extensions:u8`。按位 0、位 2、位 1 的顺序写入存在的字段。位 0 携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。位 2 携带 `bonusSlotIndex:u8`，指向「万能口袋」追加的槽位。位 1 携带 `plantRound:u8 + plantRounds:u8` 和剩余 1–3 个候选植物编号。这时投票索引对应植物。合作端应使用同版本客户端。
+
+植物奖励与海克斯均按双方投票结算。每轮 20 秒，同票立即结算，截止后单票胜出，异票随机二选一，零票随机。刷新候选后更新版本并清除两票。战斗卡组仍由双方分别选卡并确认。
 
 ## Phase 2 玩法
 
 - 双方都获得完整基础阳光，座位奖励各为 `floor(bonus * 0.65 / 5) * 5`。阳光拾取共用一次认领。25/15/50 分别发双方各 15/10/35，其余面值按 `max(5, floor(val * 0.65 / 5) * 5)` 结算。
-- 单套卡槽从 6 格开始，跨关扩至 10 格，按 1P、2P 交替加入。每格使用 `slotId + owner + displayOrder`。选卡禁止跨栏重复，包含模仿者目标。全泳池和冻池的锁槽归 1P 末格。老虎机归 1P、双倍弹匣归 2P，天选候选包含双方卡槽。
+- 单套卡槽从 6 格开始，跨关扩至 10 格，「万能口袋」额外增加 1 格。槽位按 1P、2P 交替加入，每格使用 `slotId + owner + displayOrder`。选卡禁止跨栏重复，包含模仿者目标。全泳池和冻池的锁槽使用 1P 的最后一个基础卡槽。老虎机归 1P、双倍弹匣归 2P，天选候选包含双方卡槽。
 - 2P 黄油雨指定一格，0 伤害，沿用 400 游戏刻定身及免疫规则，无视盾牌。没有合法目标时拒绝施放。成功后按战斗时间计 45 秒冷却。
 - 海克斯投票窗口为 20 秒，同票立即生效，截止时平票 50/50、单票胜出、零票随机。沿用 1P 的刷新按钮和本地金币扣款，刷新时清空两票。离线超过 30 秒时，1P 代决选卡和投票。植物、弹体和持续伤害携带独立的座内操作者归属。2P 本地植物统计存档在首次保存合作批次后使用 JSON schema 4，计数与每个房间的批次凭据一并原子保存。
 - 跨逻辑席位传递的僵尸继续使用现有逻辑席位 owner。既有僵尸标记位 6、30、31 分别携带 2P 的魅惑、元素、炎毒来源，服务端在交还对应植物统计的 `BURN_CREDIT` 或 `POISON_CREDIT` 行末附加操作方 `2`。逻辑席位的战斗经验仍走原有一次性回执。
@@ -92,6 +96,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 - 开场帧使用版本 2，战斗帧使用版本 1。压缩帧由 `'C','Z', version(u8), rawSize(u16 LE)` 和 zlib `Z_BEST_SPEED` 载荷组成，仅在严格小于未压缩体积时启用。未压缩帧以 `'C','F', version(u8)` 开头，不校验构建提交哈希。
 - 固定头（33 B）：`'C','F', version(u8), boardEpoch(u64), hostTick(u32), frameSeq(u32), background(u8), poolCounter(u32), wave(u8), waveCount(u8), waveProgress(u8), zombossWarningRow(i8), truncatedCritical(u16), truncatedDecorative(u16), hotspotCount(u8), audioCount(u8), drawableCount(u16)`。
 - 版本 2 在固定头与变长区之间增加 6 B 开场状态 `boardX:i16 + revealTick:u16 + revealCard:u8 + chooserVisible:u8`。2P 用镜头横坐标和街道僵尸图元绘制原版预览，用揭晓刻数和结果绘制同一抽取动画，并在 1P 的选卡界面开放后显示操作控件。旧版房间服务只从 `Intro` 开始转发画面。
+- 开场帧可使用现有动画图元携带 `REANIM_READYSETPLANT`。2P 在画面中心按 1P 的动画进度绘制，并在本关首次显示时播放原版音效。两端均需使用支持该动画图元的客户端。
 - 变长区顺序：
   1. `Environment`（雾、酸雨、闪电夜、全泳池漂流木、下雪溜冰）
   2. `HotspotEntry[hotspotCount]`：每项 15 B（`action:u8 + stableId:u64 + x:i16 + y:i16 + radius:u16`）
@@ -109,6 +114,7 @@ Windows 先准备最新 Release 客户端和同版服务端。用 `Tools/Play-Lo
 | 阳光 | 1P 拾取 25/15/50 面值阳光，逐项核对两边各加 15/10/35。用相同代际 ID 重试拾取应被拒绝，飞行结束时余额不再变化。第三端送阳光也按同一规则 |
 | 抢卡与种植 | 双方选择同一植物或模仿同一目标，先提交者占据，余者被拒绝。双方在同一空格同时种不兼容的卡，仅一次成功且失败方不扣款。1P 抓卡时 2P 仍可在另一格种植。换牌后拿旧版本提交应收到 StaleSlot |
 | 锁槽与就绪 | 验证 6–10 格分别显示 3+3、4+3、4+4、5+4、5+5。全泳池或冻池只锁 1P 末格。2P 断线超过 30 秒后由 1P 填完两边并确认 |
+| 开战提示 | 1P、2P 分别选满卡并点准备。核对 2P 在镜头回到草坪后看到原版「准备、开始！」动画，每关听到一次配套音效，然后进入战斗 |
 | 黄油雨和炮 | 2P 点空格应收到 NoButterTarget 且冷却为零，对铁门或报纸僵尸生效且血量不变。暂停不推进黄油冷却。用同一炮的 ID 连发两条指令只能发一次 |
 | 海克斯 | 分别测试同票立即结算、异票到期随机选其中一项、单票胜出、零票随机。1P 刷新后用旧修订号投票应被拒绝 |
 | 星级和存档 | 两端使用同植物不同星级的存档，在不同关卡分配给不同操作者。核对植物效果、模仿者变身、弹体及持续伤害，重连重放统计批次后只增加一次，逻辑席位结算由 1P 上报 |

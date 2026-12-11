@@ -46,6 +46,71 @@ pub struct GameConfig {
     json: Vec<u8>,
     hash: String,
     values: Value,
+    day_waterways: Option<[[u8; 9]; 5]>,
+}
+
+// 0 is LAND. 1..=4 are POOL with END, LEFT, UP and DOWN respectively.
+fn parse_day_waterways(values: &Value) -> io::Result<Option<[[u8; 9]; 5]>> {
+    const END: u8 = 1;
+    const LEFT: u8 = 2;
+    const UP: u8 = 3;
+    const DOWN: u8 = 4;
+    let Some(map) = values.pointer("/stage_maps/day/waterways").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidData, format!("stage_maps.day.waterways: {reason}"));
+    let terrain = map["terrain"].as_array().filter(|rows| rows.len() == 5)
+        .ok_or_else(|| invalid("terrain must have five rows"))?;
+    let mut water = [[false; 9]; 5];
+    for (row, cells) in terrain.iter().enumerate() {
+        let cells = cells.as_array().filter(|cells| cells.len() == 9)
+            .ok_or_else(|| invalid("terrain rows must have nine cells"))?;
+        for (col, cell) in cells.iter().enumerate() {
+            water[row][col] = match cell.as_str() {
+                Some("POOL") => true,
+                Some("LAND") => false,
+                _ => return Err(invalid("terrain cells must be LAND or POOL")),
+            };
+        }
+    }
+    let is_water = |row: usize, col: usize| water.get(row).and_then(|cells| cells.get(col)).copied().unwrap_or(false);
+    let mut flow = [[0; 9]; 5];
+    for row in 0..5 {
+        for col in 0..9 {
+            if !water[row][col] { continue; }
+            let top = (0..row).rev().take_while(|&y| water[y][col]).last().unwrap_or(row);
+            let bottom = (row + 1..5).take_while(|&y| water[y][col]).last().unwrap_or(row);
+            let outlet = (top..=bottom).filter(|&y| is_water(y, col.wrapping_sub(1)))
+                .min_by_key(|&y| row.abs_diff(y)).unwrap_or(top);
+            flow[row][col] = if outlet < row { UP } else if outlet > row { DOWN }
+                else if is_water(row, col.wrapping_sub(1)) { LEFT } else { END };
+        }
+    }
+    if let Some(overrides) = map.get("flow").filter(|v| !v.is_null()) {
+        let rows = overrides.as_array().filter(|rows| rows.len() == 5)
+            .ok_or_else(|| invalid("flow must have five rows"))?;
+        for (row, cells) in rows.iter().enumerate() {
+            let cells = cells.as_array().filter(|cells| cells.len() == 9)
+                .ok_or_else(|| invalid("flow rows must have nine cells"))?;
+            for (col, cell) in cells.iter().enumerate() {
+                if cell.is_null() { continue; }
+                flow[row][col] = match cell.as_str().filter(|_| water[row][col]) {
+                    Some("END") => END,
+                    Some("LEFT") if is_water(row, col.wrapping_sub(1)) => LEFT,
+                    Some("UP") if is_water(row.wrapping_sub(1), col) => UP,
+                    Some("DOWN") if is_water(row + 1, col) => DOWN,
+                    _ => return Err(invalid("flow must lead to adjacent water or END")),
+                };
+            }
+        }
+    }
+    // A cycle cannot change columns, so it must contain two opposing vertical links.
+    for rows in flow.windows(2) {
+        if (0..9).any(|col| rows[0][col] == DOWN && rows[1][col] == UP) {
+            return Err(invalid("flow contains a cycle"));
+        }
+    }
+    Ok(Some(flow))
 }
 
 impl GameConfig {
@@ -77,7 +142,12 @@ impl GameConfig {
             ));
         }
         let hash = hex(ring::digest::digest(&ring::digest::SHA256, &json).as_ref());
-        Ok(Self { json, hash, values })
+        let day_waterways = parse_day_waterways(&values)?;
+        Ok(Self { json, hash, values, day_waterways })
+    }
+
+    pub(crate) fn day_waterways(&self) -> Option<&[[u8; 9]; 5]> {
+        self.day_waterways.as_ref()
     }
 
     pub fn from_file(path: &std::path::Path) -> io::Result<Self> {
@@ -205,6 +275,15 @@ mod client_api {
         if !config.is_null() {
             drop(unsafe { Box::from_raw(config) });
         }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn pvz_game_config_day_waterways(config: *const GameConfig, cells: *mut u8) -> u8 {
+        let Some(map) = (unsafe { config.as_ref() }).and_then(GameConfig::day_waterways) else {
+            return 0;
+        };
+        unsafe { std::ptr::copy_nonoverlapping(map.as_ptr().cast::<u8>(), cells, 45) };
+        1
     }
 
     #[unsafe(no_mangle)]

@@ -489,6 +489,12 @@ impl RoomState {
                 max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
+                id: crate::stage::WATERWAY_TRACKS.into(),
+                base_weight: 100.0,
+                min_stage: 1,
+                max_stage: 100,
+                enabled: true,
+            }, StageMutatorEntry {
                 id: FULL_POOL.into(),
                 base_weight: 100.0,
                 min_stage: 1,
@@ -1460,6 +1466,9 @@ impl RoomState {
                     Vec::new()
                 } else if column_mode {
                     generate_column_waves(&mut wave_rng, &self.game_config, modifiers)
+                } else if run.mutators.active_mutator_id() == Some(crate::stage::WATERWAY_TRACKS) {
+                    crate::stage::generate_waterway_tracks_waves(&stage_cfg, difficulty, progress,
+                        &mut wave_rng, &self.game_config, modifiers)
                 } else {
                     generate_room_waves(
                         &stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool,
@@ -1561,19 +1570,20 @@ impl RoomState {
                 member.enemy_hex_ready = false;
                 member.ice_casts.clear();
                 member.charm_kill_xps.clear();
+                member.plant_picks = difficulty.stage_plant_picks(
+                    is_first_stage,
+                    level.saturating_sub(member.claimed_level) as u8,
+                );
                 if is_first_stage {
                     member.has_colony_resonance = false;
                     member.has_absolute_zero = false;
                     member.has_glacial_epoch = false;
                     member.claimed_level = 1;
-                    member.plant_picks = 4;
                     member.augments.push(AugmentSlot {
                         tier: self.augment_tiers[0],
                         draft: AugmentDraft::default(),
                     });
                 } else {
-                    let level_ups = level.saturating_sub(member.claimed_level);
-                    member.plant_picks = difficulty.stage_clear_plant_picks() + level_ups as u8;
                     for &tier in &stage_clear_tiers {
                         member.augments.push(AugmentSlot {
                             tier,
