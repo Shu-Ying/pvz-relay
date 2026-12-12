@@ -2030,6 +2030,8 @@ fn special_stage_opening_sun_is_split_between_coop_players() {
 #[test]
 fn coop_pair_uses_one_logical_seat_and_partner_resumes_without_combat_authority() {
     let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    // The opening sun assertions assume a regular stage without a startingSun override.
+    room.stage_mutator_registry.clear();
     join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
     join(&mut room, 3, "anchor-key", "anchor-id", "-", now).unwrap();
     assert!(!command(&mut room, 3, "SYNC", now).contains("COOP_"));
