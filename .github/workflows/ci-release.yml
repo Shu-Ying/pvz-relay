@@ -121,11 +121,24 @@ jobs:
                        -o "StrictHostKeyChecking=$host_check" -o "UserKnownHostsFile=$ssh_dir/known_hosts")
           port=${DEBIAN_RELAY_PORT:-22}
           tar -C dist/linux-server -cf "$ssh_dir/bundle.tar" pvz-relay-server game_config.json
-          output=$(ssh -p "$port" "${ssh_options[@]}" -- "$DEBIAN_RELAY_USER@$DEBIAN_RELAY_HOST" \
-            'sudo -n /usr/local/bin/update-pvz-relay.sh --bundle' < "$ssh_dir/bundle.tar")
-          printf '%s\n' "$output"
+          ssh_status=0
+          ssh -p "$port" "${ssh_options[@]}" -- "$DEBIAN_RELAY_USER@$DEBIAN_RELAY_HOST" \
+            'sudo -n /usr/local/bin/update-pvz-relay.sh --bundle' < "$ssh_dir/bundle.tar" \
+            > "$ssh_dir/reply" || ssh_status=$?
+          cat "$ssh_dir/reply"
+          if (( ssh_status != 0 )); then
+            echo "::error::SSH deployment exited with $ssh_status. Check sudo access and the installed /usr/local/bin/update-pvz-relay.sh --bundle version."
+            exit "$ssh_status"
+          fi
           expected_config=$(sha256sum dist/linux-server/game_config.json | cut -d ' ' -f 1)
-          grep -Fx "PVZ_RELAY_CONFIG_SHA256=$expected_config" <<< "$output"
+          if ! grep -q '^PVZ_RELAY_CONFIG_SHA256=' "$ssh_dir/reply"; then
+            echo "::error::Missing configuration checksum. Install the current deploy/update-pvz-relay.sh on Debian."
+            exit 1
+          fi
+          if ! grep -Fxq "PVZ_RELAY_CONFIG_SHA256=$expected_config" "$ssh_dir/reply"; then
+            echo "::error::Deployed game_config.json checksum differs from the build artifact."
+            exit 1
+          fi
 
   release-source:
     name: Validate the annotated release tag

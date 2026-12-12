@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'printf "Relay update failed at line %s (exit %s).\n" "$LINENO" "$?" >&2' ERR
 
 if [[ $# != 1 || $1 != --bundle ]]; then
     echo 'Pass --bundle and stream the release tar on standard input.' >&2
@@ -18,6 +19,7 @@ cleanup() {
     local result=$?
     local restore_failed=0
     if (( rollback )); then
+        echo 'Restoring the previous relay binary and configuration.' >&2
         systemctl stop "$service" || true
         mv -fT -- "$stage/previous-server" "$root/pvz-relay-server" || restore_failed=1
         if [[ -f "$stage/previous-config" ]]; then
@@ -55,7 +57,7 @@ mv -fT -- "$stage/next-server" "$root/pvz-relay-server"
 mv -fT -- "$stage/next-config" "$root/game_config.json"
 systemctl start "$service"
 curl -fsS --max-time 5 --retry 5 --retry-connrefused "$origin/health" > "$stage/health.json"
-curl -fsS --max-time 5 "$origin/config" > "$stage/live-config.json"
+curl -fsS --compressed --max-time 5 "$origin/config" > "$stage/live-config.json"
 python3 - "$root/game_config.json" "$stage/live-config.json" <<'PY'
 import json
 import sys
