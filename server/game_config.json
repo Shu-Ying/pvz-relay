@@ -1293,15 +1293,15 @@
     {"budget_mult": 2.0, "elite_weight_mult": 1.6, "bonus_sun": 200, "seed_cd_reduction": 0.15}
   ],
   "waves": {
-    "flagHealthBonus": {"hardPerFlag": 0.03, "extremePerFlag": 0.05},
-    "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.03},
+    "flagHealthBonus": {"hardPerFlag": 0.03, "extremePerFlag": 0.04},
+    "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.02},
     "timing": {
       "firstTicks": 2000,
       "flagTicks": 4500,
       "intervalTicks": 2500,
       "jitterTicks": 600
     },
-    "flagBudgetMultiplier": 3.0,
+    "flagBudgetMultiplier": 2.2,
     "seatBuffer": {
       "firstTickOffsetPerSeat": 200,
       "earlyWaveCount": 5
@@ -1325,25 +1325,25 @@
         "gigaWeightMultiplier": 0.25
       },
       "normal": {
-        "budgetMultiplier": 1.0,
-        "earlyBudgetMultiplier": 0.75,
-        "finalBudgetMultiplier": 1.35,
+        "budgetMultiplier": 0.85,
+        "earlyBudgetMultiplier": 0.6,
+        "finalBudgetMultiplier": 1.25,
         "eliteWeightMultiplier": 1.0,
         "gigaWeightMultiplier": 0.5
       },
       "hard": {
-        "budgetMultiplier": 1.2,
-        "earlyBudgetMultiplier": 0.75,
-        "finalBudgetMultiplier": 1.55,
+        "budgetMultiplier": 1.0,
+        "earlyBudgetMultiplier": 0.6,
+        "finalBudgetMultiplier": 1.35,
         "eliteWeightMultiplier": 1.2,
         "gigaWeightMultiplier": 1
       },
       "extreme": {
-        "budgetMultiplier": 2,
-        "earlyBudgetMultiplier": 0.75,
-        "finalBudgetMultiplier": 1.8,
-        "eliteWeightMultiplier": 2,
-        "gigaWeightMultiplier": 2
+        "budgetMultiplier": 1.35,
+        "earlyBudgetMultiplier": 0.6,
+        "finalBudgetMultiplier": 1.45,
+        "eliteWeightMultiplier": 1.5,
+        "gigaWeightMultiplier": 1.5
       }
     },
     "stages": {
@@ -2193,8 +2193,9 @@
     "giant_toss_arena": {
       "enabled": true,
       "weight": 100.0,
-      "minStage": 2,
+      "minStage": 4,
       "maxStage": 11,
+      "startingSun": 1000,
       "warmupWaves": 2,
       "redeyeMinWave": 6,
       "giantBudgetPercent": 50,
@@ -2218,6 +2219,7 @@
         "extreme": {"minSeconds": 60, "maxSeconds": 65}
       },
       "durationSeconds": 5,
+      "moveSlowPercent": 15,
       "iceMoveBonusPercent": 35,
       "zombieIceBuildupPercent": 20,
       "bobsledWeightMultiplier": 4,
@@ -2258,6 +2260,7 @@
       "enabled": true,
       "weight": 100,
       "minStage": 1,
+      "startingSun": 500,
       "waveCount": 25
     }
   },
@@ -2320,7 +2323,8 @@
       "surge": {
         "enabled": true,
         "triggerOnPhaseChange": true,
-        "periodicIntervalSecInP2P3": 25.0,
+        "periodicIntervalSecInP2": 30.0,
+        "periodicIntervalSecInP3": 22.0,
         "budgetMultiplier": 2.0,
         "minGargantuars": 2,
         "minJackInTheBox": 3,

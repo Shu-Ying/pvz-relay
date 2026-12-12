@@ -12,7 +12,13 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 type ConfigError = &'static str;
-pub(super) const DEFAULT_SERVER: &str = "https://pvz.diuse.work";
+pub(super) const METADATA_ORIGIN: &str = "https://pvz.diuse.work";
+pub(super) fn metadata_host(address: &Url) -> bool {
+    address.host_str().is_some_and(|host| {
+        METADATA_ORIGIN.strip_prefix("https://") == Some(host.trim_end_matches('.'))
+    })
+}
+
 const MAX_SERVERS: usize = 32;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -121,12 +127,7 @@ impl ServerList {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
-                    servers: vec![Server {
-                        name: "PVZ Relay".to_owned(),
-                        address: DEFAULT_SERVER.to_owned(),
-                        allow_insecure: false,
-                        server_password: None,
-                    }],
+                    servers: Vec::new(),
                 });
             }
             Err(_) => return Err("CONFIG"),
@@ -150,6 +151,7 @@ impl ServerList {
                 return Err("SERVER_EXISTS");
             }
         }
+        list.servers.retain(|server| !metadata_host(&Url::parse(&server.address).expect("validated origin")));
         Ok(list)
     }
 
@@ -181,6 +183,9 @@ impl ServerList {
 
     fn save_entry(&mut self, previous: &str, mut server: Server) -> Result<String, ConfigError> {
         server.validate()?;
+        if metadata_host(&Url::parse(&server.address).map_err(|_| "INVALID_SERVER")?) {
+            return Err("SERVER_RETIRED");
+        }
         let existing = if previous.is_empty() {
             None
         } else {
@@ -460,7 +465,7 @@ mod tests {
     fn unwritten_passwords_are_absent_from_serialized_entries() {
         let settings = Server {
             name: "One".into(),
-            address: DEFAULT_SERVER.into(),
+            address: "https://example.test".into(),
             allow_insecure: false,
             server_password: None,
         };

@@ -26,6 +26,9 @@ use v4::RoomCommand;
 mod tests;
 #[path = "room_service_results.rs"]
 mod results;
+#[path = "room_service_observers.rs"]
+mod observers;
+pub(crate) use observers::{PLAYER_SEATS, VIEWER_SEATS};
 #[path = "room_service_transport.rs"]
 mod transport;
 #[path = "room_service_v4.rs"]
@@ -36,6 +39,9 @@ const HEARTBEAT: Duration = Duration::from_secs(6);
 const PARTNER_TAKEOVER: Duration = Duration::from_secs(30);
 const WAITING_RESERVATION: Duration = Duration::from_secs(15);
 const MATCH_RESERVATION: Duration = Duration::from_secs(30);
+// Count only active play. Missing uploads or acknowledgements must not block
+// weather and the receiving lawn's final CLEAR indefinitely.
+const SNOW_HANDOFF_TIMEOUT: Duration = Duration::from_secs(15);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
@@ -182,7 +188,14 @@ impl PlayerProgress {
 
 struct Member {
     partner: Option<Box<Member>>,
+    observer_origin: Option<usize>,
+    // Batches use the match number in the high 32 bits. Pairing retires all earlier matches.
+    last_coin_transfer: u64,
+    pending_coin_credit: Option<(u64, u32)>,
+    queued_coin_credit: Option<(u64, u32)>,
+    watch_capable: bool,
     coop_capable: bool,
+    coop_revision: u8,
     coop_departed: bool,
     id: u64,
     key: String,
@@ -278,6 +291,9 @@ struct RunState {
     lightning_seq: u32,
     snow_ticks: u32,
     snow_columns: u16,
+    // Frozen at slide time. A departure cancels edges, never splices two boards mid-slide.
+    snow_routes: Vec<(SeatId, SeatId)>,
+    snow_handoff_elapsed: Duration,
     snow_transfers: BTreeMap<(u32, SeatId, u8), SnowTransfer>,
     lightning_remaining: Duration,
     last_lightning_tick: Option<Instant>,
@@ -302,6 +318,23 @@ impl RunState {
 }
 
 impl Member {
+    fn pair_with(&mut self, mut partner: Member, match_id: u64) {
+        partner.ready = false;
+        self.ready = false;
+        self.last_coin_transfer = (match_id << 32) | u64::from(u32::MAX);
+        self.partner = Some(Box::new(partner));
+    }
+
+    fn queue_coin_credit(&mut self, batch: u64, amount: u32) {
+        // Never change a batch that the recipient may already have saved.
+        if self.pending_coin_credit.is_none() {
+            self.pending_coin_credit = Some((batch, amount));
+        } else {
+            let queued = self.queued_coin_credit.map_or(0, |(_, value)| value);
+            self.queued_coin_credit = Some((batch, (queued + amount).min(99999)));
+        }
+    }
+
     fn online(&self) -> bool {
         self.connection.is_some()
     }
@@ -326,6 +359,7 @@ pub enum RoomAdmission<'a> {
         profile: MemberProfile<'a>,
         password_hex: &'a str,
     },
+    Watch { profile: MemberProfile<'a>, password_hex: &'a str },
     Resume {
         key: &'a str,
     },
@@ -350,6 +384,7 @@ pub struct RoomState {
     host_deadline: Instant,
     settings: RoomSettings,
     members: Vec<Option<Member>>,
+    observers: [Option<Member>; observers::OBSERVER_SEATS],
     phase: Phase,
     combat: Option<Room>,
     run: Option<RunState>,
@@ -443,6 +478,7 @@ impl RoomState {
             host_deadline: now + WAITING_RESERVATION,
             settings,
             members,
+            observers: std::array::from_fn(|_| None),
             phase: Phase::Waiting,
             combat: None,
             run: None,
@@ -479,7 +515,7 @@ impl RoomState {
             }, StageMutatorEntry {
                 id: crate::stage::GIANT_TOSS_ARENA.into(),
                 base_weight: 100.0,
-                min_stage: 2,
+                min_stage: crate::stage_mutator::GIANT_TOSS_ARENA_MIN_STAGE,
                 max_stage: 11,
                 enabled: true,
             }, StageMutatorEntry {
@@ -621,6 +657,10 @@ impl RoomState {
                     self.reattach_partner(seat, connection, now);
                     return Ok(());
                 }
+                if let Some(index) = self.observer_matching(|member| member.key == key && member.identity == identity) {
+                    self.reattach_observer(index, connection, now);
+                    return Ok(());
+                }
                 if self.phase != Phase::Waiting {
                     return Err("STARTED");
                 }
@@ -633,7 +673,7 @@ impl RoomState {
                 if self
                     .members
                     .iter()
-                    .flatten()
+                    .flatten().chain(self.observers.iter().flatten())
                     .any(|member| member.key == key || member.identity == identity
                         || member.partner.as_ref().is_some_and(|p| p.key == key || p.identity == identity))
                 {
@@ -646,6 +686,7 @@ impl RoomState {
                     .ok_or("FULL")?;
                 *vacant = Some(prepare_member(profile, false, connection, now)?);
             }
+            RoomAdmission::Watch { profile, password_hex } => self.admit_observer(connection, profile, password_hex, now)?,
             RoomAdmission::Resume { key } => {
                 if self.kicked_keys.contains_key(key) {
                     return Err("KICKED");
@@ -654,6 +695,8 @@ impl RoomState {
                     self.reattach(seat, connection, now);
                 } else if let Some(seat) = self.partner_matching(|partner| partner.key == key) {
                     self.reattach_partner(seat, connection, now);
+                } else if let Some(index) = self.observer_matching(|member| member.key == key) {
+                    self.reattach_observer(index, connection, now);
                 } else {
                     return Err("SESSION");
                 }
@@ -965,6 +1008,11 @@ impl RoomState {
                 self.return_to_waiting(false);
             }
             RoomCommand::Match(id, combat) => {
+                if matches!(combat, ["CLEAR", ..]) && self.run.as_ref()
+                    .and_then(|run| run.boss.as_ref()).is_some_and(|boss| !boss.is_dead())
+                {
+                    return Err("INVALID");
+                }
                 if let Some(reply) = self.handle_results_command(seat, id, combat, now) {
                     return Ok(reply);
                 }
@@ -988,9 +1036,6 @@ impl RoomState {
                     {
                         return Err("INVALID");
                     }
-                    let target = self.members.iter().enumerate().skip(seat)
-                        .find_map(|(index, member)| member.is_some().then_some(index + 1))
-                        .ok_or("SEAT")?;
                     let run = self.run.as_mut().ok_or("STARTED")?;
                     let key = (event, seat, column);
                     if let Some(previous) = run.snow_transfers.get(&key) {
@@ -1002,6 +1047,10 @@ impl RoomState {
                     {
                         return Err("INVALID");
                     }
+                    let Some(&(_, target)) = run.snow_routes.iter().find(|&&(source, _)| source == seat) else {
+                        // An in-flight packet may arrive after the destination left.
+                        return Ok("OK\n".into());
+                    };
                     run.snow_transfers.insert(key, SnowTransfer {
                         target, stack: stack.to_string(), acknowledged: false,
                     });
@@ -1051,7 +1100,8 @@ impl RoomState {
                 }
                 if let ["KILL", sequence, kind, bonus @ ..] = combat {
                     let sequence = sequence.parse().map_err(|_| "INVALID")?;
-                    let payload = kind.parse::<u32>().ok().zip(parse_armor_experience(bonus).ok());
+                    let payload = kind.parse::<u32>().ok().zip(parse_armor_experience(bonus).ok())
+                        .filter(|(kind, _)| *kind != crate::stage::ZOMBIE_BOSS);
                     let playing = self.phase == Phase::Playing;
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
                     let progress = self
@@ -1298,16 +1348,25 @@ impl RoomState {
                         if self.phase == Phase::Playing {
                             let mut rng = rand::rng();
                             if let Some(boss) = self.run.as_mut().and_then(|run| run.boss.as_mut()) {
+                                let alive = !boss.is_dead();
                                 boss.apply_damage(seat, seq, amount, action_seq, &mut rng);
+                                if alive && boss.is_dead() {
+                                    let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+                                    let xp = kill_experience_with_armor(crate::stage::ZOMBIE_BOSS, 0).unwrap_or(0);
+                                    if let Some(progress) = self.member_mut(seat).progress.as_mut() {
+                                        progress.add_kill_experience(xp, difficulty);
+                                    }
+                                }
                             }
                         }
                         "OK\n".into()
                     }
-                    ["BOSS_INT", action_seq] => {
+                    ["BOSS_INT", action_seq, total] => {
+                        let total: u32 = total.parse().map_err(|_| "INVALID")?;
                         let action_seq: u64 = action_seq.parse().map_err(|_| "INVALID")?;
                         if self.phase == Phase::Playing {
                             if let Some(boss) = self.run.as_mut().and_then(|run| run.boss.as_mut()) {
-                                boss.interrupt_head(action_seq);
+                                boss.interrupt_head(seat, action_seq, total);
                             }
                         }
                         "OK\n".into()
@@ -1351,6 +1410,15 @@ impl RoomState {
     }
 
     fn start(&mut self, now: Instant) -> Result<(), RoomError> {
+        if self.members.iter().flatten().any(|member| {
+            member.partner.as_ref().is_some_and(|partner| {
+                partner.online()
+                    && (!member.coop_capable || !partner.coop_capable || member.coop_revision != 2 ||
+                        member.coop_revision != partner.coop_revision)
+            })
+        }) {
+            return Err("COOP_VERSION");
+        }
         if self
             .members
             .iter()
@@ -1399,6 +1467,8 @@ impl RoomState {
             lightning_seq: 0,
             snow_ticks: 0,
             snow_columns: 0,
+            snow_routes: Vec::new(),
+            snow_handoff_elapsed: Duration::ZERO,
             snow_transfers: BTreeMap::new(),
             lightning_remaining: Duration::ZERO,
             last_lightning_tick: None,
@@ -1522,6 +1592,8 @@ impl RoomState {
             run.lightning_seq = 0;
             run.snow_ticks = 0;
             run.snow_columns = 0;
+            run.snow_routes.clear();
+            run.snow_handoff_elapsed = Duration::ZERO;
             run.snow_transfers.clear();
             run.lightning_remaining = if run.mutators.active_mutator_id() == Some(SNOW_SKATING) {
                 snow_interval(&self.game_config, difficulty)
@@ -1714,11 +1786,16 @@ impl RoomState {
 
     fn remove_member(&mut self, seat: SeatId, now: Instant) {
         let member = self.members[seat - 1].take();
+        if let Some(run) = &mut self.run {
+            run.snow_routes.retain(|&(source, target)| source != seat && target != seat);
+            run.snow_transfers.retain(|&(_, source, _), transfer| source != seat && transfer.target != seat);
+        }
         if self.phase == Phase::Waiting && let Some(mut partner) = member.and_then(|member| member.partner) {
             if !partner.online() {
                 partner.disconnected_at = Some(now);
                 partner.hosted_resume_until = self.settings.port.is_none().then_some(now + WAITING_RESERVATION);
             }
+            partner.observer_origin = None;
             self.members[seat - 1] = Some(*partner);
         }
         self.advance_mowers(seat, MAX_MOWER_MASK);
@@ -1727,6 +1804,9 @@ impl RoomState {
             && let Some(combat) = &mut self.combat
         {
             combat.remove_seat(seat).expect("known seat");
+            if self.run.as_ref().is_some_and(|run| run.snow_routes.is_empty()) {
+                combat.set_snow_handoff_pending(false);
+            }
         }
     }
 
@@ -1854,21 +1934,36 @@ impl RoomState {
         let Some(prev) = prev else {
             return;
         };
-        if snow && run.snow_ticks == 0 && run.lightning_seq > 0 {
-            let live_seats: Vec<_> = self.members.iter().enumerate()
-                .filter_map(|(i, member)| member.is_some().then_some(i + 1)).collect();
-            let event = run.lightning_seq;
-            let pending = live_seats.windows(2).any(|pair| (0..9u8).any(|column| {
-                run.snow_columns & (1 << column) != 0 &&
-                    run.snow_transfers.get(&(event, pair[0], column))
-                        .is_none_or(|transfer| !transfer.acknowledged && transfer.target == pair[1])
-            }));
-            if pending {
-                return;
-            }
-            run.snow_transfers.retain(|&(sequence, _, _), _| sequence == event);
-        }
         let elapsed = now.saturating_duration_since(prev);
+        if snow && run.snow_ticks == 0 && run.lightning_seq > 0 {
+            let event = run.lightning_seq;
+            let columns = run.snow_columns;
+            let transfers = &run.snow_transfers;
+            // A completed edge is closed in the next STAGE snapshot, even if a
+            // client missed SNOWSENT or restored its local reservation on reconnect.
+            run.snow_routes.retain(|&(source, target)| (0..9u8).any(|column| {
+                columns & (1 << column) != 0 &&
+                    transfers.get(&(event, source, column))
+                        .is_none_or(|transfer| !transfer.acknowledged || transfer.target != target)
+            }));
+            if !run.snow_routes.is_empty() {
+                run.snow_handoff_elapsed = run.snow_handoff_elapsed.saturating_add(elapsed);
+                if run.snow_handoff_elapsed < SNOW_HANDOFF_TIMEOUT {
+                    return;
+                }
+                // Cancel outstanding edges just like a departure. An upload arriving
+                // after cancellation cannot be redirected or applied a second time.
+                run.snow_routes.clear();
+            }
+            run.snow_transfers.retain(|&(sequence, _, _), transfer| sequence == event && transfer.acknowledged);
+            if let Some(combat) = self.combat.as_mut() {
+                combat.set_snow_handoff_pending(false);
+                if combat.status() == MatchStatus::Victory {
+                    self.update_result(now);
+                    return;
+                }
+            }
+        }
         if elapsed >= run.lightning_remaining {
             if snow {
                 if run.snow_ticks == 0 {
@@ -1879,6 +1974,13 @@ impl RoomState {
                 } else {
                     run.snow_ticks = 0;
                     run.snow_columns = snow_slide_columns(&self.game_config);
+                    run.snow_handoff_elapsed = Duration::ZERO;
+                    let seats: Vec<_> = self.members.iter().enumerate()
+                        .filter_map(|(i, member)| member.is_some().then_some(i + 1)).collect();
+                    run.snow_routes = seats.windows(2).map(|pair| (pair[0], pair[1])).collect();
+                    if let Some(combat) = self.combat.as_mut() {
+                        combat.set_snow_handoff_pending(!run.snow_routes.is_empty());
+                    }
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
                     run.lightning_remaining = snow_interval(&self.game_config, difficulty)
                         .saturating_sub(Duration::from_secs(self.game_config.int(&["stage_mutators", SNOW_SKATING, "durationSeconds"], 5, 1, 30) as u64));
@@ -1929,6 +2031,7 @@ impl RoomState {
             self.phase = Phase::Closed;
             return;
         }
+        self.tick_observers(now);
         for seat in 1..=self.members.len() {
             if let Some(member) = &self.members[seat - 1] {
                 let silence = member.last_traffic + HEARTBEAT;
@@ -2047,6 +2150,7 @@ impl RoomState {
     #[cfg(feature = "online-server")]
     pub(crate) fn is_attached(&self, connection: u64) -> bool {
         self.connection_seat(connection).is_some() || self.partner_connection_seat(connection).is_some()
+            || self.observer_connection(connection).is_some()
     }
 
     #[cfg(feature = "online-server")]
@@ -2055,13 +2159,10 @@ impl RoomState {
     }
 
     #[cfg(feature = "online-server")]
-    pub(crate) fn spectate_attendance(&self) -> Option<(u64, [Option<u64>; 4])> {
+    pub(crate) fn spectate_attendance(&self) -> Option<(u64, [Option<u64>; VIEWER_SEATS])> {
         (self.phase == Phase::Playing).then(|| {
             let players = std::array::from_fn(|index| {
-                self.members
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .and_then(|member| member.connection)
+                self.viewer_member(index).and_then(|member| member.connection)
             });
             (self.match_id, players)
         })
@@ -2116,6 +2217,9 @@ impl RoomState {
             let partner = self.member_mut(seat).partner.as_deref_mut().expect("partner connection");
             partner.connection = None;
             partner.disconnected_at = Some(now);
+            self.tick_enemy_hex(now);
+        } else if let Some(index) = self.observer_connection(connection) {
+            self.mark_observer_offline(index, now);
         }
         self.update_coop(now);
     }
@@ -2177,7 +2281,8 @@ impl RoomState {
         self.coop_hub.update(match_id, seats, now);
         if self.phase == Phase::Waiting {
             let members = &self.members;
-            let available = |id| members.iter().flatten().any(|m| m.id == id && m.online() && m.partner.is_none());
+            let observers = &self.observers;
+            let available = |id| members.iter().chain(observers).flatten().any(|m| m.id == id && m.online() && m.partner.is_none());
             self.coop_invites.retain(|from, to| available(*from) && available(*to));
         } else {
             self.coop_invites.clear();
@@ -2200,11 +2305,34 @@ impl RoomState {
         if !self.coop_enabled {
             return Err("COOP_DISABLED");
         }
+        if parts == ["COOP_COINS_DRAIN"] {
+            // Return this player's own credit only. A departing primary must also
+            // keep the seat alive until the partner has saved both credit slots.
+            let (viewer, partner_pending) = if let Some(seat) = self.partner_connection_seat(connection) {
+                (self.member(seat).partner.as_deref().ok_or("COOP_PAIR")?, false)
+            } else {
+                let primary = self.member(self.connection_seat(connection).ok_or("SESSION")?);
+                (primary, primary.partner.as_ref().is_some_and(|p| !p.coop_departed && p.pending_coin_credit.is_some()))
+            };
+            return Ok(if let Some((batch, amount)) = viewer.pending_coin_credit {
+                format!("COOP_COINS_CREDIT {batch} {amount}\n")
+            } else if partner_pending {
+                "COOP_COINS_PENDING\n".into()
+            } else {
+                "COOP_COINS_DRAINED\n".into()
+            });
+        }
         if let Some(seat) = self.partner_connection_seat(connection) {
             match parts {
-                ["COOP_CAP", "1", "1"] => {
-                    self.member_mut(seat).partner.as_mut().unwrap().coop_capable = true;
-                    return Ok("COOP_CAPABLE 1 1\n".into());
+                ["COOP_CAP", "1", revision @ ("1" | "2")] => {
+                    let version = if *revision == "2" { 2 } else { 1 };
+                    if self.member(seat).coop_revision != version {
+                        return Err("COOP_VERSION");
+                    }
+                    let partner = self.member_mut(seat).partner.as_mut().unwrap();
+                    partner.coop_capable = true;
+                    partner.coop_revision = version;
+                    return Ok(format!("COOP_CAPABLE 1 {version}\n"));
                 }
                 ["COOP_LEAVE"] => {
                     self.require_waiting()?;
@@ -2226,9 +2354,17 @@ impl RoomState {
                     } else {
                         self.member_mut(seat).partner = None;
                     }
+                    self.tick_enemy_hex(now);
                     return Ok("LEFT\n".into());
                 }
                 ["AVATAR", avatar] => self.member_mut(seat).partner.as_mut().unwrap().avatar = parse_avatar(avatar)?,
+                ["ENEMY_HEX_VOTE_CAST", id, hex] => {
+                    self.require_match(id)?;
+                    if !self.member(seat).partner.as_ref().is_some_and(|partner| partner.coop_capable) {
+                        return Err("COOP_ROLE");
+                    }
+                    self.cast_enemy_hex_for_player(seat, hex, now, true)?;
+                }
                 ["COOP_TICKET", channel, role, target, match_id] => {
                     return self.coop_ticket_reply(connection, channel, role, target, match_id, now);
                 }
@@ -2237,15 +2373,46 @@ impl RoomState {
             return Ok("OK\n".into());
         }
         let seat = self.connection_seat(connection).ok_or("SESSION")?;
-        if parts == ["COOP_CAP", "1", "1"] {
-            self.member_mut(seat).coop_capable = true;
-            return Ok("COOP_CAPABLE 1 1\n".into());
+        if let ["COOP_CAP", "1", revision @ ("1" | "2")] = parts {
+            let version = if *revision == "2" { 2 } else { 1 };
+            let member = self.member_mut(seat);
+            if member.partner.as_ref().is_some_and(|partner| partner.coop_revision != version) {
+                return Err("COOP_VERSION");
+            }
+            member.coop_capable = true;
+            member.coop_revision = version;
+            return Ok(format!("COOP_CAPABLE 1 {version}\n"));
         }
         if !self.member(seat).coop_capable {
             return Err("COOP_VERSION");
         }
         if let ["COOP_TICKET", channel, role, target, match_id] = parts {
             return self.coop_ticket_reply(connection, channel, role, target, match_id, now);
+        }
+        if let ["COOP_COINS", target, batch, amount, mode @ ..] = parts {
+            let shared = match mode {
+                [] => false,
+                ["SHARED"] => true,
+                _ => return Err("INVALID"),
+            };
+            let target = target.parse::<u64>().map_err(|_| "INVALID")?;
+            let batch = batch.parse::<u64>().map_err(|_| "INVALID")?;
+            let amount = amount.parse::<u32>().map_err(|_| "INVALID")?;
+            if !(1..=99999).contains(&amount) || batch as u32 == 0 || batch >> 32 == 0 || batch >> 32 > self.match_id {
+                return Err("INVALID");
+            }
+            let primary = self.member_mut(seat);
+            let partner = primary.partner.as_mut().filter(|p| p.id == target).ok_or("COOP_PAIR")?;
+            // Shared silver already pays P1 locally. Only exclusive pickups can fall back to P1.
+            if batch > primary.last_coin_transfer {
+                if !partner.coop_departed {
+                    partner.queue_coin_credit(batch, amount);
+                } else if !shared {
+                    primary.queue_coin_credit(batch, amount);
+                }
+                primary.last_coin_transfer = batch;
+            }
+            return Ok(format!("COOP_COINS_ACCEPTED {batch}\n"));
         }
         self.require_waiting()?;
         match parts {
@@ -2255,6 +2422,9 @@ impl RoomState {
                 let guest = self.member(target);
                 if seat == target || member.partner.is_some() || guest.partner.is_some() || !guest.online() || !guest.coop_capable {
                     return Err("COOP_PAIR");
+                }
+                if member.coop_revision != 2 || member.coop_revision != guest.coop_revision {
+                    return Err("COOP_VERSION");
                 }
                 if self.coop_invites.iter().any(|(from, to)| [*from, *to].contains(&member.id) || [*from, *to].contains(&guest.id)) {
                     return Err("COOP_INVITE");
@@ -2266,16 +2436,22 @@ impl RoomState {
                 if self.coop_invites.get(&inviter) != Some(&self.member(seat).id) {
                     return Err("COOP_INVITE");
                 }
+                if let Some(index) = self.observer_matching(|member| member.id == inviter && member.online()) {
+                    return self.reply_to_observer(seat, index, *answer == "1");
+                }
                 let from = self.seat_matching(|member| member.id == inviter && member.online()).ok_or("COOP_INVITE")?;
                 if *answer == "1" {
                     let (primary, guest) = if self.member(seat).host { (seat, from) } else { (from, seat) };
                     if self.member(primary).partner.is_some() || self.member(guest).partner.is_some() || self.member(guest).host {
                         return Err("COOP_PAIR");
                     }
-                    let mut partner = self.members[guest - 1].take().ok_or("COOP_PAIR")?;
-                    partner.ready = false;
-                    self.member_mut(primary).ready = false;
-                    self.member_mut(primary).partner = Some(Box::new(partner));
+                    if !self.member(primary).coop_capable || !self.member(guest).coop_capable || self.member(primary).coop_revision != 2 ||
+                        self.member(primary).coop_revision != self.member(guest).coop_revision {
+                        return Err("COOP_VERSION");
+                    }
+                    let partner = self.members[guest - 1].take().ok_or("COOP_PAIR")?;
+                    let match_id = self.match_id;
+                    self.member_mut(primary).pair_with(partner, match_id);
                     self.clear_swap_for(primary);
                     self.clear_swap_for(guest);
                 }
@@ -2291,6 +2467,9 @@ impl RoomState {
     fn split_coop_seat(&mut self, seat: SeatId) -> Result<(), RoomError> {
         if self.member(seat).partner.is_none() {
             return Err("COOP_PAIR");
+        }
+        if let Some(index) = self.member(seat).partner.as_ref().and_then(|partner| partner.observer_origin) {
+            return self.split_to_observer(seat, index);
         }
         let vacant = self.members.iter().position(Option::is_none).ok_or("FULL")?;
         let member = self.member_mut(seat);
@@ -2415,7 +2594,13 @@ fn prepare_member(
     validate_hex(name_hex, MAX_NAME_BYTES, false)?;
     Ok(Member {
         partner: None,
+        observer_origin: None,
+        last_coin_transfer: 0,
+        pending_coin_credit: None,
+        queued_coin_credit: None,
+        watch_capable: false,
         coop_capable: false,
+        coop_revision: 0,
         coop_departed: false,
         id: connection,
         key: key.into(),

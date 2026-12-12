@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([string]$Version)
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +33,7 @@ $outputParent = Join-Path $root "release\version-builds\$Version"
 $output = Join-Path $outputParent $runId
 $previousPath = $env:Path
 $previousAndroidVcpkg = $env:ANDROID_VCPKG_ROOT
+$previousLinuxTools = $env:PVZ_RELAY_LINUX_TOOLS
 $previousSigningProperties = $env:PVZ_RELAY_SIGNING_PROPERTIES
 
 New-Item -ItemType Directory -Path $scratch | Out-Null
@@ -74,6 +75,9 @@ try {
         $env:ANDROID_VCPKG_ROOT = $localVcpkg
     }
 
+    if (-not $env:PVZ_RELAY_LINUX_TOOLS) {
+        $env:PVZ_RELAY_LINUX_TOOLS = Join-Path $root 'build\linux-tools'
+    }
     & (Join-Path $scratch 'Tools\Scripts\Build-Release.ps1') | Out-Host
     $packages = Join-Path $scratch 'release'
     $apk = Get-ChildItem -LiteralPath $packages -Filter '*.apk' -File
@@ -84,6 +88,7 @@ try {
 } finally {
     $env:Path = $previousPath
     $env:ANDROID_VCPKG_ROOT = $previousAndroidVcpkg
+    $env:PVZ_RELAY_LINUX_TOOLS = $previousLinuxTools
     $env:PVZ_RELAY_SIGNING_PROPERTIES = $previousSigningProperties
     $resolvedScratch = (Resolve-Path -LiteralPath $scratch).Path
     $resolvedParent = (Resolve-Path -LiteralPath $scratchParent).Path

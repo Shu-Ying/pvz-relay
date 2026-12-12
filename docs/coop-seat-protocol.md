@@ -2,9 +2,13 @@
 
 ## 房间身份
 
-`COOP_CAP 1 1` 协商合作版本和能力位。等待态用 `COOP_INVITE <seat> <memberId>` 邀请、`COOP_REPLY <0|1> <inviterId>` 拒绝或接受、`COOP_CANCEL` 撤回。通常由邀请方模拟。如果邀请涉及房主，房主留在 1P。合席释放 2P 的逻辑槽位。两人仍各自持有登录连接及恢复凭据。`COOP_LEAVE` 解除合席并把 2P 放回一个空槽，房间没有空槽时保持原配对。`LEAVE` 始终可用于退出房间。
+`COOP_CAP 1 2` 声明当前合作协议。房间服务仍识别旧的 `COOP_CAP 1 1`，合席和开局要求双方声明当前修订，因为旧的声明无法区分实际画面格式。等待态用 `COOP_INVITE <seat> <memberId>` 邀请、`COOP_REPLY <0|1> <inviterId>` 拒绝或接受、`COOP_CANCEL` 撤回。通常由邀请方模拟。如果邀请涉及房主，房主留在 1P。合席释放 2P 的逻辑槽位。两人仍各自持有登录连接及恢复凭据。`COOP_LEAVE` 解除合席并把 2P 放回一个空槽，房间没有空槽时保持原配对。`LEAVE` 始终可用于退出房间。
 
-支持合作的连接在房间快照中收到 `COOP_SELF`、`COOP_SEAT` 和 `COOP_SUN <match> <base_sun> <seat_bonus_sun>`。1P 的旧 `OPENING_SUN` 仍传合计。2P 只收房间和合作状态，战斗、刷怪、加载完成、选卡完成、进度和接力上报由 1P 的逻辑席位负责。
+支持合作的连接在房间快照中收到 `COOP_SELF`、`COOP_SEAT` 和 `COOP_SUN <match> <base_sun> <seat_bonus_sun>`。1P 的旧 `OPENING_SUN` 仍传合计。双方共用逻辑席位的经验、海克斯和关卡玩法奖励。战斗、刷怪、加载完成、选卡完成、进度和接力上报由 1P 的逻辑席位负责。
+
+房间另外固定保留两个观战席。LAN 用 `WATCH` 代替 `JOIN`，参数相同；公网在 `join` 请求里加 `watch: true`。客户端用 `WATCH_CAP` 声明支持观战席快照，服务回 `WATCH_CAPABLE`，随后同步 `WATCH_SEAT <slot> <id> <online> <avatar> <name>`。观战者另外收到 `WATCH_SELF <slot>`，其 `ROOM` 自身出战座位为 `0`。观战者使用普通观战链路收帧，无阳光，也无赠送或上传画面的权限。
+
+等待态允许观战者向出战座位发 `COOP_INVITE`。对方用 `COOP_REPLY` 接受后保留原出战位并作为 1P，申请者从观战席移到该草坪的 2P。解除合作时，来自观战席的 2P 优先回到原观战席，原席已被占用时回到另一个空位。若 1P 离开导致 2P 接任独立出战席，服务端清除原观战席记录。此后重新组队和解除合作均按新身份处理。
 
 2P 的登录或控制侧链离线会更新独立状态，超过 30 秒标记接管，控制侧链恢复后清除。战斗期间 2P 离线不计为逻辑席位退出。2P 主动离开时，本关维持原合作棋盘和接管计时，跨关或回到大厅后解除配对。1P 主动离开或正常房间保留期结束后中止配对战斗。房间继续开放时，2P 回到等待态，恢复为独立席位。Phase 2 的 2P 在合作面板选卡、投票，战斗中用格子面板种植和施放黄油雨。按画面点选阳光、漂流木与加农炮需要 Phase 3 的热区绘制。
 
@@ -12,7 +16,7 @@
 
 公网用两个独立 WebSocket。`/game` 的 `coop_ticket` 接受 `version:1`、`capabilities:1`、`match_id`、`seat`、`role`（`P1`、`P2`、`S`）和 `channel`（`C`、`F`）。客户端房间命令适配层也可通过 `COOP_TICKET <channel> <role> <seat> <match>` 取票。票据有效 10 秒，限一次使用，关联房间、逻辑座位、登录连接、角色、通道和当前对局。
 
-公网侧链首个二进制消息为 `version:u8 + capabilities:u32 + roomId:32 ASCII + ticket:32 ASCII`。绑定成功返回 `version:u8 + capabilities:u32 + connGen:u64`。每条物理侧链的代次独立，只有控制侧链的代次进入控制消息头。重绑替换旧队列和代次。控制队列达到 64 条时关闭该侧链，客户端重新取票和同步。公网画面间隔至少 40 ms，单对出站按滚动 1 秒实行默认 96 KiB/s 上限。全局合作画面与原外部观战共用默认 1 MiB/s 额度，等待额度时优先合作画面。
+公网侧链首个二进制消息为 `version:u8 + capabilities:u32 + roomId:32 ASCII + ticket:32 ASCII`。绑定成功返回 `version:u8 + capabilities:u32 + connGen:u64`。每条物理侧链的代次独立，只有控制侧链的代次进入控制消息头。重绑替换旧队列和代次。控制队列达到 64 条时关闭该侧链，客户端重新取票和同步。公网合作客户端最高采样约 60 FPS，转发默认不限字节率。配置非零的单对出站上限后按滚动 1 秒计费。配置非零的全局上限后，合作和观战共享额度，等待额度时优先发送合作画面。
 
 LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND 1 1 <ticket>\n`，成功回复和公网相同。之后每条控制消息前加 `u32` 长度，长度 0 为心跳。LAN 画面使用房间 UDP 画面端口和既有 1,200 B 数据报、1,177 B 有效分片、28 片上限。类型 4/6 用于携带 16 B 票据的心跳和确认，类型 5/7 为上传和下发分片。分片头沿用票据、序号、分片下标和总片数。画面帧的应用层前缀为 `match:u64 + boardEpoch:u64 + frameSeq:u32`，后面是最多 32,936 B 的画面载荷。
 
@@ -38,13 +42,13 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 | ---: | --- | --- |
 | 1 | PhaseSync | 无，阶段和修订号位于头部 |
 | 2 | PauseSync | `stateVersion:u64` 与 3 B 暂停状态 |
-| 3 | PartnerStarTableSync | 2P → 1P。49 个按植物编号排列的 `u8` 星级，未解锁和无星级植物为 0。开局、重绑及之后每 2 秒发送 |
+| 3 | PartnerStarTableSync | 2P → 1P。49 个按植物编号排列的 `u8` 星级，未解锁和无星级植物为 0。开局、重绑及之后每 2 秒发送。支持金币结算和已选海克斯列表的客户端分别另发正文为 `room-coins` 和 `held-augments` 的消息 |
 | 4 | InputCmd | `action:u8` 与下表所列参数 |
 | 5 | InputAck | `result:u8 + stateVersion:u64`，头部带原 `cmdSeq` |
-| 6 | DualHudState | 详见下文。状态变化时限频发送，重绑和切换阶段后重发 |
+| 6 | DualHudState | 详见下文。状态变化时限频发送，重绑和切换阶段后重发。`cmdSeq=1` 只发给 2P，`cmdSeq=2` 只发给观战端，`cmdSeq=0` 同时发给两者 |
 | 7 | CursorSync | `col:u8 + row:u8 + slotId:u8 + tool:u8 + slotVersion:u32`。格坐标 255/255 表示草坪外，槽号 255 表示未抓卡。工具为无=0、铲子=1、黄油雨=2 |
 | 8 | ResyncRequest | 正常请求无载荷。中继的重绑通知用序号 0 并携带发起方角色 |
-| 9 | ResyncSnapshot | 11 B 暂停快照保持原格式。个人统计批次使用 `tag:u8=1 + batch:u64 + count:u16`，再跟 `count` 个 `seed:u8 + stat:u8 + delta:u64`。每批 1–64 条，只发给 2P |
+| 9 | ResyncSnapshot | 11 B 暂停快照保持原格式。个人统计批次使用 `tag:u8=1 + batch:u64 + count:u16`，再跟 `count` 个 `seed:u8 + stat:u8 + delta:u64`。每批 1–64 条，只发给 2P。金币通过房间主连接单独结算 |
 
 回执码为 Applied=0、StaleBoard=1、StalePhase=2、Unsupported=3、Expired=4、InvalidTarget=5、ToolCoolingDown=6、NoButterTarget=7、WrongOwner=8、StaleSlot=9、CardUnavailable=10、InsufficientSun=11、CardAlreadyChosen=12、NotReady=13。2P 在重连后使用原序号重试，1P 在应用之前复核代次、Board、阶段及修订号。1P 和服务端分别保留当前棋盘最近 128 条回执。选卡及海克斯另带各自的界面修订号，刷新或重新占据同一个槽位时拒绝旧指令。
 
@@ -57,14 +61,19 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 | 2 | ButterRain | `col:u8 + row:u8` |
 | 3 | PickUp | `coinId:u32`，完整代际 ID |
 | 4 | SmashDriftwood | `netId:u64`，同一 Board 内单调递增 |
-| 5 | FireCannon | `plantId:u32 + x:u16 + y:u16`，完整代际 ID 和棋盘像素坐标 |
-| 6 | Plant | `slotId:u8 + slotVersion:u32 + col:u8 + row:u8` |
+| 5 | FireCannon | `plantId:u32 + x:u16 + y:u16`，完整代际 ID 和棋盘像素坐标。2P 仅可发射自己种植的就绪炮，1P 可以操作同草坪上双方的就绪炮。先发射的指令生效，星级和统计仍归种植者。 |
+| 6 | Plant | `slotId:u8 + slotVersion:u32 + col:u8 + row:u8`。咖啡豆附加 `x:u16 + y:u16`，用于按实际点击位置判定相邻植物 |
 | 7 | VotePerk | `voteRevision:u32 + option:u8` |
 | 8 | ChooseCard | `loadoutRevision:u32 + seed:u8 + imitater:u8`，非模仿者写 255 |
 | 9 | RemoveCard | `loadoutRevision:u32 + seed:u8` |
 | 10 | Ready | `loadoutRevision:u32 + ready:u8` |
-| 11 | StatsSaved | `batch:u64`，2P 将计数和防重放凭据写入同一个本地存档后发回 |
+| 11 | StatsSaved | `batch:u64`，2P 将植物统计增量和对应的防重放凭据保存后发回 |
 | 12 | ChooseOpeningPlant | `voteRevision:u32 + option:u8`。候选顺序以同版本的 `DualHudState.plantOptions` 为准 |
+| 17 | RefreshOpeningOption | `voteRevision:u32 + option:u8 + cost:u16`。2P 一同保存扣款与待确认记录，1P 核对版本和价格后更换候选 |
+| 19 | PlantDropCard | `coinId:u32 + col:u8 + row:u8`。咖啡豆附加 `x:u16 + y:u16`。1P 核对掉落卡仍可用及目标格可种植后消耗该卡 |
+| 20 | RefreshReceipt | `match:u64 + sequence:u64`。2P 查询先前刷新的结果，包括同房间换关后的查询。2P 在收到已应用的回执后扣款，其间不能发起另一笔刷新。房间关闭时结束未确认的请求 |
+
+合作画面里的掉落卡热点使用 action 18。热点 ID 的低 32 位是卡片的完整代际 ID，高位依次存放植物编号和模仿目标各 8 位，供 2P 显示手持植物。
 
 ### DualHudState 参数
 
@@ -74,16 +83,22 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 2. `optionCount:u8`，接每项 `len:u8 + perkId:bytes[len]`，最多 3 项，每个 ID 最长 64 B。
 3. `slotCount:u8`，最多 11 格。每格为 `slotId:u16 + owner:u8 + displayOrder:u8 + seed:u8 + imitater:u8 + charges:u8 + maxCharges:u8 + price:u16 + cooldownTicks:u16 + cooldownTotalTicks:u16 + slotMachineTicks:u16 + flags:u8 + slotVersion:u32`。空卡、无模仿目标为 255。标志位 0 可买且就绪、1 正在冷却、2 使用老虎机、3 为强制卡、4–5 为星级、6 为天选、7 为老虎机大奖。
 4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池最多 49 个植物编号。
-5. 可选尾部 `extensions:u8`。按位 0、位 2、位 1 的顺序写入存在的字段。位 0 携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。位 2 携带 `bonusSlotIndex:u8`，指向「万能口袋」追加的槽位。位 1 携带 `plantRound:u8 + plantRounds:u8` 和剩余 1–3 个候选植物编号。这时投票索引对应植物。合作端应使用同版本客户端。
+5. 可选尾部 `extensions:u8`。按位 0、位 2、位 3、位 4、位 1 的顺序写入存在的字段。位 0 携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。位 2 携带 `bonusSlotIndex:u8`，指向「万能口袋」追加的槽位。位 3 携带三个按候选顺序排列的 `u16` 刷新价格，0 表示该位置没有可用替换。位 4 携带 `count:u8` 和对应数量的 `definition:u16 + quality:u8 + level:u16`，来自 1P 实际持有的海克斯。位 1 携带 `plantRound:u8 + plantRounds:u8` 和剩余 1–3 个候选植物编号。这时投票索引对应植物。合作端应使用同版本客户端。
 
-植物奖励与海克斯均按双方投票结算。每轮 20 秒，同票立即结算，截止后单票胜出，异票随机二选一，零票随机。刷新候选后更新版本并清除两票。战斗卡组仍由双方分别选卡并确认。
+海克斯每轮共用一份候选和一次选择。任一方先确认有效选项就立即结算，20 秒内无人选择时随机选一项。植物奖励仍按双方投票结算，同票立即结算，截止后单票胜出，异票随机二选一，零票随机。刷新候选会更新修订号。战斗卡组由双方分别选卡并确认。
+
+全局敌方词条沿用房间服务的 15 秒投票。1P 完成奖励后，同一席位的 1P 和 2P 都能看见候选并提交选择。两人仍共用一个逻辑席位的票权，同票计一票，异票随机取其中一票。截止时只有一人投票，按已投选项计一票。
 
 ## Phase 2 玩法
 
-- 双方都获得完整基础阳光，座位奖励各为 `floor(bonus * 0.65 / 5) * 5`。阳光拾取共用一次认领。25/15/50 分别发双方各 15/10/35，其余面值按 `max(5, floor(val * 0.65 / 5) * 5)` 结算。
+- 常规关卡双方各获得一份基础阳光。玩法指定 `startingSun` 时，这份阳光由双方均分，服务端在 `COOP_SUN` 中下发每人的份额。巨人军团默认各 500，排山倒海默认各 250。座位奖励各为 `floor(bonus * 0.65 / 5) * 5`。阳光拾取共用一次认领。25/15/50 分别发双方各 15/10/35，其余面值按 `max(5, floor(val * 0.65 / 5) * 5)` 结算。
 - 单套卡槽从 6 格开始，跨关扩至 10 格，「万能口袋」额外增加 1 格。槽位按 1P、2P 交替加入，每格使用 `slotId + owner + displayOrder`。选卡禁止跨栏重复，包含模仿者目标。全泳池和冻池的锁槽使用 1P 的最后一个基础卡槽。老虎机归 1P、双倍弹匣归 2P，天选候选包含双方卡槽。
 - 2P 黄油雨指定一格，0 伤害，沿用 400 游戏刻定身及免疫规则，无视盾牌。没有合法目标时拒绝施放。成功后按战斗时间计 45 秒冷却。
-- 海克斯投票窗口为 20 秒，同票立即生效，截止时平票 50/50、单票胜出、零票随机。沿用 1P 的刷新按钮和本地金币扣款，刷新时清空两票。离线超过 30 秒时，1P 代决选卡和投票。植物、弹体和持续伤害携带独立的座内操作者归属。2P 本地植物统计存档在首次保存合作批次后使用 JSON schema 4，计数与每个房间的批次凭据一并原子保存。
+- 任一端都可用自己的金币刷新海克斯候选。离线超过 30 秒时，1P 代决选卡和植物奖励投票。植物、弹体和持续伤害携带独立的座内操作者归属。2P 本地植物统计存档在首次保存合作批次后使用 JSON schema 4，计数与每个房间的批次凭据一并原子保存。
+- 合作期间，任一端拾取银币（包括自动收集和吸金磁）时，1P 本地结算，并通过房间主连接发送 `COOP_COINS <partnerId> <batch> <amount> SHARED` 给 2P 同额入账。2P 声明 `room-coins` 后，2P 拾取的金币、钻石使用不带 `SHARED` 的命令，仅记给拾取者。接管后不再发起共享。
+- 拾取动画无需等待确认。批次高 32 位是关卡 match，低 32 位是递增序号。1P 每次只等待一批，未发送的同类金额可合并，已发送的金额保持不变。未收到 `COOP_COINS_ACCEPTED <batch>` 时每秒重试，同一对玩家跨关仍可补交。
+- 服务端按配对和批次去重。首次受理时若 2P 已主动离房，仅非共享批次转给 1P，共享批次只确认，避免 1P 重复到账。服务端在收款人每次 SYNC 中重发 `COOP_COINS_CREDIT <batch> <amount>`，保持该批金额不变，后续金额合并至下一批。收款人将余额和批次凭据一起保存，成功后发送 `COOP_COINS_SAVED <batch>`。重复收到已落盘批次时仅重发确认。服务端的待领记录随成员保留，断线保留期内可恢复。成员被移除、房间销毁或服务重启会丢失尚未落盘的待领记录。
+- 正常离房时，1P 按批次顺序补发未确认的收益，随后发送 `COOP_COINS_DRAIN`。房间服务优先返回请求者本人的待领记录，若搭档仍有待领记录则向 1P 返回 `COOP_COINS_PENDING`，全部保存后返回 `COOP_COINS_DRAINED`。2P 离房时仅查询自己的记录。客户端最多等待 1.7 秒后继续退出，断线或保存失败时仍可能丢失未落盘收益。
 - 跨逻辑席位传递的僵尸继续使用现有逻辑席位 owner。既有僵尸标记位 6、30、31 分别携带 2P 的魅惑、元素、炎毒来源，服务端在交还对应植物统计的 `BURN_CREDIT` 或 `POISON_CREDIT` 行末附加操作方 `2`。逻辑席位的战斗经验仍走原有一次性回执。
 
 ## Phase 3 接入
@@ -93,14 +108,17 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 ### 合作画面帧二进制布局
 
 - 帧信道允许发送阶段为 `Choosing`、`Draft`、`Intro`、`Playing`、`Settling`、`Transition`（单帧上限 `32,936 B`，不含 20 B `match + boardEpoch + sequence` 外层帧头）。
-- 开场帧使用版本 2，战斗帧使用版本 1。压缩帧由 `'C','Z', version(u8), rawSize(u16 LE)` 和 zlib `Z_BEST_SPEED` 载荷组成，仅在严格小于未压缩体积时启用。未压缩帧以 `'C','F', version(u8)` 开头，不校验构建提交哈希。
-- 固定头（33 B）：`'C','F', version(u8), boardEpoch(u64), hostTick(u32), frameSeq(u32), background(u8), poolCounter(u32), wave(u8), waveCount(u8), waveProgress(u8), zombossWarningRow(i8), truncatedCritical(u16), truncatedDecorative(u16), hotspotCount(u8), audioCount(u8), drawableCount(u16)`。
-- 版本 2 在固定头与变长区之间增加 6 B 开场状态 `boardX:i16 + revealTick:u16 + revealCard:u8 + chooserVisible:u8`。2P 用镜头横坐标和街道僵尸图元绘制原版预览，用揭晓刻数和结果绘制同一抽取动画，并在 1P 的选卡界面开放后显示操作控件。旧版房间服务只从 `Intro` 开始转发画面。
+- 开场帧使用版本 8，战斗帧使用版本 7。新版可读取版本 1 至 6 的旧帧，联机时双方应使用同版客户端。压缩帧由 `'C','Z', version(u8), rawSize(u16 LE)` 和 zlib `Z_BEST_SPEED` 载荷组成，仅在严格小于未压缩体积时启用。未压缩帧以 `'C','F', version(u8)` 开头，不校验构建提交哈希。
+- 固定头（36 B）：`'C','F', version(u8), boardEpoch(u64), hostTick(u32), frameSeq(u32), background(u8), poolCounter(u32), wave(u8), waveCount(u8), waveProgress(u8), zombossWarningRow(i8), truncatedCritical(u16), truncatedDecorative(u16), hotspotCount(u8), audioCount(u8), drawableCount(u16)`。
+- 偶数版本在固定头与变长区之间增加 6 B 开场状态 `boardX:i16 + revealTick:u16 + revealCard:u8 + chooserVisible:u8`。2P 用镜头横坐标和街道僵尸图元绘制原版预览，用揭晓刻数和结果绘制同一抽取动画，并在 1P 的选卡界面开放后显示操作控件。旧版房间服务只从 `Intro` 开始转发画面。
 - 开场帧可使用现有动画图元携带 `REANIM_READYSETPLANT`。2P 在画面中心按 1P 的动画进度绘制，并在本关首次显示时播放原版音效。两端均需使用支持该动画图元的客户端。
+- 版本 3 和 4 分别对应普通帧和开场帧，支持樱桃炸弹、毁灭菇、土豆地雷等原版粒子图元。帧只引用已支持的粒子及发射器，携带当前裁切、变换和颜色。2P 从本地资源绘制，全屏粒子保留闪光效果。
+- 版本 5 和 6 增加大波僵尸提示。版本 7 和 8 在环境区末尾追加特效数据，依次为效果时钟低 8 位、闪电链、元素反应、种植星标、魅惑到场脉冲和元素雾格。各列表以一个字节标记数量，前四类各最多 24 项，雾格按棋盘大小限制。主机负责计算屋顶和泳池坐标，2P 只绘制。
+- 版本 7 和 8 扩展粒子图元。发射器贴图标志的最低位表示额外叠加绘制，高 7 位为本地替换贴图表的编号，0 表示默认贴图。战斗和观战共用采集器，单帧最多采集 320 个粒子。多个效果同时出现时优先分配命中和爆炸，环境装饰及拖尾可降采样。僵王的每颗冰火球按独立动画 ID 插值。
 - 变长区顺序：
   1. `Environment`（雾、酸雨、闪电夜、全泳池漂流木、下雪溜冰）
   2. `HotspotEntry[hotspotCount]`：每项 15 B（`action:u8 + stableId:u64 + x:i16 + y:i16 + radius:u16`）
-  3. `AudioEvent[audioCount]`：每项 5 B（`eventId:u32 + code:u8`，按 `boardEpoch` 作用域单调去重）
+  3. `AudioEvent[audioCount]`：每项 5 B（`eventId:u32 + code:u8`）。普通事件在 250 ms 内随多个画面帧发送，2P 按 `boardEpoch` 和事件编号去重。首项可用 `eventId=0`、`code=248 + mask` 同步循环音效，掩码位 0–2 依次对应小丑盒、矿工和雨声。
   4. 优先级裁剪后的 `Drawable[drawableCount]`：每项在原有 `Drawable` 基础上附加 `entityFlags:u8`（位 0 含 `entityId`，位 1 为不连续跳变标记），若含实体则接 `entityId:u32 + animKey:u16`。
 - 4 级优先级装填预算：1) `Critical`（环境+热区+音效）；2) `High`（僵尸、植物、推车、格物、头顶黄油、防具、血条/元素槽）；3) `Medium`（子弹、地面豌豆拖影、阳光/金币/免费卡）；4) `Low`（粒子、阴影、冲击波、落尘）。
 - 扩展热区 `InputCmd`：`PickUp` 支持 5 B 或 13 B（`+ frameSeq:u32 + clickX:u16 + clickY:u16`）；`SmashDriftwood` 支持 9 B 或 17 B（`+ frameSeq + clickX + clickY`）；`FireCannon` 支持 9 B 或 13 B（`+ frameSeq`）。Host 保留最近 16 帧 `HotspotHistory` 短窗口用于高延迟下的坐标兜底校验。
@@ -116,7 +134,7 @@ Windows 先准备最新 Release 客户端和同版服务端。用 `Tools/Play-Lo
 | 锁槽与就绪 | 验证 6–10 格分别显示 3+3、4+3、4+4、5+4、5+5。全泳池或冻池只锁 1P 末格。2P 断线超过 30 秒后由 1P 填完两边并确认 |
 | 开战提示 | 1P、2P 分别选满卡并点准备。核对 2P 在镜头回到草坪后看到原版「准备、开始！」动画，每关听到一次配套音效，然后进入战斗 |
 | 黄油雨和炮 | 2P 点空格应收到 NoButterTarget 且冷却为零，对铁门或报纸僵尸生效且血量不变。暂停不推进黄油冷却。用同一炮的 ID 连发两条指令只能发一次 |
-| 海克斯 | 分别测试同票立即结算、异票到期随机选其中一项、单票胜出、零票随机。1P 刷新后用旧修订号投票应被拒绝 |
+| 海克斯 | 分别让 1P 和 2P 先选，确认每轮只发放一次。两端同时点击不同选项时只生效一项。无人选择时到期自动选一项。刷新后用旧修订号提交应被拒绝 |
 | 星级和存档 | 两端使用同植物不同星级的存档，在不同关卡分配给不同操作者。核对植物效果、模仿者变身、弹体及持续伤害，重连重放统计批次后只增加一次，逻辑席位结算由 1P 上报 |
 
 需直接提交旧版本、重复 ID 或发炮指令的用例，可在调试器内调用 `RelayClient::SendCoopInput()`。`Tools/Scripts/Test-CoopSeat.cpp` 与 `PlantStarSave.cpp` 可用 MSVC 的 `/std:c++20 /utf-8 /EHsc` 独立编译。运行时传入不存在的测试目录，覆盖 HUD 与光标编码、截断载荷、投票分支及存档批次重放。

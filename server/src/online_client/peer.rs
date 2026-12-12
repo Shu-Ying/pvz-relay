@@ -13,13 +13,13 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::{Instant, sleep, sleep_until, timeout},
 };
-use url::Url;
+
 
 use crate::game_config::GameConfig;
 
 use super::game_config::Cache;
 use super::net::{
-    Code, INVALID_RESPONSE, Reply, Request, ServerSocket, TIMEOUT, UNAVAILABLE, address_from_c,
+    Code, INVALID_RESPONSE, Reply, Request, ServerSocket, TIMEOUT, UNAVAILABLE, Endpoint, EndpointInput, endpoint_from_c,
     error_line, open_game, parse_reply, password_from_c, read_frame, receive, runtime, send,
     valid_token,
 };
@@ -123,7 +123,7 @@ pub struct Peer {
 }
 
 impl Peer {
-    fn open(address: Url, password: Option<String>, cache_path: Option<PathBuf>) -> Result<Self, Code> {
+    fn open(address: Endpoint, password: Option<String>, cache_path: Option<PathBuf>) -> Result<Self, Code> {
         let connection = Arc::new(Connection::default());
         let worker = Arc::clone(&connection);
         let task = runtime()?.spawn(async move {
@@ -159,7 +159,7 @@ impl Drop for Peer {
 
 async fn run_peer(
     connection: &Connection,
-    address: &Url,
+    address: &Endpoint,
     password: Option<&str>,
     cache_path: Option<PathBuf>,
 ) -> Result<(), Code> {
@@ -195,7 +195,7 @@ async fn admit(
     ws: &mut ServerSocket,
     line: &str,
     join_resume_token: bool,
-    address: &Url,
+    address: &Endpoint,
     cache: &Cache,
 ) -> Result<bool, Code> {
     let (request, expected_room) = admission_request(line, join_resume_token)?;
@@ -239,16 +239,21 @@ async fn admit(
             };
             let config = match config {
                 Ok(config) => config,
-                Err(UNAVAILABLE | TIMEOUT) if resuming => return Err(UNAVAILABLE),
+                Err("SERVER_RETIRED") if resuming => return Err("SERVER_RETIRED"),
+                Err(UNAVAILABLE | TIMEOUT | "CONNECTION_REFUSED") if resuming => return Err(UNAVAILABLE),
                 Err(_) if resuming => return Err(INVALID_RESPONSE),
-                Err(_) => {
+                Err(code) => {
                     // Admission already succeeded. Release the allocated seat on failure.
                     let _ = timeout(COMMAND_TIMEOUT, async {
                         send(ws, Request::Command { line: "LEAVE" }).await?;
                         receive(ws).await
                     })
                     .await;
-                    return Err(INVALID_RESPONSE);
+                    return Err(if matches!(code, "SERVER_RETIRED" | "CONNECTION_REFUSED") {
+                        code
+                    } else {
+                        INVALID_RESPONSE
+                    });
                 }
             };
             connection.push_reply(&format!("{}JOINED {room_id} {resume_token}\n", config.wire()))?;
@@ -265,14 +270,14 @@ async fn admit(
 async fn resumed_room_config(
     ws: &mut ServerSocket,
     cache: &Cache,
-    address: &Url,
+    address: &Endpoint,
     room_id: &str,
     hash: &str,
 ) -> Result<GameConfig, Code> {
     timeout(CONFIG_RETRY_WINDOW, async {
         loop {
             match cache.room(address, room_id, hash).await {
-                Err(UNAVAILABLE | TIMEOUT) => {}
+                Err(UNAVAILABLE | TIMEOUT | "CONNECTION_REFUSED") => {}
                 result => return result,
             }
             sleep(CONFIG_RETRY_DELAY).await;
@@ -325,7 +330,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             None,
         )),
         [
-            "JOIN",
+            mode @ ("JOIN" | "WATCH"),
             crate::room_service::ROOM_HANDSHAKE_VERSION,
             room_id,
             resume_token,
@@ -336,6 +341,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
         ] => Ok((
             Request::Join {
                 room_id,
+                watch: (*mode == "WATCH").then_some(true),
                 resume_token: (join_resume_token && *resume_token != "-").then_some(*resume_token),
                 room_password_hex: (*password != "-").then_some(*password),
                 identity,
@@ -479,14 +485,14 @@ fn legacy_room_reply(text: &str) -> Result<String, Code> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pvz_online_peer_open(
-    address: *const c_char,
+    endpoint: *const EndpointInput,
     password: *const c_char,
     allow_insecure: bool,
     cache_path: *const c_char,
 ) -> *mut Peer {
     let peer = (|| {
         // The caller supplies NUL-terminated strings for the duration of this call.
-        let address = unsafe { address_from_c(address, allow_insecure) }?;
+        let address = unsafe { endpoint_from_c(endpoint, allow_insecure) }?;
         let password = unsafe { password_from_c(password) }?;
         let cache_path = (!cache_path.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(cache_path) })
             .and_then(|path| path.to_str().ok()).filter(|path| !path.is_empty()).map(PathBuf::from);
@@ -574,7 +580,7 @@ mod tests {
         use tokio_tungstenite::{accept_async, tungstenite::Message};
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let address = Endpoint::manual(url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap());
         let config = GameConfig::empty();
         let cache = Cache::new(None, &address);
         let server = async {

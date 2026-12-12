@@ -180,6 +180,14 @@ impl RoomState {
         let results = &run.results;
         let row = results.rows.get(&seat).expect("active participant");
         writeln!(reply, "RESULTCAP {} {}", row.epoch, row.local_damage).expect("string writer");
+        self.append_finish(defeat_scene, now, reply);
+    }
+
+    pub(super) fn append_finish(&self, defeat_scene: bool, now: Instant, reply: &mut String) {
+        let Some(run) = &self.run else {
+            return;
+        };
+        let results = &run.results;
         let (Phase::Finished { until, result }, Some(finish)) = (self.phase, &results.finish)
         else {
             return;

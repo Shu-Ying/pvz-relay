@@ -87,13 +87,20 @@ keyPassword=密钥密码
 
 只打包 Windows 和公网服务端时，准备 Windows 工具链及 `local/zh-CN/`，双击 [Build-Windows-Release.bat](../Tools/Build-Windows-Release.bat)，或在仓库根目录运行 `.\Tools\Scripts\Build-Release.ps1 -WindowsOnly`。脚本从 `VERSION` 读取版本，在 `release/` 输出内置游戏资源的 Windows ZIP、独立公网服务端 EXE 和 `game_config.json`。解压 ZIP 后双击 `pvz-portable.exe`。此入口只需要 Windows 工具链。
 
-准备 Windows 和 Android 工具链、配置上文的 Android 发布签名，并按[汉化资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](../Tools/Build-Release.bat)，或在 PowerShell 运行 `./Tools/Scripts/Build-Release.ps1`。脚本读取根目录 [VERSION](../VERSION)，将发布产物写入 `release/`：
+准备 Windows 和 Android 工具链、配置上文的 Android 发布签名，并按[汉化资源生成说明](i18n_plan.md#4-steam-年度版中文资源生成)准备 `local/zh-CN/` 后，双击 [Build-Release.bat](../Tools/Build-Release.bat)，或在 PowerShell 运行 `./Tools/Scripts/Build-Release.ps1`。脚本读取根目录 [VERSION](../VERSION)，将发布产物写入 `release/`。Linux x64 服务端使用 Zig 交叉编译，目标为 glibc 2.35，兼容 Debian 12。先让 `zig.exe` 和 `cargo-zigbuild.exe` 可在 PATH 找到，或在仓库根目录安装到本地工具目录：
+
+```powershell
+rustup target add --toolchain stable x86_64-unknown-linux-gnu
+cargo +stable install --locked --root build/linux-tools cargo-zigbuild
+python -m pip install --target build/linux-tools/python ziglang==0.15.2
+```
 
 | 文件名 | 内容 |
 | --- | --- |
 | `pvz-windows-<版本>.zip` | Windows x64 客户端、房间服务、DLL 和简体中文游戏资源。解压后双击 `pvz-portable.exe`。 |
 | `植物大战僵尸联机版.apk` | 内置简体中文游戏资源的已签名 Android arm64 Release APK。安装后打开游戏，首次启动自动解包。 |
 | `pvz-relay-server-windows-x64-<版本>.exe` | Windows x64 公网托管服务端，独立部署。 |
+| `pvz-relay-server-linux-x64-<版本>` | Linux x64 公网托管服务端。部署时安装为 `pvz-relay-server` 并赋予执行权限。 |
 | `zh-CN-<版本>.zip` | 本地已生成的游戏资源包。只生成资源 ZIP 时，运行 `./Tools/Scripts/Build-Release.ps1 -ResourcesOnly`。 |
 
 本地发布的 Windows ZIP、Android APK 和中文资源 ZIP 默认包含 `local/zh-CN/hd.pak`。 [本地高清资源打包](hd-textures.md#本地打包)

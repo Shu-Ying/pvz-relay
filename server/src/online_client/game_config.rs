@@ -11,12 +11,12 @@ use tokio::{
     io::{AsyncWriteExt, BufReader},
     time::timeout,
 };
-use url::{Position, Url};
+use url::Position;
 
 use crate::game_config::{GameConfig, MAX_BYTES, hex};
 
 use super::{
-    net::{Code, INVALID_RESPONSE, TIMEOUT, UNAVAILABLE, connect},
+    net::{Code, INVALID_RESPONSE, TIMEOUT, UNAVAILABLE, Endpoint, connect, log_target, retired},
     update::{HttpHead, read_body_limited, read_http_head},
 };
 
@@ -25,10 +25,10 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub fn new(path: Option<PathBuf>, address: &Url) -> Self {
+    pub fn new(path: Option<PathBuf>, address: &Endpoint) -> Self {
         let digest = ring::digest::digest(
             &ring::digest::SHA256,
-            address.origin().ascii_serialization().as_bytes(),
+            address.http.origin().ascii_serialization().as_bytes(),
         );
         Self {
             directory: path.map(|root| root.join(hex(digest.as_ref()))),
@@ -61,14 +61,14 @@ impl Cache {
         }
     }
 
-    pub async fn refresh(&self, address: &Url) {
+    pub async fn refresh(&self, address: &Endpoint) {
         let cached = self.load("game_config.json");
         if let Ok(Some(config)) = fetch(address, None, cached.as_ref(), None).await {
             self.save("game_config.json", &config);
         }
     }
 
-    pub async fn room(&self, address: &Url, id: &str, expected: &str) -> Result<GameConfig, Code> {
+    pub async fn room(&self, address: &Endpoint, id: &str, expected: &str) -> Result<GameConfig, Code> {
         if !valid_hash(expected) {
             return Err(INVALID_RESPONSE);
         }
@@ -88,7 +88,7 @@ impl Cache {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temporary = path.with_extension(format!(
         "{}.{}.tmp",
@@ -110,23 +110,27 @@ fn valid_hash(value: &str) -> bool {
 }
 
 async fn fetch(
-    address: &Url,
+    address: &Endpoint,
     room: Option<&str>,
     cached: Option<&GameConfig>,
     expected: Option<&str>,
 ) -> Result<Option<GameConfig>, Code> {
     timeout(Duration::from_secs(4), async {
-        let endpoint = address.join("/config").map_err(|_| UNAVAILABLE)?;
+        let endpoint = address.http.join("/config").map_err(|_| UNAVAILABLE)?;
         let authority = &endpoint[Position::BeforeHost..Position::AfterPort];
         let target = room.map_or_else(|| "/config".to_owned(), |id| format!("/config?room={id}"));
         let conditional = cached.map_or_else(String::new, |config| format!("If-None-Match: \"{}\"\r\n", config.hash()));
         let request = format!(
             "GET {target} HTTP/1.1\r\nHost: {authority}\r\n{conditional}Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
         );
-        let mut socket = connect(address).await?;
+        log_target("Connect", &endpoint, Some(address), "");
+        let mut socket = connect(&address.http).await?;
         socket.write_all(request.as_bytes()).await.map_err(|_| UNAVAILABLE)?;
         let mut reader = BufReader::new(socket);
         let HttpHead { status, length, chunked, config_hash, gzip, .. } = read_http_head(&mut reader).await?;
+        if retired(address, &endpoint, status) {
+            return Err("SERVER_RETIRED");
+        }
         match status {
             408 | 504 => return Err(TIMEOUT),
             429 | 500 | 502 | 503 => return Err(UNAVAILABLE),

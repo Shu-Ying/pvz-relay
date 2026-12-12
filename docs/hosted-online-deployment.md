@@ -4,7 +4,7 @@
 
 ## 下载或构建
 
-GitHub Release 提供 `pvz-relay-server-windows-x64.exe`，本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。手动部署时将其改名为 `pvz-relay-server.exe`。Linux 服务端可在目标发行版从源码构建。 [CI 产物位置](ci-release-plan.md#ci-产物)
+GitHub Release 提供 `pvz-relay-server-windows-x64.exe`，本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。手动部署时将其改名为 `pvz-relay-server.exe`。Debian 12 x64 构建可从 GitHub Actions 的 `pvz-relay-server-linux-x64` 产物下载。 [CI 产物位置](ci-release-plan.md#ci-产物)
 
 从仓库根目录在 Windows PowerShell 执行以下命令。使用 MSVC x64 工具链，独立 EXE 使用静态 CRT。
 
@@ -14,7 +14,13 @@ cargo build --manifest-path server/Cargo.toml --locked --release --target x86_64
 Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 ```
 
-Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在仓库根目录执行 `cargo build --manifest-path server/Cargo.toml --locked --release --features online-server --bin pvz-relay-server`，产物位于 `server/target/release/`。
+Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Debian 12 x64 安装 `build-essential` 和 rustup 的 stable 工具链后，从仓库根目录原生构建。
+
+```sh
+cargo +stable build --manifest-path server/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu --features online-server --bin pvz-relay-server
+```
+
+产物位于 `server/target/x86_64-unknown-linux-gnu/release/pvz-relay-server`。在 Windows 上安装 Zig 和 cargo-zigbuild 后，也可用 `cargo zigbuild` 执行同一命令并将目标改为 `x86_64-unknown-linux-gnu.2.36`。
 
 ## 配置和启动
 
@@ -27,12 +33,12 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
   "server_password": "replace-this-password",
   "empty_room_ttl_seconds": 30,
   "spectate_enabled": true,
-  "spectate_per_viewer_bytes_per_sec": 131072,
-  "spectate_global_bytes_per_sec": 1048576,
-  "spectate_publish_bytes_per_sec": 131072,
+  "spectate_per_viewer_bytes_per_sec": 0,
+  "spectate_global_bytes_per_sec": 0,
+  "spectate_publish_bytes_per_sec": 0,
   "spectate_publish_max_fps": 60,
   "coop_enabled": true,
-  "coop_pair_bytes_per_sec": 98304
+  "coop_pair_bytes_per_sec": 0
 }
 ```
 
@@ -41,14 +47,14 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 | 配置项 | 含义 |
 | --- | --- |
 | `version_file` | 项目主服填正式清单的绝对路径，与部署脚本的 `deploy.json` 一致。Linux 示例为 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
-| `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站上限，默认 128 KiB/s。 |
-| `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的出站上限，默认 1 MiB/s。 |
-| `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传上限，默认 128 KiB/s。 |
+| `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站字节率，默认 0。 |
+| `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的观战和合作画面出站字节率，默认 0。 |
+| `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传字节率，默认 0。 |
 | `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 60。现有配置显式设为 30 时，改成 60 并重启服务后生效。 |
 | `coop_enabled` | 开启合作邀请和两条合作侧链，默认为 `true`。健康响应包含 `coop_enabled`、`coop_version` 和 `coop_capabilities`。 |
-| `coop_pair_bytes_per_sec` | 每对合作的公网画面出站上限，默认 96 KiB/s，可设为 90–100 KiB/s。合作与外部观战共用出站预算，开启合作时总预算最高为 1 MiB/s。 |
+| `coop_pair_bytes_per_sec` | 每对合作的公网画面出站字节率，默认 0。非零时以滚动 1 秒计费。 |
 
-字节率必须为正整数。出站限额包含每个二进制快照的 18 字节应用头，按实发的每份副本计费，允许最多一个最大帧的突发额度。测量时扣除 WebSocket、TLS、TCP 开销和控制消息。每帧上传载荷上限为 32,956 字节，受发布与出站预算共同限制。出站预算必须容纳应用头和载荷，预算过小时装不下实际快照。
+字节率为 0 时不限速。填入非零字节率并重启服务即可重新限速。观战出站按每份副本计费，包含 18 字节应用头。开启合作时，非零的单对和全局字节率至少为 32,960 B/s，以容纳一个最大合作帧及其计费头。公网合作客户端最高采样约 60 FPS。服务端保留消息大小上限和慢连接的队列保护。
 
 ```powershell
 .\pvz-relay-server.exe
@@ -56,9 +62,35 @@ Windows 产物位于 `server/target/x86_64-pc-windows-msvc/release/`。Linux 在
 
 切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=25`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
+## Debian 12 systemd 部署
+
+在仓库根目录执行以下命令。下载 CI 产物时，可从解压目录使用其中的同名二进制、配置、游戏基线和单元文件。
+
+```sh
+getent passwd pvz-relay >/dev/null || sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin pvz-relay
+sudo install -d -m 0755 /opt/pvz-relay-server
+sudo install -m 0755 server/target/x86_64-unknown-linux-gnu/release/pvz-relay-server /opt/pvz-relay-server/
+sudo install -o root -g pvz-relay -m 0640 deploy/pvz-relay-server.json /opt/pvz-relay-server/
+sudo install -m 0644 server/game_config.json /opt/pvz-relay-server/
+sudo install -m 0644 deploy/pvz-relay-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now pvz-relay-server
+curl -fsS http://127.0.0.1:8765/health
+```
+
+[直连示例配置](../deploy/pvz-relay-server.json) 监听 `0.0.0.0:8765`。放行 TCP 8765 后，通过 [官方节点目录](relay-cutover.md) 切流。自定义服务器也可手动填入 `ws://服务器IP:8765`，并为该条目允许明文连接。明文连接的流量和口令可被链路观察者读取。日志可用 `journalctl -u pvz-relay-server -f` 查看。
+
+### GitHub Actions 自动更新
+
+先完成上面的 systemd 安装，并确保 Debian 节点有 `python3` 和 `curl`。服务器管理员将 [更新脚本](../deploy/update-pvz-relay.sh) 安装到 `/usr/local/bin/update-pvz-relay.sh`，属主设为 `root:root`，权限设为 `0755`。部署账号应能通过 `sudo -n` 执行该脚本并传入 `--bundle`。
+
+在仓库 Secrets 配置 `DEBIAN_RELAY_HOST`、`DEBIAN_RELAY_USER` 和 `DEBIAN_RELAY_SSH_KEY`。可用 `DEBIAN_RELAY_PORT` 指定 SSH 端口，默认 22。可在仓库 Variables 配置 `DEBIAN_RELAY_KNOWN_HOSTS`，填入已核验的 OpenSSH 主机公钥记录。省略时，部署任务使用该次运行首次看到的主机密钥。
+
+通过现有发版标签校验后，或从 `main` 手动运行 CI and Cloud Release 时，Rust 检查和 Linux 构建成功后会自动部署。未配置主机时跳过部署。任务经 SSH 发送同一次构建的二进制和 `game_config.json`，更新脚本替换这两个文件并启动服务。脚本检查 `/health` 并与 `/config` 返回的实际数值做对比。检查失败时恢复两个旧文件并启动上一版服务。自动部署节点的数值以发布包为准，自定义数值的节点应使用独立的部署流程。
+
 ## Caddy、HTTPS 与防火墙
 
-将测试子域名的 DNS 指向 Caddy 所在机器。下例假设 Caddy 与 Rust 服务在同一台主机。改用 `pvz.diuse.work` 时，把匹配器和 `handle` 放入该域名已有的站点块，保留站点的其他路由。`handle` 直接转发原路径，所有 WebSocket 路径均由 Caddy 处理升级。 [Caddy WebSocket 反代](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
+将测试子域名的 DNS 指向 Caddy 所在机器。下例假设 Caddy 与 Rust 服务在同一台主机。官方元信息入口与直连节点的路径见 [节点目录部署](relay-cutover.md)。`handle` 直接转发原路径，所有 WebSocket 路径均由 Caddy 处理升级。 [Caddy WebSocket 反代](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
 
 ```caddyfile
 relay-test.example.com {
@@ -71,7 +103,7 @@ relay-test.example.com {
 
 将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
 
-主服 Caddy 将上述路径转发到 `127.0.0.1:8765`，客户端安装包由 CNB 公开 Release 分发。 [版本分发与主服切换](update-design.md)
+官方联机节点直连 Rust 服务，客户端安装包由 CNB 公开 Release 分发。 [版本分发与主服切换](update-design.md)
 
 没有域名的局域网私服可把 JSON 的 `bind` 改为本机私有 IPv4，例如 `192.168.1.25:8766`。Windows Server 可按可信网段放行 TCP 端口，玩家在服务器列表填 `http://192.168.1.25:8766`。公网上的明文地址还需玩家对该条目显式允许 HTTP/WS，明文连接中的口令可被链路观察者读取。
 

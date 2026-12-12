@@ -8,9 +8,9 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use tokio::{sync::Notify, task::JoinHandle, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
-use url::Url;
 
-use super::net::{address_from_c, open_websocket, runtime};
+
+use super::net::{Endpoint, EndpointInput, endpoint_from_c, open_websocket, runtime};
 use crate::coop;
 
 const QUEUE_LIMIT: usize = 64;
@@ -53,7 +53,7 @@ fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
     true
 }
 
-async fn run(link: &Link, address: Url, frame: bool, bind: Vec<u8>) -> Option<()> {
+async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Option<()> {
     let (path, limit) = if frame {
         ("/coop/frame", coop::MAX_FRAME)
     } else {
@@ -114,7 +114,7 @@ async fn run(link: &Link, address: Url, frame: bool, bind: Vec<u8>) -> Option<()
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pvz_coop_open(
-    address: *const c_char,
+    endpoint: *const EndpointInput,
     allow_insecure: bool,
     room: *const c_char,
     ticket: *const c_char,
@@ -132,7 +132,7 @@ pub unsafe extern "C" fn pvz_coop_open(
         {
             return None;
         }
-        let address = unsafe { address_from_c(address, allow_insecure) }.ok()?;
+        let address = unsafe { endpoint_from_c(endpoint, allow_insecure) }.ok()?;
         let link = Arc::new(Link::default());
         let worker = link.clone();
         let mut bind = vec![coop::VERSION];
@@ -191,11 +191,10 @@ pub unsafe extern "C" fn pvz_coop_send(peer: *const Peer, data: *const u8, len: 
         peer.frame,
         unsafe { std::slice::from_raw_parts(data, len) }.to_vec(),
     );
-    if !accepted {
-        buffer.closed = true;
-    }
     drop(buffer);
-    peer.link.outgoing.notify_one();
+    if accepted {
+        peer.link.outgoing.notify_one();
+    }
     accepted
 }
 

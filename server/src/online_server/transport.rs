@@ -49,8 +49,8 @@ pub(super) struct Slots {
 impl Slots {
     pub fn new(max_rooms: usize) -> Self {
         Self {
-            game: Semaphore::new(max_rooms * 8 + 32),
-            spectate: Semaphore::new(max_rooms * 4 + 16),
+            game: Semaphore::new(max_rooms * (crate::room_service::VIEWER_SEATS + crate::room_service::PLAYER_SEATS) + 32),
+            spectate: Semaphore::new(max_rooms * crate::room_service::VIEWER_SEATS + 16),
             coop_control: Semaphore::new(max_rooms * 12 + 16),
             coop_frame: Semaphore::new(max_rooms * 8 + 16),
         }
@@ -89,7 +89,9 @@ pub(super) async fn handle(
     spectate: Option<&spectate::Service>,
     global: Arc<Mutex<GlobalBudget>>,
 ) {
-    let _ = socket.set_nodelay(true);
+    if socket.set_nodelay(true).is_err() {
+        return;
+    }
     let Ok(Ok(Some((mut ws, route, _slot)))) =
         timeout(HTTP_TIMEOUT, accept(socket, settings, rooms, slots, header_slot)).await
     else {
@@ -437,6 +439,7 @@ fn dispatch(
         }
         Request::Join {
             room_id,
+            watch,
             resume_token,
             room_password_hex,
             identity,
@@ -458,15 +461,10 @@ fn dispatch(
                 avatar: &avatar.to_string(),
                 name_hex: &player_name_hex,
             };
-            let member = rooms.attach(
-                &room_id,
-                connection,
-                RoomAdmission::Join {
-                    profile,
-                    password_hex: room_password_hex.as_deref().unwrap_or("-"),
-                },
-                now,
-            )?;
+            let password_hex = room_password_hex.as_deref().unwrap_or("-");
+            let admission = if watch { RoomAdmission::Watch { profile, password_hex } }
+                else { RoomAdmission::Join { profile, password_hex } };
+            let member = rooms.attach(&room_id, connection, admission, now)?;
             (room_id, token, member)
         }
         Request::Resume {

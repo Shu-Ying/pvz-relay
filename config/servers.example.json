@@ -1,0 +1,12 @@
+{
+  "updated_at": "2026-12-11T12:00:00Z",
+  "servers": [
+    {
+      "id": "official-cn-1",
+      "name": "官方高速一区",
+      "http_base": "http://198.51.100.10:8765",
+      "ws_base": "ws://198.51.100.10:8765",
+      "default": true
+    }
+  ]
+}

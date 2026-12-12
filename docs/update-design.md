@@ -1,6 +1,6 @@
 # PVZ 版本分发与主服切换
 
-客户端从 `https://pvz.diuse.work/version.json` 获取更新。服务从 `version_file` 指定的绝对路径即时读取清单，Caddy 转发到 `127.0.0.1:8765`。清单的 `latest_version` 是不带 `v` 的版本字符串，`min_protocol` 是整数，`changelog` 取自附注标签，`windows` 和 `android` 各含 `url` 和 `sha256`。完整包 URL 使用 CNB Release 的永久地址，双端下载器跟随 HTTPS 302 并校验最终文件的 SHA-256。
+客户端从 `https://pvz.diuse.work/version.json` 获取更新。元信息站点发布更新清单。客户端从同站的 `/servers.json` 获取联机节点目录，部署与验收见 [官方节点目录](relay-cutover.md)。清单的 `latest_version` 是不带 `v` 的版本字符串，`min_protocol` 是整数，`changelog` 取自附注标签，`windows` 和 `android` 各含 `url` 和 `sha256`。完整包 URL 使用 CNB Release 的永久地址，双端下载器跟随 HTTPS 302 并校验最终文件的 SHA-256。
 
 ## 发布标签
 

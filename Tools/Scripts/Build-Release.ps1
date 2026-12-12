@@ -17,6 +17,7 @@ if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-
 }
 
 $runnerBuild = $PSCmdlet.ParameterSetName -eq 'Runner'
+$buildLinuxServer = $PSCmdlet.ParameterSetName -eq 'All'
 $bundleHdTextures = $IncludeHdTextures -or (-not $runnerBuild -and -not $PSBoundParameters.ContainsKey('IncludeHdTextures'))
 $resourceDir = if ($runnerBuild) { $PreparedResources } else { Join-Path $root 'local\zh-CN' }
 if (-not $runnerBuild) { & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir }
@@ -132,6 +133,11 @@ if (-not $WindowsOnly) {
             throw "Install the Rust target with: rustup target add $target"
         }
     }
+}
+
+if ($buildLinuxServer) {
+    $linuxServer = & (Join-Path $PSScriptRoot 'Build-Linux-Server.ps1')
+    $linuxServerName = "pvz-relay-server-linux-x64-$version"
 }
 
 $windowsBuild = if ($runnerBuild) { Join-Path $NativeBuildRoot 'windows' } else { Join-Path $root 'build\windows' }
@@ -279,6 +285,9 @@ try {
         Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
     }
     Copy-Item -LiteralPath $server -Destination (Join-Path $release $serverName) -Force
+    if ($buildLinuxServer) {
+        Copy-Item -LiteralPath $linuxServer -Destination (Join-Path $release $linuxServerName) -Force
+    }
     Copy-Item -LiteralPath (Join-Path $windows 'game_config.json') -Destination $release -Force
 } finally {
     if (Test-Path -LiteralPath $temporaryZip -PathType Leaf) {
@@ -288,6 +297,7 @@ try {
 }
 
 $packageNames = @($windowsName, $serverName)
+if ($buildLinuxServer) { $packageNames += $linuxServerName }
 if (-not $WindowsOnly) { $packageNames += $androidName }
 foreach ($name in $packageNames) {
     Write-Output (Join-Path $release $name)

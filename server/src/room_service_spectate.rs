@@ -8,9 +8,9 @@ use crate::spectate_wire::{
     UPLOAD, UPLOAD_FRAGMENT_OFFSET, fragment,
 };
 
-use super::super::{Phase, RoomError, RoomState};
+use super::super::{PLAYER_SEATS, Phase, RoomError, RoomState, VIEWER_SEATS};
 
-const SEATS: usize = 4;
+const SEATS: usize = VIEWER_SEATS;
 const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(2);
 const FRAME_LIFETIME: Duration = Duration::from_secs(3);
 const INGRESS_BURST: usize = MAX_FRAGMENTS * MAX_DATAGRAM;
@@ -216,10 +216,7 @@ impl SpectateHub {
         }
         for (index, route) in self.members.iter_mut().enumerate() {
             let valid = route.as_ref().is_some_and(|route| {
-                state
-                    .members
-                    .get(index)
-                    .and_then(Option::as_ref)
+                state.viewer_member(index)
                     .is_some_and(|member| {
                         member.id == route.member && member.connection == Some(route.connection)
                     })
@@ -254,8 +251,17 @@ impl SpectateHub {
         if state.kicked_connections.contains(&connection) {
             return Err("KICKED");
         }
-        let seat = state.connection_seat(connection).ok_or("SESSION")?;
-        state.member_mut(seat).last_traffic = now;
+        let (seat, member_id) = if let Some(seat) = state.connection_seat(connection) {
+            let member = state.member_mut(seat);
+            member.last_traffic = now;
+            (seat, member.id)
+        } else if let Some(index) = state.observer_connection(connection) {
+            let member = state.observers[index].as_mut().unwrap();
+            member.last_traffic = now;
+            (PLAYER_SEATS + index + 1, member.id)
+        } else {
+            return Err("SESSION");
+        };
         self.synchronize(state);
         let ["SPECTATE", version, match_id, target, generation] = *parts else {
             return Err("COMMAND");
@@ -291,7 +297,7 @@ impl SpectateHub {
             .ok_or("SPECTATE_UNAVAILABLE")?;
         if self.members[seat - 1].is_none() {
             self.members[seat - 1] = Some(Participant {
-                member: state.member(seat).id,
+                member: member_id,
                 connection,
                 token: rand::random(),
                 endpoint: Endpoint {
@@ -492,7 +498,7 @@ impl SpectateHub {
     }
 
     fn receive(&mut self, index: usize, packet: &[u8], now: Instant) {
-        if packet.first() != Some(&UPLOAD)
+        if index >= PLAYER_SEATS || packet.first() != Some(&UPLOAD)
             || packet.len() > MAX_DATAGRAM
             || !self.demanded(index, now)
         {

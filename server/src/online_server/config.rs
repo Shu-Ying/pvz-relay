@@ -34,10 +34,10 @@ impl Default for FileSettings {
             server_password: None,
             spectate_enabled: false,
             coop_enabled: true,
-            coop_pair_bytes_per_sec: 96 * 1024,
-            spectate_per_viewer_bytes_per_sec: 128 * 1024,
-            spectate_global_bytes_per_sec: 1024 * 1024,
-            spectate_publish_bytes_per_sec: 128 * 1024,
+            coop_pair_bytes_per_sec: 0,
+            spectate_per_viewer_bytes_per_sec: 0,
+            spectate_global_bytes_per_sec: 0,
+            spectate_publish_bytes_per_sec: 0,
             spectate_publish_max_fps: 60,
             empty_room_ttl_seconds: 30,
             version_file: None,
@@ -83,23 +83,24 @@ impl Settings {
         if !(1..=3600).contains(&settings.empty_room_ttl_seconds) {
             return Err(invalid("empty_room_ttl_seconds must be between 1 and 3600"));
         }
-        if !(90 * 1024..=100 * 1024).contains(&settings.coop_pair_bytes_per_sec) {
-            return Err(invalid("coop_pair_bytes_per_sec must be between 90 and 100 KiB/s"));
+        let frame_budget_rate = settings.spectate_global_bytes_per_sec;
+        if settings.coop_enabled {
+            let coop_frame_bytes = (crate::coop::MAX_FRAME + 4) as u64;
+            for (name, rate) in [
+                ("coop_pair_bytes_per_sec", settings.coop_pair_bytes_per_sec),
+                ("spectate_global_bytes_per_sec", frame_budget_rate),
+            ] {
+                if rate != 0 && rate < coop_frame_bytes {
+                    return Err(invalid(format!("{name} must be zero or at least {coop_frame_bytes} when co-op is enabled")));
+                }
+            }
         }
-        let frame_budget_rate = if settings.coop_enabled {
-            settings.spectate_global_bytes_per_sec.min(1024 * 1024)
-        } else {
-            settings.spectate_global_bytes_per_sec
-        };
         let limits = Limits {
             publisher_bytes: settings.spectate_publish_bytes_per_sec,
             publisher_fps: settings.spectate_publish_max_fps,
             viewer_bytes: settings.spectate_per_viewer_bytes_per_sec,
             global_bytes: frame_budget_rate,
         };
-        if limits.viewer_bytes == 0 || limits.global_bytes == 0 || limits.publisher_bytes == 0 {
-            return Err(invalid("spectate bandwidth limits must be nonzero"));
-        }
         if !(1..=60).contains(&limits.publisher_fps) {
             return Err(invalid("spectate_publish_max_fps must be between 1 and 60"));
         }

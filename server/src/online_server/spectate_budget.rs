@@ -25,6 +25,9 @@ impl Bucket {
     }
 
     pub fn allows(&mut self, bytes: usize, now: Instant) -> bool {
+        if self.rate == 0 {
+            return true;
+        }
         let elapsed = now.saturating_duration_since(self.updated).as_nanos();
         self.credit = self.capacity.min(
             self.credit
@@ -35,7 +38,9 @@ impl Bucket {
     }
 
     pub fn take(&mut self, bytes: usize) {
-        self.credit -= bytes as u128 * NANOS_PER_SECOND;
+        if self.rate != 0 {
+            self.credit -= bytes as u128 * NANOS_PER_SECOND;
+        }
     }
 }
 
@@ -88,7 +93,7 @@ impl GlobalBudget {
 pub(super) struct ViewerBudget {
     id: u64,
     local: Bucket,
-    global: Arc<Mutex<GlobalBudget>>,
+    global: Option<Arc<Mutex<GlobalBudget>>>,
     queued: bool,
     spectator: bool,
 }
@@ -104,7 +109,7 @@ impl ViewerBudget {
         Self {
             id,
             local: Bucket::new(rate, burst, now),
-            global,
+            global: (global.lock().unwrap().bucket.rate != 0).then_some(Arc::clone(&global)),
             queued: false,
             spectator: true,
         }
@@ -121,7 +126,9 @@ impl ViewerBudget {
             self.clear_wait();
             return false;
         }
-        let allowed = self.global.lock().unwrap().try_take(self.id, bytes, now, self.spectator);
+        let allowed = self.global.as_ref().is_none_or(|global| {
+            global.lock().unwrap().try_take(self.id, bytes, now, self.spectator)
+        });
         self.queued = !allowed;
         if allowed {
             self.local.take(bytes);
@@ -131,7 +138,9 @@ impl ViewerBudget {
 
     pub fn clear_wait(&mut self) {
         if self.queued {
-            self.global.lock().unwrap().remove(self.id);
+            if let Some(global) = &self.global {
+                global.lock().unwrap().remove(self.id);
+            }
             self.queued = false;
         }
     }
@@ -174,6 +183,19 @@ mod tests {
         assert!(!spectator.try_take(1024, refunded));
         assert!(partner.try_take(1024, refunded));
         assert!(spectator.try_take(1024, refunded + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn zero_budget_does_not_consume_credit_or_queue_viewers() {
+        let now = Instant::now();
+        let global = Arc::new(Mutex::new(GlobalBudget::new(0, 100, now)));
+        let mut spectator = ViewerBudget::new(1, 0, 100, global.clone(), now);
+        let mut partner = ViewerBudget::coop(2, 0, 100, global.clone(), now);
+        for _ in 0..60 {
+            assert!(spectator.try_take(32956, now));
+            assert!(partner.try_take(32956, now));
+        }
+        assert!(global.lock().unwrap().waiting.is_empty());
     }
 
     #[test]

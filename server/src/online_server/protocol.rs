@@ -23,6 +23,8 @@ pub(super) enum Request {
     },
     Join {
         room_id: String,
+        #[serde(default)]
+        watch: bool,
         resume_token: Option<String>,
         room_password_hex: Option<String>,
         identity: String,

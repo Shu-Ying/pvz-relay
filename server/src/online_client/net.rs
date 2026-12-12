@@ -1,9 +1,12 @@
 use std::{
-    ffi::{CStr, c_char},
+    ffi::{CStr, CString, c_char},
     fmt::Write as _,
     io::ErrorKind,
     ptr,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -11,7 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncWriteExt, BufReader},
     net::{TcpStream, lookup_host},
     runtime::{Builder, Runtime},
     sync::{Semaphore, oneshot},
@@ -27,16 +30,17 @@ use tokio_tungstenite::{
 };
 use url::{Host, Position, Url};
 
-use super::settings::{normalize_address, private_ip};
+use super::{
+    settings::{metadata_host, normalize_address, private_ip},
+    update::{read_body_limited, read_http_head},
+};
 use crate::stage::Difficulty;
 
 pub(super) const VERSION: u32 = 25;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
-const MAX_HEALTH_HEADERS: usize = 16 * 1024;
 const MAX_HEALTH_BODY: usize = 4096;
-const MAX_HEALTH_WIRE: u64 = 48 * 1024;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SERVER_PASSWORD: usize = 128;
@@ -68,6 +72,8 @@ pub(super) enum Request<'a> {
     },
     Join {
         room_id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        watch: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         resume_token: Option<&'a str>,
         room_password_hex: Option<&'a str>,
@@ -150,17 +156,155 @@ pub(super) fn runtime() -> Result<&'static Runtime, Code> {
         .ok_or(UNAVAILABLE)
 }
 
-pub(super) unsafe fn address_from_c(
+#[derive(Clone)]
+pub(super) struct Endpoint {
+    pub http: Url,
+    // Stored as http(s) for the shared TCP/TLS connector.
+    pub ws: Url,
+    pub id: String,
+    pub name: String,
+    pub source: &'static str,
+}
+
+impl Endpoint {
+    pub fn manual(http: Url) -> Self {
+        Self {
+            ws: http.clone(),
+            http,
+            id: "manual".into(),
+            name: "manual".into(),
+            source: "manual",
+        }
+    }
+}
+
+#[repr(C)]
+pub struct EndpointInput {
     address: *const c_char,
-    allow_insecure: bool,
-) -> Result<Url, Code> {
-    if address.is_null() {
+    ws: *const c_char,
+    id: *const c_char,
+    name: *const c_char,
+    source: u8,
+}
+
+pub(super) unsafe fn text_from_c<'a>(value: *const c_char) -> Result<&'a str, Code> {
+    if value.is_null() {
         return Err(INVALID_SERVER);
     }
-    let address = unsafe { CStr::from_ptr(address) }
+    unsafe { CStr::from_ptr(value) }
         .to_str()
-        .map_err(|_| INVALID_SERVER)?;
-    normalize_address(address, allow_insecure)
+        .map_err(|_| INVALID_SERVER)
+}
+
+pub(super) unsafe fn endpoint_from_c(
+    input: *const EndpointInput,
+    allow_insecure: bool,
+) -> Result<Endpoint, Code> {
+    let input = unsafe { input.as_ref() }.ok_or(INVALID_SERVER)?;
+    let http = normalize_address(unsafe { text_from_c(input.address) }?, allow_insecure)?;
+    let mut endpoint = Endpoint::manual(http);
+    if input.source != 0 {
+        endpoint.source = match input.source {
+            1 => "remote_servers_json",
+            2 => "cached_servers_json",
+            _ => return Err(INVALID_SERVER),
+        };
+        endpoint.ws = normalize_address(unsafe { text_from_c(input.ws) }?, allow_insecure)?;
+        endpoint.id = unsafe { text_from_c(input.id) }?.to_owned();
+        endpoint.name = unsafe { text_from_c(input.name) }?.to_owned();
+    }
+    if metadata_host(&endpoint.http) || metadata_host(&endpoint.ws) {
+        return Err("SERVER_RETIRED");
+    }
+    Ok(endpoint)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_log_selection(
+    input: *const EndpointInput,
+    allow_insecure: bool,
+) {
+    if let Ok(endpoint) = unsafe { endpoint_from_c(input, allow_insecure) } {
+        log_target("SelectNode", &endpoint.http, Some(&endpoint), "");
+        if let Ok(ws) = websocket_endpoint(&endpoint.ws, "/") {
+            log_target("SelectNode", &ws, Some(&endpoint), "");
+        }
+    }
+}
+
+type CutoverLogger = extern "C" fn(*const c_char);
+static CUTOVER_LOGGER: OnceLock<CutoverLogger> = OnceLock::new();
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pvz_online_set_cutover_logger(logger: CutoverLogger) {
+    let _ = CUTOVER_LOGGER.set(logger);
+}
+
+pub(super) fn log_target(event: &str, url: &Url, endpoint: Option<&Endpoint>, details: &str) {
+    let (id, name, source) = endpoint
+        .map_or(("official", "official", "remote_servers_json"), |node| {
+            (node.id.as_str(), node.name.as_str(), node.source)
+        });
+    let authority = &url[Position::BeforeHost..Position::AfterPort];
+    let digest = ring::digest::digest(&ring::digest::SHA256, authority.as_bytes());
+    let host_hash = crate::game_config::hex(&digest.as_ref()[..6]);
+    let debug = if std::env::var("PVZ_DEBUG_RELAY_URL").as_deref() == Ok("1") {
+        format!(" url={url}")
+    } else {
+        String::new()
+    };
+    let message = format!(
+        "[RelayCutover][{event}] node_id={id} name={name:?} source={source} protocol={} path={} host_hash={host_hash}{details}{debug}",
+        url.scheme(),
+        url.path()
+    );
+    if let Some(logger) = CUTOVER_LOGGER.get() {
+        if let Ok(message) = CString::new(message) {
+            logger(message.as_ptr());
+        }
+    } else {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{message}");
+    }
+}
+
+static RETIRED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn retired(address: &Endpoint, url: &Url, status: u16) -> bool {
+    if status != 410 {
+        return false;
+    }
+    let official = address.source != "manual";
+    log_target(
+        "Retired",
+        url,
+        Some(address),
+        if official {
+            " status=410 reason=entry_retired refresh=servers_json"
+        } else {
+            " status=410 reason=entry_retired"
+        },
+    );
+    if official {
+        RETIRED.store(true, Ordering::Relaxed);
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pvz_online_take_retired() -> bool {
+    RETIRED.swap(false, Ordering::Relaxed)
+}
+
+pub(super) fn websocket_endpoint(address: &Url, path: &str) -> Result<Url, Code> {
+    let mut endpoint = address.join(path).map_err(|_| INVALID_SERVER)?;
+    let scheme = if address.scheme() == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    endpoint.set_scheme(scheme).map_err(|_| INVALID_SERVER)?;
+    Ok(endpoint)
 }
 
 pub(super) unsafe fn password_from_c(password: *const c_char) -> Result<Option<String>, Code> {
@@ -199,7 +343,10 @@ pub(super) async fn connect(address: &Url) -> Result<Socket, Code> {
     let port = address.port_or_known_default().ok_or(INVALID_SERVER)?;
     let tcp = TcpStream::connect((host, port))
         .await
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|error| match error.kind() {
+            ErrorKind::ConnectionRefused => "CONNECTION_REFUSED",
+            _ => UNAVAILABLE,
+        })?;
     let _ = tcp.set_nodelay(true);
     if address.scheme() == "http" {
         return Ok(Socket::Plain(tcp));
@@ -227,18 +374,13 @@ fn websocket_error(error: WsError) -> Code {
 }
 
 pub(super) async fn open_websocket(
-    address: &Url,
+    address: &Endpoint,
     path: &str,
     message_limit: usize,
 ) -> Result<ServerSocket, Code> {
-    let stream = connect(address).await?;
-    let mut endpoint = address.join(path).map_err(|_| INVALID_SERVER)?;
-    let scheme = if address.scheme() == "https" {
-        "wss"
-    } else {
-        "ws"
-    };
-    endpoint.set_scheme(scheme).map_err(|_| INVALID_SERVER)?;
+    let endpoint = websocket_endpoint(&address.ws, path)?;
+    log_target("Connect", &endpoint, Some(address), "");
+    let stream = connect(&address.ws).await?;
     let config = WebSocketConfig::default()
         .read_buffer_size(4096)
         .write_buffer_size(0)
@@ -247,12 +389,17 @@ pub(super) async fn open_websocket(
         .max_frame_size(Some(message_limit));
     let (ws, _) = client_async_with_config(endpoint.as_str(), stream, Some(config))
         .await
-        .map_err(websocket_error)?;
+        .map_err(|error| match &error {
+            WsError::Http(response) if retired(address, &endpoint, response.status().as_u16()) => {
+                "SERVER_RETIRED"
+            }
+            _ => websocket_error(error),
+        })?;
     Ok(ws)
 }
 
 pub(super) async fn open_game(
-    address: &Url,
+    address: &Endpoint,
     password: Option<&str>,
     list: bool,
 ) -> Result<(ServerSocket, bool), Code> {
@@ -362,10 +509,10 @@ pub(super) fn valid_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-async fn fetch_health(address: &Url) -> Result<String, Code> {
-    let started = Instant::now();
-    let endpoint = address.join("/health").map_err(|_| INVALID_SERVER)?;
-    let mut socket = connect(address).await?;
+pub(super) async fn get_json(endpoint: &Url) -> Result<BufReader<Socket>, Code> {
+    let mut socket = timeout(Duration::from_secs(3), connect(endpoint))
+        .await
+        .map_err(|_| TIMEOUT)??;
     let authority = &endpoint[Position::BeforeHost..Position::AfterPort];
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
@@ -375,141 +522,57 @@ async fn fetch_health(address: &Url) -> Result<String, Code> {
         .write_all(request.as_bytes())
         .await
         .map_err(|_| UNAVAILABLE)?;
-    let health: Health =
-        serde_json::from_slice(&read_health_body(socket).await?).map_err(|_| INVALID_RESPONSE)?;
-    if health.status != "ok" {
-        return Err(UNAVAILABLE);
-    }
-    Ok(format!(
-        "OK {} {} {} {}\n",
-        started.elapsed().as_millis(),
-        health.protocol_version,
-        u8::from(health.requires_password),
-        u8::from(health.spectate_enabled)
-    ))
+    Ok(BufReader::new(socket))
 }
 
-async fn read_health_body(socket: Socket) -> Result<Vec<u8>, Code> {
-    let mut response = BufReader::new(socket).take(MAX_HEALTH_WIRE);
-    let mut head = Vec::new();
-    loop {
-        let start = head.len();
-        response
-            .read_until(b'\n', &mut head)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if head.len() == start || head.len() > MAX_HEALTH_HEADERS {
-            return Err(INVALID_RESPONSE);
+async fn fetch_health(address: &Endpoint) -> Result<String, Code> {
+    let started = Instant::now();
+    let endpoint = address.http.join("/health").map_err(|_| INVALID_SERVER)?;
+    let mut status = 0;
+    let result = timeout(Duration::from_secs(3), async {
+        let mut reader = get_json(&endpoint).await?;
+        let head = read_http_head(&mut reader).await?;
+        status = head.status;
+        if retired(address, &endpoint, status) {
+            return Err("SERVER_RETIRED");
         }
-        if &head[start..] == b"\r\n" {
-            break;
+        if status != 200 {
+            return Ok(error_line(&format!("HTTP_{status}")));
         }
-    }
-    let mut headers = [httparse::EMPTY_HEADER; 64];
-    let mut parsed = httparse::Response::new(&mut headers);
-    if !parsed.parse(&head).is_ok_and(|status| status.is_complete()) {
-        return Err(INVALID_RESPONSE);
-    }
-    if parsed.code != Some(200) {
-        return Err(UNAVAILABLE);
-    }
-    let mut length = None;
-    let mut chunked = false;
-    for header in parsed.headers {
-        if header.name.eq_ignore_ascii_case("Content-Length") {
-            if length.is_some() {
-                return Err(INVALID_RESPONSE);
-            }
-            length = Some(
-                std::str::from_utf8(header.value)
-                    .ok()
-                    .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|&value| value <= MAX_HEALTH_BODY)
-                    .ok_or(INVALID_RESPONSE)?,
-            );
+        let body =
+            read_body_limited(&mut reader, head.length, head.chunked, MAX_HEALTH_BODY).await?;
+        let health: Health = serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE)?;
+        if health.status != "ok" {
+            return Err(UNAVAILABLE);
         }
-        if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
-            if chunked || !header.value.eq_ignore_ascii_case(b"chunked") {
-                return Err(INVALID_RESPONSE);
-            }
-            chunked = true;
-        }
-    }
-    match (chunked, length) {
-        (true, None) => read_chunks(&mut response).await,
-        (true, Some(_)) => Err(INVALID_RESPONSE),
-        (false, Some(length)) => {
-            let mut body = vec![0; length];
-            response
-                .read_exact(&mut body)
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-            Ok(body)
-        }
-        (false, None) => {
-            let mut body = Vec::new();
-            response
-                .take((MAX_HEALTH_BODY + 1) as u64)
-                .read_to_end(&mut body)
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-            if body.len() > MAX_HEALTH_BODY {
-                return Err(INVALID_RESPONSE);
-            }
-            Ok(body)
-        }
-    }
+        Ok(format!(
+            "OK {} {} {} {}\n",
+            started.elapsed().as_millis(),
+            health.protocol_version,
+            u8::from(health.requires_password),
+            u8::from(health.spectate_enabled)
+        ))
+    })
+    .await
+    .unwrap_or(Err(TIMEOUT));
+    let reason = match &result {
+        Err(code) => *code,
+        Ok(reply) if reply.starts_with("ERR ") => "HTTP_STATUS",
+        Ok(_) => "OK",
+    };
+    log_target(
+        "HealthCheck",
+        &endpoint,
+        Some(address),
+        &format!(
+            " status={status} rtt_ms={} reason={reason}",
+            started.elapsed().as_millis()
+        ),
+    );
+    result
 }
 
-async fn read_chunks(response: &mut (impl AsyncBufRead + Unpin)) -> Result<Vec<u8>, Code> {
-    let mut body = Vec::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        response
-            .read_until(b'\n', &mut line)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        let Ok(httparse::Status::Complete((_, size))) = httparse::parse_chunk_size(&line) else {
-            return Err(INVALID_RESPONSE);
-        };
-        if size > (MAX_HEALTH_BODY - body.len()) as u64 {
-            return Err(INVALID_RESPONSE);
-        }
-        if size == 0 {
-            loop {
-                line.clear();
-                response
-                    .read_until(b'\n', &mut line)
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
-                if !line.ends_with(b"\r\n") {
-                    return Err(INVALID_RESPONSE);
-                }
-                if line == b"\r\n" {
-                    return Ok(body);
-                }
-            }
-        }
-        let start = body.len();
-        body.resize(start + size as usize, 0);
-        response
-            .read_exact(&mut body[start..])
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        let mut ending = [0; 2];
-        response
-            .read_exact(&mut ending)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if ending != *b"\r\n" {
-            return Err(INVALID_RESPONSE);
-        }
-    }
-}
-
-async fn fetch_list(address: &Url, password: Option<&str>) -> Result<String, Code> {
+async fn fetch_list(address: &Endpoint, password: Option<&str>) -> Result<String, Code> {
     let (mut ws, _) = open_game(address, password, true).await?;
     send(&mut ws, Request::List).await?;
     match receive(&mut ws).await? {
@@ -590,7 +653,7 @@ async fn classify_local_network(address: &Url) -> Result<String, Code> {
 }
 
 impl Query {
-    fn failure(code: Code) -> Self {
+    pub(super) fn failure(code: Code) -> Self {
         Self {
             result: None,
             ready: Some(error_line(code)),
@@ -598,20 +661,38 @@ impl Query {
         }
     }
 
-    fn start(address: Url, password: Option<String>, operation: QueryOperation) -> Result<Self, Code> {
+    fn start(
+        address: Endpoint,
+        password: Option<String>,
+        operation: QueryOperation,
+    ) -> Result<Self, Code> {
         static QUERY_SLOTS: Semaphore = Semaphore::const_new(8);
-        let (sender, result) = oneshot::channel();
-        let task = runtime()?.spawn(async move {
+        Self::spawn(async move {
             let query = async {
                 let _permit = QUERY_SLOTS.acquire().await.map_err(|_| UNAVAILABLE)?;
                 match operation {
                     QueryOperation::Health => fetch_health(&address).await,
                     QueryOperation::Rooms => fetch_list(&address, password.as_deref()).await,
-                    QueryOperation::LocalNetwork => classify_local_network(&address).await,
+                    QueryOperation::LocalNetwork => {
+                        let status = classify_local_network(&address.http).await?;
+                        if status == "PUBLIC\n" && address.ws.origin() != address.http.origin() {
+                            classify_local_network(&address.ws).await
+                        } else {
+                            Ok(status)
+                        }
+                    }
                 }
             };
-            let reply = timeout(QUERY_TIMEOUT, query).await.unwrap_or(Err(TIMEOUT));
-            let _ = sender.send(reply.unwrap_or_else(error_line));
+            timeout(QUERY_TIMEOUT, query).await.unwrap_or(Err(TIMEOUT))
+        })
+    }
+
+    pub(super) fn spawn(
+        query: impl Future<Output = Result<String, Code>> + Send + 'static,
+    ) -> Result<Self, Code> {
+        let (sender, result) = oneshot::channel();
+        let task = runtime()?.spawn(async move {
+            let _ = sender.send(query.await.unwrap_or_else(error_line));
         });
         Ok(Self {
             result: Some(result),
@@ -631,7 +712,7 @@ impl Drop for Query {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pvz_online_query_open(
-    address: *const c_char,
+    endpoint: *const EndpointInput,
     password: *const c_char,
     allow_insecure: bool,
     op: u8,
@@ -644,7 +725,7 @@ pub unsafe extern "C" fn pvz_online_query_open(
             _ => return Err("INVALID"),
         };
         // The caller supplies NUL-terminated strings for the duration of this call.
-        let address = unsafe { address_from_c(address, allow_insecure) }?;
+        let address = unsafe { endpoint_from_c(endpoint, allow_insecure) }?;
         let password = if op == 1 {
             unsafe { password_from_c(password) }?
         } else {

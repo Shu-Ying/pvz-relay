@@ -19,12 +19,13 @@ use tokio_tungstenite::{
 };
 
 use crate::spectate_wire::{MAX_FRAGMENT, MAX_FRAGMENTS};
+use crate::room_service::{PLAYER_SEATS, VIEWER_SEATS};
 
 use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget};
 
 pub(super) const FRAME_HEADER: usize = 18;
 pub(super) const MAX_PAYLOAD: usize = MAX_FRAGMENT * MAX_FRAGMENTS;
-const SEATS: usize = 4;
+const SEATS: usize = VIEWER_SEATS;
 const TICKET_TTL: Duration = Duration::from_secs(10);
 const BIND_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -48,10 +49,11 @@ pub(super) struct Limits {
 
 impl Limits {
     pub fn max_frame_bytes(self) -> usize {
-        self.publisher_bytes
-            .min(self.viewer_bytes.saturating_sub(FRAME_HEADER as u64))
-            .min(self.global_bytes.saturating_sub(FRAME_HEADER as u64))
-            .min(MAX_PAYLOAD as u64) as usize
+        [(self.publisher_bytes, 0), (self.viewer_bytes, FRAME_HEADER), (self.global_bytes, FRAME_HEADER)]
+            .into_iter()
+            .filter(|(rate, _)| *rate != 0)
+            .map(|(rate, header)| rate.saturating_sub(header as u64))
+            .fold(MAX_PAYLOAD as u64, u64::min) as usize
     }
 }
 
@@ -270,7 +272,7 @@ impl Session {
     fn watch(&self, seat: u8, generation: u32) -> bool {
         let target = match usize::from(seat) {
             0 => None,
-            seat if seat <= SEATS && seat - 1 != self.ticket.seat && generation != 0 => {
+            seat if seat <= PLAYER_SEATS && seat - 1 != self.ticket.seat && generation != 0 => {
                 Some((seat - 1, generation))
             }
             _ => return false,
@@ -295,6 +297,9 @@ impl Session {
         let mut room = self.ticket.hub.room.lock().unwrap();
         let attendance = *self.ticket.hub.attendance.borrow();
         let source = self.ticket.seat;
+        if source >= PLAYER_SEATS {
+            return;
+        }
         if !room.participants[source].as_ref().is_some_and(|member| {
             member.id == self.id && member.matches(source, attendance) && *member.demand.borrow()
         }) {
@@ -456,34 +461,40 @@ async fn read_side(
         limits.max_frame_bytes(),
         Instant::now(),
     );
-    let period = Duration::from_nanos(1_000_000_000_u64.div_ceil(limits.publisher_fps.into()));
-    let mut next_frame = Instant::now();
-    let mut window = next_frame;
-    let mut count = 0;
+    // Allow one frame of scheduling jitter without lowering the sustained limit.
+    let mut frames = Bucket::new(u64::from(limits.publisher_fps), 2, Instant::now());
+    let mut window = Instant::now();
+    let mut total_count = 0usize;
+    let mut control_count = 0usize;
     while let Ok(Some(Ok(frame))) = timeout(IDLE_TIMEOUT, reader.next()).await {
         let now = Instant::now();
-        if now.duration_since(window) >= Duration::from_secs(1) {
+        if now.saturating_duration_since(window) >= Duration::from_secs(1) {
             window = now;
-            count = 0;
+            total_count = 0;
+            control_count = 0;
         }
-        count += 1;
-        if count > 128 {
+        total_count += 1;
+        if total_count > 512 {
             return;
         }
         match frame {
             Message::Binary(payload) => {
-                if now >= next_frame
-                    && !payload.is_empty()
+                if !payload.is_empty()
                     && payload.len() <= limits.max_frame_bytes()
                     && *session.demand.borrow()
                     && budget.allows(payload.len(), now)
+                    && frames.allows(1, now)
                 {
                     budget.take(payload.len());
-                    next_frame = now + period;
+                    frames.take(1);
                     session.publish(payload);
                 }
             }
             Message::Text(text) if text.len() <= 512 => {
+                control_count += 1;
+                if control_count > 64 {
+                    return;
+                }
                 let Ok(Request::Watch { seat, generation }) = serde_json::from_str(&text) else {
                     return;
                 };
@@ -491,7 +502,13 @@ async fn read_side(
                     return;
                 }
             }
-            Message::Ping(_) => flush.notify_one(),
+            Message::Ping(_) => {
+                control_count += 1;
+                if control_count > 64 {
+                    return;
+                }
+                flush.notify_one();
+            }
             Message::Pong(_) => {}
             _ => return,
         }
@@ -618,7 +635,7 @@ mod tests {
         let hub = Arc::new(Hub::new());
         hub.set_attendance(Attendance {
             match_id: 7,
-            players: [Some(1), Some(2), Some(3), None],
+            players: [Some(1), Some(2), None, None, Some(3), None],
         });
         let now = Instant::now();
         let attach = |game, side| {
@@ -650,7 +667,7 @@ mod tests {
         let hub = Arc::new(Hub::new());
         hub.set_attendance(Attendance {
             match_id: 7,
-            players: [Some(1), None, None, None],
+            players: [Some(1), None, None, None, None, None],
         });
         let now = Instant::now();
         assert!(service.issue(Arc::clone(&hub), 2, 7, now).is_none());
@@ -664,7 +681,7 @@ mod tests {
         let replaced = service.issue(Arc::clone(&hub), 1, 7, now).unwrap();
         hub.set_attendance(Attendance {
             match_id: 7,
-            players: [Some(3), None, None, None],
+            players: [Some(3), None, None, None, None, None],
         });
         assert!(service.claim(&replaced, now).is_none());
     }

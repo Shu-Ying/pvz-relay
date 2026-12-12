@@ -91,7 +91,7 @@
 
 `KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 0–32。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部回执后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算。下一条上报的僵尸编号或防具经验无效时，服务端推进序号并返回 `KILLSKIPPED sequence`，该条不计经验。遇到跳号时返回 `KILLRESYNC sequence expected`，客户端按期望序号重排未确认的队列。序号为 `0` 时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
-对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress lightning_min_ms lightning_max_ms lightning_flash_ms lightning_local_flash_ms snow_ticks_left snow_slide_columns`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–4 依次对应 Day、Night、Pool、Fog、Roof。`is_lightning` 在 `active_mutator_id=lightning_night` 时为 1。闪电的四项参数为闪电间隔下限、间隔上限、全队闪光时长和本地闪光时长，单位为毫秒。下雪溜冰使用天气事件序号、剩余雪刻和滑坡位掩码。每次雪停，服务端固定从第 1–9 列选出三个不同列。上家通过 `M match SNOWSTACK event column payload` 上报每列底行的整格植物状态，空格为 `-`。服务端按天气事件、来源座位和列去重，向下家同步 `SNOWSTACK event source column payload`。植物记录在原字段后追加战斗进度，Rust 服务端原样中转。下家整格落地或因无可落脚格、墓碑等原因销毁后回传 `M match ACKSNOW event source column`，上家通过 `SNOWSENT event column` 停止重发。`full_pool` 固定下发 `map_id=2` 和 `rows=6`，客户端将六行全部布置成水路。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，按关序归一化。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
+对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress lightning_min_ms lightning_max_ms lightning_flash_ms lightning_local_flash_ms snow_ticks_left snow_slide_columns`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–4 依次对应 Day、Night、Pool、Fog、Roof。`is_lightning` 在 `active_mutator_id=lightning_night` 时为 1。闪电的四项参数为闪电间隔下限、间隔上限、全队闪光时长和本地闪光时长，单位为毫秒。下雪溜冰使用天气事件序号、剩余雪刻和滑坡位掩码。每次雪停，服务端固定从第 1–9 列选出三个不同列。上家通过 `M match SNOWSTACK event column payload` 上报每列底行的整格植物状态，空格为 `-`。服务端按天气事件、来源座位和列去重，向下家同步 `SNOWSTACK event source column payload`。植物记录在原字段后追加战斗进度，Rust 服务端原样中转。下家整格落地或因无可落脚格、墓碑等原因销毁后回传 `M match ACKSNOW event source column`，上家通过 `SNOWSENT event column` 停止重发。雪停时 `STAGE` 末尾的 `SNOWROUTE upstream downstream` 表示本轮仍在交接的相邻座位。单条交接全部确认、任一端离场或全员在线且未暂停的交接时间达到 15 秒时，该方向恢复为 0。客户端清理对应方向的等待和重发状态。服务端不再投递已取消的交接，迟到重发不能重开交接。服务端保留交接期间收到的有效清场报告，在全部交接确认、取消或超时后重新判断胜利。顶部格子仅在滑动动画期间预留。客户端按同轮剩余雪刻越过的整秒边界累计冰元素，最后一次脉冲在滑动前结算。`full_pool` 固定下发 `map_id=2` 和 `rows=6`，客户端将六行全部布置成水路。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，按关序归一化。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
 
 `giant_toss_arena` 表示巨人军团。热更配置的 `minStage` 与 `maxStage` 对应房间下发的关卡序号，仍受通用词条的末关排除规则约束。混编波的每组随从紧跟一只巨人，客户端将整组放在同一陆地行；剩余普通僵尸排在所有混编组之后。选卡预览复用 `LOADOUT`，最后一个植物条目是锁定植物，观察端将它显示在最末槽。三叶草可向上家传送本关投出的普通、路障和铁桶僵尸，沿用原有的吹飞列号。
 
@@ -137,10 +137,16 @@
 | `M match_id PYRODAMAGE epoch from_seat breach_seq seed owner_seat cumulative [reaction target]` | 上报接力后火毒持续伤害实际扣除的本体和防具耐久。携带火毒到达时，按接力回执中的剩余时间和伤害余数校验累计值。在接收端触发新反应时，使用来源单位的接力回执，追加反应编号和受伤单位编号，并按该次反应累加、去重。 |
 | `M match_id ICEDAMAGE epoch owner_seat cast_seq cumulative` | 以上游施放标识上报原施放者在本草坪造成的远程寒冰菇伤害。 |
 | `M match_id DAMAGEDONE epoch cumulative` | 失败后提交本地最终伤害并确认统计收尾。 |
-| `M match_id BOSS_DMG seq amount action_seq` | 上报本草坪对僵王造成的伤害。`seq` 按座位单调递增去重；`action_seq` 归属当前动作序号，用于限制单次低头伤上限并忽略过期低头在途伤害。 |
-| `M match_id BOSS_INT action_seq` | 上报用相反属性元素打断僵王低头吐球，`action_seq` 须匹配服务端当前 `HeadDown` 动作序号。 |
+| `M match_id BOSS_DMG seq amount action_seq` | 每座位按序发送，一次只等待一个批次。未确认时重发原序号和原内容。伤害归属最近一次低头，抬头后的持续伤害和在途伤害共用该次剩余额度。下一次低头开始后，旧批次只确认，不扣血。 |
+| `M match_id BOSS_INT action_seq total` | 本座位在本次低头期间累计的反属性打断点数。服务端按座位取最大值再求和。仅在第 2、3 阶段、动作编号匹配且剩余时间大于 3500 毫秒时受理。 |
 
-僵王关卡在 `SYNC` 中额外下发 `BOSS match_id active max_hp hp phase action action_seq action_row action_col is_fire action_remaining_ms hijack_mutator hijack_remaining_ms bg_wave_seq bg_surge_seq`（共 15 个字段）：`active` 与 `is_fire` 为 `0/1`，`phase` 为 `1..=3`，`action` 为 `0..=6`（空闲、低头、放怪、踩踏、蹦极、扔房车、死亡），无阶段变体劫持时 `hijack_mutator` 为 `-`。
+僵王关卡在 `SYNC` 中额外下发以下 22 个字段，客户端与房间服务需配套更新。
+
+`BOSS match_id active max_hp hp phase action action_seq action_row action_col is_fire action_remaining_ms hijack_mutator hijack_remaining_ms bg_wave_seq bg_surge_seq ack applied kill_seq kill_offset p1_waves p2_waves p2_surges`
+
+- `active` 与 `is_fire` 为 `0/1`，`phase` 为 `1..=3`，`action` 为 `0..=6`（空闲、低头、放怪、踩踏、蹦极、扔房车、死亡），无阶段变体劫持时 `hijack_mutator` 为 `-`。
+- `ack` 和 `applied` 是本座位最近确认的伤害批次及实际扣血量。只有击杀座位收到非零的 `kill_seq` 和 `kill_offset`，表示致命批次和该批次内扣完剩余生命所需的累计伤害。服务端直接发放一次经验，客户端按命中顺序定位植物，普通 `KILL` 不再给僵王发经验。
+- `p1_waves`、`p2_waves`、`p2_surges` 分别记录第一、第二阶段结束时累计的普通波次序号和第二阶段结束时累计的狂潮序号。未结束的阶段填 0。客户端按序号补齐遗漏波次，死亡后停止补波并等待本地清场完成再发 `CLEAR`。
 
 ## V4 队友观战
 

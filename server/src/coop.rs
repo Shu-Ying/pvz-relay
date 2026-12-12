@@ -531,7 +531,7 @@ impl Session {
         &self,
         bytes: usize,
         now: Instant,
-        rate: usize,
+        rate: u64,
         global: impl FnOnce() -> bool,
     ) -> bool {
         if self.endpoint.role != Role::P2 || self.endpoint.channel != Channel::Frame {
@@ -545,19 +545,18 @@ impl Session {
         {
             return false;
         }
+        if rate == 0 {
+            return global();
+        }
         let window = &mut state.frame_egress[self.endpoint.seat];
         while window
             .front()
-            .is_some_and(|(sent, _)| now.duration_since(*sent) >= Duration::from_secs(1))
+            .is_some_and(|(sent, _)| now.saturating_duration_since(*sent) >= Duration::from_secs(1))
         {
             window.pop_front();
         }
-        if window
-            .back()
-            .is_some_and(|(sent, _)| now.duration_since(*sent) < Duration::from_millis(40))
-            || bytes + window.iter().map(|(_, size)| size).sum::<usize>() > rate
-            || !global()
-        {
+        let used = window.iter().map(|(_, size)| *size as u64).sum::<u64>();
+        if (bytes as u64) > rate.saturating_sub(used) || !global() {
             return false;
         }
         window.push_back((now, bytes));
@@ -654,6 +653,13 @@ impl Session {
                             && receiver.seat == endpoint.seat
                             && receiver.role != Role::P1
                             && ((!stats_snapshot && header.kind != Kind::InputAck) || receiver.role == Role::P2)
+                            && (header.kind != Kind::DualHudState
+                                || match header.cmd_seq {
+                                    0 => true,
+                                    1 => receiver.role == Role::P2,
+                                    2 => receiver.role == Role::Spectator,
+                                    _ => false,
+                                })
                     })
                     .collect();
                 for receiver in recipients {
@@ -989,7 +995,11 @@ mod tests {
         hub.update(1, roster(2), now);
         let first = connect(&hub, 2, Role::P2, Channel::Frame, 1, now);
         let rate = 96 * 1024;
-        for offset in [0, 40, 80] {
+        for _ in 0..60 {
+            assert!(first.try_frame_egress(MAX_FRAME + 4, now, 0, || true));
+        }
+        assert!(!first.try_frame_egress(1, now, 0, || false));
+        for offset in [0, 16, 32] {
             assert!(first.try_frame_egress(
                 32 * 1024,
                 now + Duration::from_millis(offset),

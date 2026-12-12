@@ -7,11 +7,11 @@ use tokio::{
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_tungstenite::tungstenite::{Bytes, Message};
-use url::Url;
+
 
 use super::{
     net::{
-        Code, INVALID_RESPONSE, ServerSocket, TIMEOUT, UNAVAILABLE, open_websocket, read_frame,
+        Code, Endpoint, INVALID_RESPONSE, ServerSocket, TIMEOUT, UNAVAILABLE, open_websocket, read_frame,
         read_message, send, send_message,
     },
     peer::Peer,
@@ -96,7 +96,7 @@ struct Limits {
 
 impl Limits {
     fn new(bytes_per_sec: u64, fps: u32, frame_bytes: usize) -> Self {
-        if bytes_per_sec == 0 || fps == 0 || frame_bytes == 0 {
+        if fps == 0 || frame_bytes == 0 {
             return Self::default();
         }
         Self {
@@ -108,9 +108,11 @@ impl Limits {
 
     fn interval(self, bytes: usize) -> Duration {
         const NANOS_PER_SECOND: u64 = 1_000_000_000;
-        let bytes_interval = (bytes as u64 * NANOS_PER_SECOND).div_ceil(self.bytes_per_sec);
-        let frame_interval = NANOS_PER_SECOND.div_ceil(u64::from(self.fps));
-        Duration::from_nanos(bytes_interval.max(frame_interval))
+        // The game samples at the negotiated FPS; this socket only paces explicit byte budgets.
+        if self.bytes_per_sec == 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_nanos((bytes as u64 * NANOS_PER_SECOND).div_ceil(self.bytes_per_sec))
     }
 }
 
@@ -241,7 +243,7 @@ impl Spectate {
         }
     }
 
-    pub(super) async fn run(&self, address: &Url, tickets: mpsc::Sender<TicketRequest>) {
+    pub(super) async fn run(&self, address: &Endpoint, tickets: mpsc::Sender<TicketRequest>) {
         let mut desire = self.desire.subscribe();
         loop {
             let session = desire.borrow_and_update().session;
@@ -268,7 +270,7 @@ impl Spectate {
     // Each retry needs a new ticket because the server consumes it on bind.
     async fn run_match(
         &self,
-        address: &Url,
+        address: &Endpoint,
         tickets: &mpsc::Sender<TicketRequest>,
         session: Session,
     ) {
@@ -350,7 +352,7 @@ fn matches_download(desired: Desire, frame: &[u8]) -> bool {
 }
 
 async fn connect(
-    address: &Url,
+    address: &Endpoint,
     tickets: &mpsc::Sender<TicketRequest>,
     match_id: u64,
 ) -> Result<ServerSocket, Code> {
@@ -369,7 +371,7 @@ async fn connect(
         .map_err(|_| TIMEOUT)?
 }
 
-async fn bind(address: &Url, ticket: &str) -> Result<ServerSocket, Code> {
+async fn bind(address: &Endpoint, ticket: &str) -> Result<ServerSocket, Code> {
     let mut socket = open_websocket(address, "/spectate", HEADER_BYTES + PAYLOAD_LIMIT).await?;
     send(
         &mut socket,

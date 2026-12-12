@@ -24,7 +24,7 @@ use url::{Position, Url};
 
 use super::{
     net::{Code, INVALID_RESPONSE, Socket, TIMEOUT, UNAVAILABLE, connect, error_line, runtime},
-    settings::DEFAULT_SERVER,
+    settings::METADATA_ORIGIN,
 };
 
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -305,7 +305,7 @@ impl Drop for UpdateCheck {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pvz_online_update_check_open() -> *mut UpdateCheck {
-    let check = Url::parse(DEFAULT_SERVER)
+    let check = Url::parse(METADATA_ORIGIN)
         .map_err(|_| UNAVAILABLE)
         .and_then(UpdateCheck::start);
     Box::into_raw(Box::new(check.unwrap_or_else(UpdateCheck::failure)))

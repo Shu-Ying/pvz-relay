@@ -1,0 +1,10 @@
+{
+  "bind": "0.0.0.0:8765",
+  "spectate_enabled": true,
+  "coop_enabled": true,
+  "spectate_publish_max_fps": 60,
+  "spectate_publish_bytes_per_sec": 0,
+  "spectate_per_viewer_bytes_per_sec": 0,
+  "spectate_global_bytes_per_sec": 0,
+  "coop_pair_bytes_per_sec": 0
+}

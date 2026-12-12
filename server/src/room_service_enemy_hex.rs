@@ -52,6 +52,7 @@ pub(super) struct EnemyHexVote {
     tier: usize,
     candidates: [&'static str; 2],
     votes: [Option<usize>; 4],
+    partner_votes: [Option<usize>; 4],
     deadline: Instant,
     selected: Option<usize>,
 }
@@ -92,6 +93,19 @@ impl RoomState {
         id: &str,
         now: Instant,
     ) -> Result<(), RoomError> {
+        self.cast_enemy_hex_for_player(seat, id, now, false)
+    }
+
+    pub(super) fn cast_enemy_hex_for_player(
+        &mut self,
+        seat: SeatId,
+        id: &str,
+        now: Instant,
+        is_partner: bool,
+    ) -> Result<(), RoomError> {
+        if self.phase != Phase::Choosing {
+            return Err("STARTED");
+        }
         if !self.member(seat).enemy_hex_ready {
             return Err("READY");
         }
@@ -109,7 +123,8 @@ impl RoomState {
         if vote.selected.is_some() {
             return Ok(());
         }
-        vote.votes[seat - 1] = Some(choice);
+        let votes = if is_partner { &mut vote.partner_votes } else { &mut vote.votes };
+        votes[seat - 1] = Some(choice);
         self.tick_enemy_hex(now);
         Ok(())
     }
@@ -157,22 +172,34 @@ impl RoomState {
                 tier,
                 candidates,
                 votes: [None; 4],
+                partner_votes: [None; 4],
                 deadline: now + Duration::from_millis(VOTE_MS),
                 selected: None,
             });
         }
 
         let vote = run.enemy_hex_vote.as_mut().expect("vote started");
+        let partner_online = |member: &Member| {
+            member.partner.as_ref().is_some_and(|partner| partner.online() && partner.coop_capable)
+        };
         if vote.selected.is_some()
             || (now < vote.deadline
                 && (online.is_empty()
-                    || online.iter().any(|(index, _)| vote.votes[*index].is_none())))
+                    || online.iter().any(|(index, member)| {
+                        vote.votes[*index].is_none() || (partner_online(member) && vote.partner_votes[*index].is_none())
+                    })))
         {
             return;
         }
         let mut totals = [0; 2];
-        for (index, _) in online {
-            if let Some(choice) = vote.votes[index] {
+        for (index, member) in online {
+            let primary = vote.votes[index];
+            let partner = if partner_online(member) { vote.partner_votes[index] } else { None };
+            let choice = match (primary, partner) {
+                (Some(a), Some(b)) if a != b => Some(if rand::random() { a } else { b }),
+                _ => primary.or(partner),
+            };
+            if let Some(choice) = choice {
                 totals[choice] += 1;
             }
         }
@@ -193,7 +220,7 @@ impl RoomState {
         }
     }
 
-    pub(super) fn append_enemy_hexes(&self, seat: SeatId, now: Instant, reply: &mut String) {
+    pub(super) fn append_enemy_hexes(&self, seat: SeatId, is_partner: bool, now: Instant, reply: &mut String) {
         let Some(run) = &self.run else { return };
         if let Some(tier) = run.enemy_hex_tier {
             writeln!(
@@ -220,9 +247,8 @@ impl RoomState {
             .expect("string writer");
             write!(reply, "ENEMY_HEX_VOTE_UPDATE {}", self.match_id).expect("string writer");
             for (index, choice) in vote.votes.iter().enumerate() {
-                if let Some(choice) =
-                    choice.filter(|_| self.members[index].as_ref().is_some_and(Member::online))
-                {
+                let choice = if index + 1 == seat && is_partner { vote.partner_votes[index] } else { *choice };
+                if let Some(choice) = choice.filter(|_| self.members[index].as_ref().is_some_and(Member::online)) {
                     write!(reply, " {}:{}", index + 1, vote.candidates[choice])
                         .expect("string writer");
                 }

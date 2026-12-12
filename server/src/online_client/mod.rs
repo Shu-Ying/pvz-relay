@@ -1,6 +1,7 @@
 mod coop;
 mod game_config;
 mod net;
+mod directory;
 mod peer;
 mod settings;
 mod spectate;

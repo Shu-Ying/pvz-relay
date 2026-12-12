@@ -18,6 +18,8 @@ hd_override/
 *.apk
 *.aab
 relay-servers.json
+/push-game-config.ps1
+/push-pvz-server.ps1
 
 # Android signing credentials
 keystore.properties
@@ -25,3 +27,7 @@ keystore.properties
 *.keystore
 *.p12
 *.pfx
+
+# Downloaded official node directory and temporary cache writes
+relay-official-servers-cache.json
+relay-official-servers-cache.*.tmp

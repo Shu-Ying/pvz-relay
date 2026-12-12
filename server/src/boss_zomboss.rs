@@ -34,7 +34,8 @@ pub struct BossConfig {
     pub bg_interval_ms: [u64; 3],
     pub surge_enabled: bool,
     pub surge_on_phase_change: bool,
-    pub surge_interval_ms: u64,
+    pub surge_interval_ms: [u64; 2],
+    pub interrupt_threshold: u32,
 }
 
 impl BossConfig {
@@ -73,7 +74,14 @@ impl BossConfig {
         let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"], 7.5, 1.0, 60.0) * 1000.0).round() as u64;
         let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "2", "intervalSec"], 6.0, 1.0, 60.0) * 1000.0).round() as u64;
         let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "3", "intervalSec"], 4.5, 1.0, 60.0) * 1000.0).round() as u64;
-        let surge_interval_ms = (config.float(&["boss_zomboss", "backgroundSpawner", "surge", "periodicIntervalSecInP2P3"], 25.0, 5.0, 120.0) * 1000.0).round() as u64;
+        let interval = |key: &str, default: f32| {
+            let legacy = config.float(
+                &["boss_zomboss", "backgroundSpawner", "surge", "periodicIntervalSecInP2P3"],
+                default, 5.0, 120.0,
+            );
+            let seconds = config.float(&["boss_zomboss", "backgroundSpawner", "surge", key], legacy, 5.0, 120.0);
+            (seconds * 1000.0).round() as u64
+        };
         Self {
             enabled: config.boolean(&["boss_zomboss", "enabled"], true),
             base_hp: config.int(&["zombie_health", "25"], 180000, 1000, 1_000_000) as u32,
@@ -94,7 +102,8 @@ impl BossConfig {
             bg_interval_ms: [bg_p1, bg_p2, bg_p3],
             surge_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "enabled"], true),
             surge_on_phase_change: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "triggerOnPhaseChange"], true),
-            surge_interval_ms,
+            surge_interval_ms: [interval("periodicIntervalSecInP2", 30.0), interval("periodicIntervalSecInP3", 22.0)],
+            interrupt_threshold: config.int(&["boss_zomboss", "iceFireBallElementInterruptThreshold"], 100, 1, 1000) as u32,
         }
     }
 }
@@ -120,7 +129,11 @@ pub struct BossState {
     pub bg_wave_seq: u64,
     pub bg_surge_cooldown_ms: u64,
     pub bg_surge_seq: u64,
-    pub dmg_seqs: BTreeMap<usize, u64>,
+    pub interrupt_totals: BTreeMap<usize, u32>,
+    pub killing_hit: Option<(usize, u64, u32)>,
+    // Cumulative sequence boundaries let a lagging board replay each wave in its original phase.
+    pub phase_ends: [u64; 3],
+    damage_receipts: BTreeMap<usize, (u64, u32)>,
 }
 
 impl BossState {
@@ -133,7 +146,7 @@ impl BossState {
         .round()
         .max(1000.0) as u32;
         let bg_cooldown_ms = boss_cfg.bg_interval_ms[0];
-        let bg_surge_cooldown_ms = boss_cfg.surge_interval_ms;
+        let bg_surge_cooldown_ms = boss_cfg.surge_interval_ms[0];
         Self {
             config: boss_cfg,
             max_hp,
@@ -154,7 +167,10 @@ impl BossState {
             bg_wave_seq: 0,
             bg_surge_cooldown_ms,
             bg_surge_seq: 0,
-            dmg_seqs: BTreeMap::new(),
+            interrupt_totals: BTreeMap::new(),
+            killing_hit: None,
+            phase_ends: [0; 3],
+            damage_receipts: BTreeMap::new(),
         }
     }
 
@@ -179,44 +195,41 @@ impl BossState {
         action_seq: u64,
         rng: &mut impl Rng,
     ) -> bool {
-        let last_seq = self.dmg_seqs.get(&seat).copied().unwrap_or(0);
+        let (last_seq, _) = self.damage_receipts.get(&seat).copied().unwrap_or_default();
         if seq <= last_seq {
             return false;
         }
-        self.dmg_seqs.insert(seat, seq);
+        self.damage_receipts.insert(seat, (seq, 0));
         if self.is_dead() || amount == 0 {
             return true;
         }
+        // Acknowledge stale reports without charging them to a later bend.
+        if action_seq == 0 || action_seq > self.action_seq || self.head_down_action_seq != Some(action_seq) {
+            return true;
+        }
         let cap = ((u64::from(self.max_hp) * u64::from(self.config.max_damage_percent_per_bend)) / 100).max(1) as u32;
-        let effective = if self.action == BossAction::HeadDown
-            || (self.head_down_action_seq == Some(action_seq) && action_seq > 0)
-        {
-            let remaining = cap.saturating_sub(self.head_down_damage);
-            let clamped = amount.min(remaining);
-            self.head_down_damage = self.head_down_damage.saturating_add(clamped);
-            if self.action == BossAction::HeadDown && self.head_down_damage >= cap && self.hp > clamped {
-                self.action = BossAction::Idle;
-                self.action_remaining_ms = 0;
-                self.action_cooldown_ms = if self.phase >= 3 { 1800 } else { 2800 };
-            }
-            clamped
-        } else if self.head_down_action_seq.is_some_and(|hd| action_seq < hd) {
-            // Stale in-flight damage from an earlier HeadDown round is ignored.
-            0
-        } else {
-            amount.min(cap)
-        };
+        let effective = amount.min(cap.saturating_sub(self.head_down_damage)).min(self.hp);
         if effective == 0 {
             return true;
         }
-        self.hp = self.hp.saturating_sub(effective);
+        self.damage_receipts.insert(seat, (seq, effective));
+        self.head_down_damage += effective;
+        self.hp -= effective;
+        if self.hp == 0 {
+            self.killing_hit = Some((seat, seq, effective));
+        } else if self.action == BossAction::HeadDown && self.head_down_damage >= cap {
+            self.end_bend();
+        }
         let prev_phase = self.phase;
         let ratio = self.hp as f32 / self.max_hp as f32;
         if self.phase == 1 && ratio <= self.config.p2_threshold {
+            self.phase_ends[0] = self.bg_wave_seq;
             self.phase = 2;
             self.trigger_hijack(rng);
         }
         if self.phase <= 2 && ratio <= self.config.p3_threshold {
+            self.phase_ends[1] = self.bg_wave_seq;
+            self.phase_ends[2] = self.bg_surge_seq;
             self.phase = 3;
             self.trigger_hijack(rng);
         }
@@ -226,25 +239,34 @@ impl BossState {
             self.action_remaining_ms = 0;
             self.hijack_remaining_ms = 0;
             self.hijack_mutator = "-".into();
-        } else if self.phase > prev_phase
-            && self.config.bg_spawner_enabled
-            && self.config.surge_enabled
-            && self.config.surge_on_phase_change
-        {
-            self.bg_surge_seq = self.bg_surge_seq.saturating_add(1);
-            self.bg_surge_cooldown_ms = self.config.surge_interval_ms;
+        } else if self.phase > prev_phase && self.config.bg_spawner_enabled && self.config.surge_enabled {
+            if self.config.surge_on_phase_change {
+                self.bg_surge_seq = self.bg_surge_seq.saturating_add(1);
+            }
+            self.bg_surge_cooldown_ms = self.config.surge_interval_ms[usize::from(self.phase - 2)];
         }
         true
     }
 
-    pub fn interrupt_head(&mut self, action_seq: u64) -> bool {
-        if self.action == BossAction::HeadDown && self.action_seq == action_seq && !self.is_dead() {
-            self.action = BossAction::Idle;
-            self.action_remaining_ms = 0;
-            self.action_cooldown_ms = if self.phase >= 3 { 1800 } else { 2800 };
-            return true;
+    fn end_bend(&mut self) {
+        self.action = BossAction::Idle;
+        self.action_remaining_ms = 0;
+        self.action_cooldown_ms = if self.phase >= 3 { 1800 } else { 2800 };
+    }
+
+    pub fn interrupt_head(&mut self, seat: usize, action_seq: u64, total: u32) -> bool {
+        if self.phase < 2 || self.action != BossAction::HeadDown || self.action_seq != action_seq
+            || self.action_remaining_ms <= 3500 || self.is_dead()
+        {
+            return false;
         }
-        false
+        let contribution = self.interrupt_totals.entry(seat).or_default();
+        *contribution = (*contribution).max(total.min(self.config.interrupt_threshold));
+        if self.interrupt_totals.values().sum::<u32>() < self.config.interrupt_threshold {
+            return false;
+        }
+        self.end_bend();
+        true
     }
 
     pub fn tick(&mut self, elapsed: Duration, _active_players: usize, rng: &mut impl Rng) {
@@ -263,15 +285,19 @@ impl BossState {
                 self.bg_cooldown_ms -= ms;
             } else {
                 let p_idx = usize::from(self.phase.clamp(1, 3) - 1);
-                self.bg_wave_seq = self.bg_wave_seq.saturating_add(1);
-                self.bg_cooldown_ms = self.config.bg_interval_ms[p_idx];
+                let interval = self.config.bg_interval_ms[p_idx];
+                let overdue = ms - self.bg_cooldown_ms;
+                self.bg_wave_seq = self.bg_wave_seq.saturating_add(1 + overdue / interval);
+                self.bg_cooldown_ms = interval - overdue % interval;
             }
             if self.config.surge_enabled && self.phase >= 2 {
                 if self.bg_surge_cooldown_ms > ms {
                     self.bg_surge_cooldown_ms -= ms;
                 } else {
-                    self.bg_surge_seq = self.bg_surge_seq.saturating_add(1);
-                    self.bg_surge_cooldown_ms = self.config.surge_interval_ms;
+                    let interval = self.config.surge_interval_ms[usize::from(self.phase - 2)];
+                    let overdue = ms - self.bg_surge_cooldown_ms;
+                    self.bg_surge_seq = self.bg_surge_seq.saturating_add(1 + overdue / interval);
+                    self.bg_surge_cooldown_ms = interval - overdue % interval;
                 }
             }
         }
@@ -333,6 +359,7 @@ impl BossState {
         self.action = next;
         match next {
             BossAction::HeadDown => {
+                self.interrupt_totals.clear();
                 self.head_down_damage = 0;
                 self.head_down_action_seq = Some(self.action_seq);
                 self.action_row = rng.random_range(0..5);
@@ -368,9 +395,12 @@ impl BossState {
         }
     }
 
-    pub fn sync_line(&self, match_id: u64) -> String {
+    pub fn sync_line(&self, match_id: u64, seat: usize) -> String {
+        let (ack, applied) = self.damage_receipts.get(&seat).copied().unwrap_or_default();
+        let (_, kill_seq, kill_offset) = self.killing_hit.filter(|hit| hit.0 == seat).unwrap_or_default();
+        let [p1, p2, surge2] = self.phase_ends;
         format!(
-            "BOSS {match_id} 1 {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "BOSS {match_id} 1 {} {} {} {} {} {} {} {} {} {} {} {} {} {ack} {applied} {kill_seq} {kill_offset} {p1} {p2} {surge2}",
             self.max_hp,
             self.hp,
             self.phase,

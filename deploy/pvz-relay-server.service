@@ -1,0 +1,15 @@
+[Unit]
+Description=PvZ Relay Server
+After=network.target
+
+[Service]
+Type=simple
+User=pvz-relay
+Group=pvz-relay
+WorkingDirectory=/opt/pvz-relay-server
+ExecStart=/opt/pvz-relay-server/pvz-relay-server
+Restart=always
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -301,11 +301,33 @@ fn join(room_id: &str, identity: &str, password: &str) -> Value {
     json!({"type":"join", "room_id":room_id, "room_password_hex":password, "identity":identity, "avatar":1, "player_name_hex":"6775657374"})
 }
 
+#[test]
+fn hosted_frame_bandwidth_defaults_to_unlimited() {
+    let settings = Settings::parse(br#"{"spectate_enabled":true}"#).unwrap();
+    let limits = settings.spectate.unwrap();
+    assert_eq!(settings.frame_budget_rate, 0);
+    assert_eq!(settings.coop_pair_rate, Some(0));
+    assert_eq!((limits.publisher_bytes, limits.viewer_bytes, limits.global_bytes), (0, 0, 0));
+    assert_eq!(limits.publisher_fps, 60);
+    assert_eq!(limits.max_frame_bytes(), crate::coop::MAX_FRAME);
+
+    let limited = Settings::parse(br#"{
+        "spectate_enabled":true,"spectate_publish_bytes_per_sec":12000,
+        "spectate_per_viewer_bytes_per_sec":10000,"spectate_global_bytes_per_sec":2097152,
+        "spectate_publish_max_fps":12,"coop_pair_bytes_per_sec":196608
+    }"#).unwrap();
+    let limits = limited.spectate.unwrap();
+    assert_eq!(limited.frame_budget_rate, 2097152);
+    assert_eq!(limited.coop_pair_rate, Some(196608));
+    assert_eq!(limits.max_frame_bytes(), 10000 - 18);
+    assert_eq!(limits.publisher_fps, 12);
+}
+
 #[tokio::test]
 async fn spectate_requires_a_live_game_ticket_and_keeps_game_requests_separate() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let settings = Settings::parse(br#"{"server_password":"server-secret","spectate_enabled":true,"spectate_publish_max_fps":12,"spectate_publish_bytes_per_sec":40000}"#).unwrap();
+    let settings = Settings::parse(br#"{"server_password":"server-secret","spectate_enabled":true}"#).unwrap();
     let task = tokio::spawn(super::serve(listener, settings));
     let game = format!("ws://{address}/game");
     let spectate = format!("ws://{address}/spectate");
@@ -363,8 +385,9 @@ async fn spectate_requires_a_live_game_ticket_and_keeps_game_requests_separate()
     let notice = publisher.next_message().await;
     let notice: Value = serde_json::from_str(notice.to_text().unwrap()).unwrap();
     assert_eq!(notice["type"], "publish");
-    assert_eq!(notice["max_fps"], 12);
-    assert_eq!(notice["max_bytes_per_sec"], 40000);
+    assert_eq!(notice["max_fps"], 60);
+    assert_eq!(notice["max_bytes_per_sec"], 0);
+    assert_eq!(notice["max_frame_bytes"], crate::coop::MAX_FRAME);
     publisher
         .0
         .send(Message::binary(b"lawn snapshot".to_vec()))
@@ -540,7 +563,7 @@ async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
     let room = created["room_id"].as_str().unwrap();
     assert_eq!(guest.request(join(room, "guest-coop", "7077")).await["type"], "joined");
     for peer in [&mut host, &mut guest] {
-        assert_eq!(peer.command("COOP_CAP 1 1").await, "COOP_CAPABLE 1 1\n");
+        assert_eq!(peer.command("COOP_CAP 1 2").await, "COOP_CAPABLE 1 2\n");
     }
     let roster = host.command("SYNC").await;
     let id = |seat: usize| roster.lines().find_map(|line| {

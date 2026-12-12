@@ -70,6 +70,39 @@ fn enemy_hex_vote_waits_for_rewards_allows_changes_and_persists() {
 }
 
 #[test]
+fn coop_partner_receives_enemy_hex_choices_and_votes_before_resolution() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+    for player in [1, 2] {
+        assert_eq!(command(&mut room, player, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+    start(&mut room, now, &[]);
+    room.run.as_mut().unwrap().stages = crate::stage::stages_for_difficulty(crate::stage::Difficulty::Fast).to_vec();
+    room.advance_to_next_stage(now);
+    room.advance_to_next_stage(now);
+    assert_eq!(command(&mut room, 1, "LOAD 3", now), "OK\n");
+    for slot in &mut room.member_mut(1).augments {
+        slot.draft.status = 3;
+    }
+    assert_eq!(command(&mut room, 1, "ENEMY_HEX_READY 3", now), "OK\n");
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.contains("STAGE 3 3 "));
+    let start = snapshot.lines().find(|line| line.starts_with("ENEMY_HEX_VOTE_START ")).unwrap();
+    let choice = start.split_whitespace().nth(4).unwrap();
+    let cast = format!("ENEMY_HEX_VOTE_CAST 3 {choice}");
+    assert_eq!(command(&mut room, 2, &cast, now), "OK\n");
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.contains(&format!("ENEMY_HEX_VOTE_UPDATE 3 1:{choice}\n")));
+    assert!(!snapshot.contains("ENEMY_HEX_VOTE_RESULT"));
+    assert_eq!(command(&mut room, 1, &cast, now), "OK\n");
+    for player in [1, 2] {
+        assert!(command(&mut room, player, "SYNC", now).contains(&format!("ENEMY_HEX_VOTE_RESULT 3 {choice} {choice}\n")));
+    }
+}
+
+#[test]
 fn enemy_hex_vote_excludes_multiplayer_hexes_and_times_out_without_votes() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     start(&mut room, now, &[]);
@@ -113,6 +146,12 @@ fn snow_stack_routes_to_next_seat_and_deduplicates_retries() {
     let run = room.run.as_mut().unwrap();
     assert_eq!(run.mutators.active_mutator_id(), Some(crate::stage::SNOW_SKATING));
     run.lightning_seq = 1;
+    run.snow_ticks = 1;
+    run.last_lightning_tick = Some(now);
+    run.lightning_remaining = Duration::ZERO;
+    room.tick_stage_weather(now);
+    let run = room.run.as_mut().unwrap();
+    assert_eq!(run.snow_routes, vec![(1, 2), (2, 3)]);
     run.snow_columns = (1 << 0) | (1 << 4) | (1 << 8);
 
     let match_id = room.match_id;
@@ -126,6 +165,102 @@ fn snow_stack_routes_to_next_seat_and_deduplicates_retries() {
     assert_eq!(command(&mut room, 2, &ack, now), "OK\n");
     assert!(!command(&mut room, 2, "SYNC", now).contains("SNOWSTACK 1 1 8"));
     assert!(command(&mut room, 1, "SYNC", now).contains("SNOWSENT 1 8"));
+    assert!(command(&mut room, 3, "SYNC", now).contains(" SNOWROUTE 2 0\n"));
+
+    // The middle seat leaves after one column was accepted but before the others arrive.
+    let late = format!("M {match_id} SNOWSTACK 1 4 {payload}");
+    assert_eq!(command(&mut room, 2, &late, now), "OK\n");
+    room.leave(2, now);
+    assert_eq!(command(&mut room, 1, &late, now), "OK\n");
+    assert_eq!(command(&mut room, 1, &send, now), "OK\n");
+    for token in [1, 3] {
+        let snapshot = command(&mut room, token, "SYNC", now);
+        assert!(snapshot.contains(" SNOWROUTE 0 0\n"));
+        assert!(!snapshot.contains("SNOWSTACK "));
+    }
+    // Neither a missing submission nor an unacknowledged delivery may stall the next storm.
+    room.run.as_mut().unwrap().lightning_remaining = Duration::ZERO;
+    room.tick_stage_weather(now);
+    assert_eq!(room.run.as_ref().unwrap().lightning_seq, 2);
+    room.run.as_mut().unwrap().lightning_remaining = Duration::ZERO;
+    room.tick_stage_weather(now);
+    assert_eq!(room.run.as_ref().unwrap().snow_routes, vec![(1, 3)]);
+    assert!(command(&mut room, 3, "SYNC", now).contains(" SNOWROUTE 1 0\n"));
+
+    // A lost submission and an unacknowledged column must not hold the lawn forever.
+    let run = room.run.as_mut().unwrap();
+    run.snow_columns = 0b111;
+    run.lightning_remaining = Duration::from_secs(60);
+    let upload = format!("M {match_id} SNOWSTACK 2 0 {payload}");
+    assert_eq!(command(&mut room, 1, &upload, now), "OK\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains("SNOWSTACK 2 1 0 "));
+    let step = Duration::from_millis(10);
+    room.run.as_mut().unwrap().snow_handoff_elapsed = super::SNOW_HANDOFF_TIMEOUT - step;
+    room.tick_stage_weather(now);
+    assert_eq!(room.run.as_ref().unwrap().snow_routes, vec![(1, 3)]);
+    let now = now + step;
+    room.tick_stage_weather(now);
+    assert_eq!(command(&mut room, 1, &upload, now), "OK\n");
+    for token in [1, 3] {
+        let snapshot = command(&mut room, token, "SYNC", now);
+        assert!(snapshot.contains(" SNOWROUTE 0 0\n"));
+        assert!(!snapshot.contains("SNOWSTACK "));
+    }
+
+    // A fresh storm uses a fresh timeout. Completed routes close without waiting.
+    for _ in 0..2 {
+        room.run.as_mut().unwrap().lightning_remaining = Duration::ZERO;
+        room.tick_stage_weather(now);
+    }
+    let run = room.run.as_mut().unwrap();
+    assert_eq!(run.lightning_seq, 3);
+    assert_eq!(run.snow_handoff_elapsed, Duration::ZERO);
+    run.snow_columns = 0b111;
+    for column in 0..3 {
+        let send = format!("M {match_id} SNOWSTACK 3 {column} -");
+        let ack = format!("M {match_id} ACKSNOW 3 1 {column}");
+        assert_eq!(command(&mut room, 1, &send, now), "OK\n");
+        assert_eq!(command(&mut room, 3, &ack, now), "OK\n");
+    }
+    room.tick_stage_weather(now);
+    assert!(room.run.as_ref().unwrap().snow_routes.is_empty());
+    assert!(command(&mut room, 3, "SYNC", now).contains(" SNOWROUTE 0 0\n"));
+}
+
+#[test]
+fn final_snow_handoff_rechecks_recorded_clears_without_another_client_report() {
+    for completion in ["ack", "timeout", "leave"] {
+        let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+        room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
+            id: crate::stage::SNOW_SKATING.into(), base_weight: 100.0, min_stage: 2, max_stage: 100, enabled: true,
+        }]).unwrap();
+        join(&mut room, 2, "snow-two", "snow-id-two", "-", now).unwrap();
+        start(&mut room, now, &[2]);
+        room.run.as_mut().unwrap().mutators.mutator_miss_streak = 9;
+        room.advance_to_next_stage(now);
+        room.phase = super::Phase::Playing;
+        let run = room.run.as_mut().unwrap();
+        run.lightning_seq = 1;
+        run.snow_ticks = 1;
+        run.last_lightning_tick = Some(now);
+        run.lightning_remaining = Duration::ZERO;
+        room.combat.as_mut().unwrap().report_clear(2, 0).unwrap();
+        room.tick_stage_weather(now);
+        room.run.as_mut().unwrap().snow_columns = 1;
+        let id = room.match_id;
+        assert_eq!(command(&mut room, 1, &format!("M {id} SNOWSTACK 1 0 -"), now), "OK\n");
+        let status = room.combat.as_mut().unwrap().report_clear(1, 0).unwrap();
+        assert_eq!(status, super::MatchStatus::Running);
+        match completion {
+            "ack" => {
+                assert_eq!(command(&mut room, 2, &format!("M {id} ACKSNOW 1 1 0"), now), "OK\n");
+                room.tick_stage_weather(now);
+            }
+            "timeout" => room.tick_stage_weather(now + super::SNOW_HANDOFF_TIMEOUT),
+            _ => room.leave(2, now),
+        }
+        assert!(matches!(room.phase, super::Phase::Finished { result: 'V', .. }), "{completion}");
+    }
 }
 
 #[test]
@@ -151,9 +286,12 @@ fn stage_mutator_is_selected_once_and_reused_by_sync() {
     let run = room.run.as_ref().unwrap();
     assert_eq!(run.mutators.mutator_miss_streak, 0);
     assert!(run.mutators.last_stage_had_mutator);
-    assert_eq!(run.mutators.mutator_weights["portal"], 25.0);
     while room.has_next_stage() {
+        let mutators = &mut room.run.as_mut().unwrap().mutators;
+        mutators.mutator_miss_streak = 9;
+        mutators.last_stage_had_mutator = false;
         room.advance_to_next_stage(now);
+        assert_eq!(room.run.as_ref().unwrap().mutators.active_mutator_id(), None);
     }
     let run = room.run.as_ref().unwrap();
     assert_eq!(run.mutators.active_mutator_id(), None);
@@ -673,7 +811,7 @@ fn assert_two_hop_poison_credit(partner_effect: bool) {
     if partner_effect {
         join(&mut room, 4, "partner-key", "partner-id", "-", now).unwrap();
         for actor in [1, 4] {
-            assert_eq!(command(&mut room, actor, "COOP_CAP 1 1", now), "COOP_CAPABLE 1 1\n");
+            assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
         }
         assert_eq!(command(&mut room, 1, "COOP_INVITE 4 4", now), "OK\n");
         assert_eq!(command(&mut room, 4, "COOP_REPLY 1 1", now), "OK\n");
@@ -798,6 +936,7 @@ fn room_service_syncs_avatar_changes_for_each_member_and_preserves_them_on_resum
 fn seat_modifiers_follow_occupied_order_and_match_the_opening_wave_table() {
     let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
     room.game_config = crate::game_config::GameConfig::parse(br#"{"waves":{"stages":{"fast":{"1":{"zombiePool":[0]}}}}}"#).unwrap().into();
+    room.stage_mutator_registry.clear();
     let gradients = ["1 1 0 0", "1.2 1.15 75 0", "1.5 1.35 125 0.08", "2 1.6 200 0.15"];
     let synced = |room: &mut RoomState, seats: &[usize]| {
         let snapshot = command(room, 1, "SYNC", now);
@@ -1747,8 +1886,19 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     boss.action_seq = 6;
     boss.head_down_action_seq = Some(6);
     boss.head_down_damage = 0;
-    assert!(!boss.interrupt_head(5));
-    assert!(boss.interrupt_head(6));
+    boss.action_remaining_ms = 9000;
+    assert!(boss.apply_damage(2, 2, 1000, 5, &mut rng));
+    assert!(boss.apply_damage(2, 3, 1000, 7, &mut rng));
+    assert_eq!(boss.head_down_damage, 0);
+    assert!(!boss.interrupt_head(1, 6, 100)); // Phase one
+    boss.phase = 2;
+    assert!(!boss.interrupt_head(1, 5, 100));
+    boss.action_remaining_ms = 3500;
+    assert!(!boss.interrupt_head(1, 6, 100));
+    boss.action_remaining_ms = 3501;
+    assert!(!boss.interrupt_head(1, 6, 60));
+    assert!(!boss.interrupt_head(1, 6, 60)); // Replayed cumulative contribution
+    assert!(boss.interrupt_head(2, 6, 40));
     assert_eq!(boss.action, BossAction::Idle);
 
     // Room command routing + Finished phase guard.
@@ -1756,39 +1906,122 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     let initial_hp = boss.hp;
     room.run.as_mut().unwrap().boss = Some(boss);
     assert!(command(&mut room, 1, "SYNC", now).contains(&format!("BOSS {match_id} 1 ")));
-    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 3 100 7"), now), "OK\n");
+    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 3 100 6"), now), "OK\n");
     assert_eq!(room.run.as_ref().unwrap().boss.as_ref().unwrap().hp, initial_hp - 100);
 
     room.finish(now, 'D');
-    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 4 5000 7"), now), "OK\n");
+    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 4 5000 6"), now), "OK\n");
     assert_eq!(room.run.as_ref().unwrap().boss.as_ref().unwrap().hp, initial_hp - 100);
 }
 
 #[test]
-fn boss_zomboss_sync_line_has_15_fields_and_phase_transition_triggers_surge() {
+fn boss_zomboss_receipts_and_phase_transition_trigger_surge() {
     use crate::boss_zomboss::BossState;
     use crate::game_config::GameConfig;
     use crate::stage::Difficulty;
 
     let mut boss = BossState::new(&GameConfig::empty(), Difficulty::Hard, 2);
-    let initial_line = boss.sync_line(42);
+    let initial_line = boss.sync_line(42, 1);
     let initial_fields: Vec<_> = initial_line.split_whitespace().collect();
-    assert_eq!(initial_fields.len(), 16); // "BOSS" + 15 fields
+    assert_eq!(initial_fields.len(), 23);
     assert_eq!(boss.bg_surge_seq, 0);
 
     let mut rng = rand::rng();
-    // Two hits below the per-hit cap cross the 65% threshold on the second hit.
+    boss.tick(Duration::from_secs(24), 2, &mut rng);
+    assert_eq!(boss.bg_wave_seq, 3);
+    assert_eq!(boss.bg_cooldown_ms, 6000);
+    // Separate bends cross the phase threshold without exceeding the shared cap.
+    boss.action = crate::boss_zomboss::BossAction::HeadDown;
+    boss.action_seq = 1;
+    boss.head_down_action_seq = Some(1);
     let dmg = boss.max_hp / 5;
     assert!(boss.apply_damage(1, 1, dmg, 1, &mut rng));
     assert_eq!(boss.phase, 1);
     assert_eq!(boss.bg_surge_seq, 0);
-    assert!(boss.apply_damage(1, 2, dmg, 1, &mut rng));
+    boss.action_seq = 2;
+    boss.head_down_action_seq = Some(2);
+    boss.head_down_damage = 0;
+    assert!(boss.apply_damage(1, 2, dmg, 2, &mut rng));
     assert_eq!(boss.phase, 2);
     assert_eq!(boss.bg_surge_seq, 1);
-    let updated_line = boss.sync_line(42);
+    let updated_line = boss.sync_line(42, 1);
     let updated_fields: Vec<_> = updated_line.split_whitespace().collect();
-    assert_eq!(updated_fields.len(), 16);
-    assert_eq!(updated_fields[15], "1");
+    assert_eq!(updated_fields.len(), 23);
+    assert_eq!(&updated_fields[15..17], &["1", "2"]);
+    assert_eq!(updated_fields[17].parse::<u32>().unwrap(), dmg);
+    assert_eq!(&updated_fields[18..], &["0", "0", "3", "0", "0"]);
+    assert_eq!(boss.bg_surge_cooldown_ms, 30000);
+    boss.hp = boss.max_hp / 3;
+    boss.action_seq = 3;
+    boss.head_down_action_seq = Some(3);
+    boss.head_down_damage = 0;
+    assert!(boss.apply_damage(1, 3, dmg, 3, &mut rng));
+    assert_eq!(boss.phase, 3);
+    assert_eq!(boss.bg_surge_cooldown_ms, 22000);
+    assert_eq!(boss.phase_ends, [3, 3, 1]);
+    let legacy = GameConfig::parse(br#"{"boss_zomboss":{"backgroundSpawner":{"surge":{"periodicIntervalSecInP2P3":27}}}}"#).unwrap();
+    assert_eq!(BossState::new(&legacy, Difficulty::Normal, 1).config.surge_interval_ms, [27000, 27000]);
+}
+
+#[test]
+fn boss_lethal_batch_replay_credits_only_the_killing_seat_once() {
+    use crate::boss_zomboss::{BossAction, BossState};
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    let mut boss = BossState::new(&room.game_config, crate::stage::Difficulty::Normal, 2);
+    boss.hp = 80;
+    boss.phase = 3;
+    boss.action = BossAction::HeadDown;
+    boss.action_seq = 8;
+    boss.head_down_action_seq = Some(8);
+    room.run.as_mut().unwrap().boss = Some(boss);
+    let id = room.match_id;
+    let hit = format!("M {id} BOSS_DMG 1 120 8");
+    assert_eq!(command(&mut room, 1, &hit, now), "OK\n");
+    assert_eq!(command(&mut room, 1, &hit, now), "OK\n");
+    assert_eq!(command(&mut room, 2, &hit, now), "OK\n");
+    assert_eq!(command(&mut room, 1, &format!("M {id} KILL 1 25 0"), now), "KILLSKIPPED 1\n");
+    let xp = crate::stage::kill_experience(crate::stage::ZOMBIE_BOSS).unwrap();
+    assert_eq!(room.member(1).progress.as_ref().unwrap().earned_experience, xp);
+    assert_eq!(room.member(2).progress.as_ref().unwrap().earned_experience, 0);
+    let boss = room.run.as_ref().unwrap().boss.as_ref().unwrap();
+    assert!(boss.sync_line(id, 1).ends_with(" 1 80 1 80 0 0 0"));
+    assert!(boss.sync_line(id, 2).ends_with(" 1 0 0 0 0 0 0"));
+}
+
+#[test]
+fn special_stage_opening_sun_is_split_between_coop_players() {
+    for (mutator, total) in [
+        (crate::stage::GIANT_TOSS_ARENA, 1000),
+        (crate::stage::COLUMN_LIKE_YOU_SEE_EM, 500),
+    ] {
+        let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+        room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
+            id: mutator.into(), base_weight: 100.0, min_stage: 4, max_stage: 100, enabled: true,
+        }]).unwrap();
+        join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+        join(&mut room, 3, "anchor-key", "anchor-id", "-", now).unwrap();
+        for actor in [1, 2] {
+            assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+        }
+        assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+        start(&mut room, now, &[3]);
+        for _ in 1..4 {
+            room.run.as_mut().unwrap().mutators.mutator_miss_streak = 2;
+            room.advance_to_next_stage(now);
+        }
+
+        let expected_coop = format!("COOP_SUN 4 {} 75\n", total / 2);
+        let primary = command(&mut room, 1, "SYNC", now);
+        assert!(primary.contains(&expected_coop), "{primary}");
+        let partner = command(&mut room, 2, "SYNC", now);
+        assert!(partner.contains(&expected_coop), "{partner}");
+        assert!(!partner.contains("OPENING_SUN"));
+        let independent = command(&mut room, 3, "SYNC", now);
+        assert!(independent.contains(&format!("OPENING_SUN 4 {total}\n")), "{independent}");
+    }
 }
 
 #[test]
@@ -1798,8 +2031,12 @@ fn coop_pair_uses_one_logical_seat_and_partner_resumes_without_combat_authority(
     join(&mut room, 3, "anchor-key", "anchor-id", "-", now).unwrap();
     assert!(!command(&mut room, 3, "SYNC", now).contains("COOP_"));
     for actor in [1, 2] {
-        assert_eq!(command(&mut room, actor, "COOP_CAP 1 1", now), "COOP_CAPABLE 1 1\n");
+        assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
+    assert_eq!(command(&mut room, 2, "COOP_CAP 1 1", now), "COOP_CAPABLE 1 1\n");
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "ERR COOP_VERSION\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("COOP_SELF 0 "));
+    assert_eq!(command(&mut room, 2, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
 
     let pair = |room: &mut RoomState| {
         assert_eq!(command(room, 1, "COOP_INVITE 2 2", now), "OK\n");
@@ -1833,11 +2070,15 @@ fn coop_pair_uses_one_logical_seat_and_partner_resumes_without_combat_authority(
     assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 2 0 1 transmutation transmutation 2:reserve", now), "OK\n");
     let snapshot = command(&mut room, 2, "SYNC", now);
     assert!(snapshot.contains("AUGMENT 1 1 1 1 0 2 0 1 transmutation transmutation 2:reserve\n"));
+    assert!(snapshot.contains("HELD_AUGMENTS 1 1 2:reserve\n"));
     assert!(!snapshot.contains("AUGMENT 1 3 "));
     skip_empty_augment(&mut room, 3, now);
     for actor in [1, 3] {
         assert_eq!(command(&mut room, actor, "PICK 1", now), "OK\n");
     }
+    let snapshot = command(&mut room, 2, "SYNC", now);
+    assert!(snapshot.contains("ROOM P 1 "));
+    assert!(snapshot.contains("HELD_AUGMENTS 1 1 2:reserve\n"));
 
     room.disconnect(2, now);
     for elapsed in 1..=31 {
@@ -1849,12 +2090,166 @@ fn coop_pair_uses_one_logical_seat_and_partner_resumes_without_combat_authority(
     assert!(command(&mut room, 1, "SYNC", later).contains("COOP_SEAT 1 1 2 0 1 "));
     assert_eq!(room.occupied_seats().collect::<Vec<_>>(), [1, 3]);
     room.handshake_v4(4, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "partner-key"], later).unwrap();
-    assert_eq!(command(&mut room, 4, "COOP_CAP 1 1", later), "COOP_CAPABLE 1 1\n");
+    assert_eq!(command(&mut room, 4, "COOP_CAP 1 2", later), "COOP_CAPABLE 1 2\n");
     let reply = command(&mut room, 4, "COOP_TICKET C P2 1 1", later);
     let token = reply.split_ascii_whitespace().last().unwrap();
     let _side = room.coop_hub.bind(token, crate::coop::Channel::Control, later).unwrap();
     assert!(command(&mut room, 1, "SYNC", later).contains("COOP_SEAT 1 1 2 1 0 "));
+    assert!(command(&mut room, 4, "SYNC", later).contains("HELD_AUGMENTS 1 1 2:reserve\n"));
     assert_eq!(command(&mut room, 4, "M 1 CLEAR 0", later), "ERR COOP_ROLE\n");
+}
+
+#[test]
+fn coop_coin_credit_survives_retries_reconnect_and_stage_change() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+    for player in [1, 2] {
+        assert_eq!(command(&mut room, player, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+    start(&mut room, now, &[]);
+    let grant = "COOP_COINS 2 4294967297 5";
+    let accepted = "COOP_COINS_ACCEPTED 4294967297\n";
+    let credit = "COOP_COINS_CREDIT 4294967297 5\n";
+    assert_eq!(command(&mut room, 1, "COOP_COINS 3 4294967297 5", now), "ERR COOP_PAIR\n");
+    assert_eq!(command(&mut room, 1, "COOP_COINS 2 8589934593 5", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 1, grant, now), accepted);
+    assert_eq!(command(&mut room, 1, grant, now), accepted);
+    assert!(!command(&mut room, 1, "SYNC", now).contains("COOP_COINS_CREDIT"));
+    assert!(command(&mut room, 2, "SYNC", now).contains(credit));
+    assert_eq!(command(&mut room, 1, "COOP_COINS_DRAIN", now), "COOP_COINS_PENDING\n");
+    assert_eq!(command(&mut room, 2, "COOP_COINS_DRAIN", now), credit);
+    for (batch, amount) in [(4294967298u64, 1), (4294967299, 5)] {
+        let mode = if amount == 1 { " SHARED" } else { "" };
+        let line = format!("COOP_COINS 2 {batch} {amount}{mode}");
+        assert_eq!(command(&mut room, 1, &line, now), format!("COOP_COINS_ACCEPTED {batch}\n"));
+        assert_eq!(command(&mut room, 1, &line, now), format!("COOP_COINS_ACCEPTED {batch}\n"));
+    }
+    room.disconnect(2, now);
+    join(&mut room, 3, "partner-key", "partner-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 3, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains(credit));
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 3, "COOP_COINS_SAVED 4294967297", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, grant, now), accepted);
+    room.advance_to_next_stage(now);
+    let snapshot = command(&mut room, 3, "SYNC", now);
+    assert!(!snapshot.contains(credit));
+    assert!(snapshot.contains("COOP_COINS_CREDIT 4294967299 6\n"));
+    assert_eq!(command(&mut room, 1, "COOP_COINS 2 4294967300 10", now), "COOP_COINS_ACCEPTED 4294967300\n");
+    assert_eq!(command(&mut room, 3, "COOP_COINS_SAVED 4294967299", now), "OK\n");
+    assert!(command(&mut room, 3, "SYNC", now).contains("COOP_COINS_CREDIT 4294967300 10\n"));
+    assert_eq!(command(&mut room, 3, "COOP_COINS_SAVED 4294967300", now), "OK\n");
+    assert!(!command(&mut room, 3, "SYNC", now).contains("COOP_COINS_CREDIT"));
+    assert_eq!(command(&mut room, 1, "COOP_COINS_DRAIN", now), "COOP_COINS_DRAINED\n");
+    assert_eq!(command(&mut room, 3, "LEAVE", now), "LEFT\n");
+    assert_eq!(command(&mut room, 1, grant, now), accepted);
+    assert!(!command(&mut room, 1, "SYNC", now).contains("COOP_COINS_CREDIT"));
+    let shared = "COOP_COINS 2 8589934593 1 SHARED";
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 1, shared, now), "COOP_COINS_ACCEPTED 8589934593\n");
+    }
+    assert!(!command(&mut room, 1, "SYNC", now).contains("COOP_COINS_CREDIT"));
+    let late = "COOP_COINS 2 8589934594 1";
+    assert_eq!(command(&mut room, 1, late, now), "COOP_COINS_ACCEPTED 8589934594\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("COOP_COINS_CREDIT 8589934594 1\n"));
+}
+
+#[test]
+fn promoted_observer_partner_returns_to_a_player_seat_after_pairing_again() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "player-key", "player-id", "-", now).unwrap();
+    room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
+        "room-id", "viewer-key", "viewer-id", "0", "566965776572", "-"], now).unwrap();
+    for player in [1, 2, 3] {
+        assert_eq!(command(&mut room, player, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 3, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 3", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    assert_eq!(room.connection_seat(3), Some(2));
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 3", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "COOP_REPLY 1 1", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "COOP_LEAVE", now), "OK\n");
+    assert_eq!(room.connection_seat(3), Some(2));
+    assert_eq!(room.observer_connection(3), None);
+}
+
+#[test]
+fn observer_slots_are_separate_and_an_accepted_request_uses_the_players_seat() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    for connection in 2..=4 {
+        let key = format!("player-key-{connection}");
+        let identity = format!("player-id-{connection}");
+        join(&mut room, connection, &key, &identity, "-", now).unwrap();
+    }
+    for connection in 5..=6 {
+        let key = format!("viewer-key-{connection}");
+        let identity = format!("viewer-id-{connection}");
+        room.handshake_v4(connection, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION, "room-id", &key, &identity, "0", "566965776572", "-"], now).unwrap();
+    }
+    assert_eq!(room.handshake_v4(7, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION, "room-id", "viewer-key-7", "viewer-id-7", "0", "566965776572", "-"], now), Err("WATCH_FULL"));
+    for connection in [1, 5] {
+        assert_eq!(command(&mut room, connection, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 1, "WATCH_CAP", now), "WATCH_CAPABLE\n");
+    let viewer = command(&mut room, 5, "SYNC", now);
+    assert!(viewer.contains("WATCH_SELF 1\nWATCH_SEAT 1 5 1 0 "));
+    assert!(viewer.contains("WATCH_SEAT 2 6 1 0 "));
+    assert_eq!(command(&mut room, 5, "M 1 GIFT 2", now), "ERR WATCH_ROLE\n");
+    assert_eq!(command(&mut room, 5, "COOP_INVITE 1 1", now), "OK\n");
+    assert!(command(&mut room, 1, "SYNC", now).contains("COOP_SELF 0 0 5\n"));
+    assert_eq!(command(&mut room, 1, "COOP_REPLY 1 5", now), "OK\n");
+    assert_eq!(room.occupied_seats().collect::<Vec<_>>(), [1, 2, 3, 4]);
+    let partner = command(&mut room, 5, "SYNC", now);
+    assert!(partner.contains("COOP_SELF 2 0 0\n"));
+    assert!(!partner.contains("WATCH_SELF"));
+    assert_eq!(command(&mut room, 5, "COOP_LEAVE", now), "OK\n");
+    assert!(command(&mut room, 5, "SYNC", now).contains("WATCH_SELF 1\n"));
+    assert_eq!(command(&mut room, 6, "LEAVE", now), "LEFT\n");
+    assert_eq!(command(&mut room, 4, "WATCH_MOVE 2", now), "OK\n");
+    assert!(command(&mut room, 4, "SYNC", now).contains("WATCH_SELF 2\n"));
+    assert_eq!(command(&mut room, 4, "WATCH_PLAY 4", now), "OK\n");
+    assert!(!command(&mut room, 4, "SYNC", now).contains("WATCH_SELF"));
+}
+
+#[test]
+fn coop_partner_receives_finish_status_without_combat_authority() {
+    for defeated in [false, true] {
+        let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+        join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+        join(&mut room, 3, "anchor-key", "anchor-id", "-", now).unwrap();
+        for actor in [1, 2] {
+            assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+        }
+        assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+        start(&mut room, now, &[3]);
+        for actor in [1, 3] {
+            command(&mut room, actor, "SYNC RESULTS ANIM", now);
+        }
+        room.member_mut(1).progress.as_mut().unwrap().add_kill_experience(10, crate::stage::Difficulty::Fast);
+        let snapshot = command(&mut room, 2, "SYNC", now);
+        let guest_room = snapshot.lines().find(|line| line.starts_with("ROOM ")).unwrap();
+        assert!(guest_room.ends_with(" R 0 1 10"), "{guest_room}");
+
+        let expected = if defeated {
+            assert_eq!(
+                command(&mut room, 1, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
+                "BREACHED 1\n"
+            );
+            "RESULTS P 11000\nDEFEATSCENE 1 4 2\n"
+        } else {
+            assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 0", now), "OK\n");
+            assert_eq!(command(&mut room, 3, "M 1 CLEAR 0 1 0", now), "OK\n");
+            "RESULTS S 5000\n"
+        };
+        let snapshot = command(&mut room, 2, "SYNC", now);
+        assert!(snapshot.contains(expected), "{snapshot}");
+        assert!(!snapshot.contains("RESULTCAP "));
+    }
 }
 
 #[test]
@@ -1863,7 +2258,7 @@ fn departing_partner_keeps_the_current_board_in_coop_until_transition() {
     join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
     join(&mut room, 3, "anchor-key", "anchor-id", "-", now).unwrap();
     for actor in [1, 2] {
-        assert_eq!(command(&mut room, actor, "COOP_CAP 1 1", now), "COOP_CAPABLE 1 1\n");
+        assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
     assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
     assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
@@ -1890,7 +2285,7 @@ fn coop_primary_leave_aborts_stage_and_keeps_partner_in_room() {
     join(&mut room, 2, "primary-key", "primary-id", "-", now).unwrap();
     join(&mut room, 3, "partner-key", "partner-id", "-", now).unwrap();
     for actor in [2, 3] {
-        assert_eq!(command(&mut room, actor, "COOP_CAP 1 1", now), "COOP_CAPABLE 1 1\n");
+        assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
     assert_eq!(command(&mut room, 2, "COOP_INVITE 3 3", now), "OK\n");
     assert_eq!(command(&mut room, 3, "COOP_REPLY 1 2", now), "OK\n");

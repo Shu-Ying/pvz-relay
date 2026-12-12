@@ -27,6 +27,7 @@ pub const ZOMBIE_LADDER: u32 = 21;
 pub const ZOMBIE_CATAPULT: u32 = 22;
 pub const ZOMBIE_GARGANTUAR: u32 = 23;
 pub const ZOMBIE_IMP: u32 = 24;
+pub const ZOMBIE_BOSS: u32 = 25;
 pub const ZOMBIE_WALLNUT_HEAD: u32 = 27;
 pub const ZOMBIE_JALAPENO_HEAD: u32 = 28;
 pub const ZOMBIE_TALLNUT_HEAD: u32 = 31;
@@ -72,32 +73,32 @@ impl Difficulty {
     pub fn config(self) -> DifficultyConfig {
         match self {
             Self::Fast => DifficultyConfig {
-                budget_multiplier: 0.8,
+                budget_multiplier: 0.6,
                 early_budget_multiplier: 1.0,
                 final_budget_multiplier: 1.1,
-                elite_weight_multiplier: 1.1,
+                elite_weight_multiplier: 0.8,
                 giga_weight_multiplier: 0.25,
             },
             Self::Normal => DifficultyConfig {
-                budget_multiplier: 1.1,
-                early_budget_multiplier: 0.75,
-                final_budget_multiplier: 1.35,
-                elite_weight_multiplier: 1.4,
-                giga_weight_multiplier: 0.60,
+                budget_multiplier: 0.85,
+                early_budget_multiplier: 0.6,
+                final_budget_multiplier: 1.25,
+                elite_weight_multiplier: 1.0,
+                giga_weight_multiplier: 0.5,
             },
             Self::Hard => DifficultyConfig {
-                budget_multiplier: 1.6,
-                early_budget_multiplier: 0.75,
-                final_budget_multiplier: 1.55,
-                elite_weight_multiplier: 1.8,
-                giga_weight_multiplier: 1.20,
+                budget_multiplier: 1.0,
+                early_budget_multiplier: 0.6,
+                final_budget_multiplier: 1.35,
+                elite_weight_multiplier: 1.2,
+                giga_weight_multiplier: 1.0,
             },
             Self::Extreme => DifficultyConfig {
-                budget_multiplier: 2.3,
-                early_budget_multiplier: 0.75,
-                final_budget_multiplier: 1.8,
-                elite_weight_multiplier: 2.5,
-                giga_weight_multiplier: 2.00,
+                budget_multiplier: 1.35,
+                early_budget_multiplier: 0.6,
+                final_budget_multiplier: 1.45,
+                elite_weight_multiplier: 1.5,
+                giga_weight_multiplier: 1.5,
             },
         }
     }
@@ -475,7 +476,7 @@ pub(crate) fn is_giant_toss_escort(id: u32) -> bool {
     matches!(id, ZOMBIE_NORMAL | ZOMBIE_TRAFFIC_CONE | ZOMBIE_PAIL)
 }
 
-const DEFAULT_FLAG_BUDGET_MULTIPLIER: f32 = 3.0;
+const DEFAULT_FLAG_BUDGET_MULTIPLIER: f32 = 2.2;
 const MAX_WAVE_ENTRIES: usize = 199;
 
 fn late_assault_enabled(progress: f32, config: &GameConfig) -> bool {
@@ -973,10 +974,10 @@ mod tests {
 
     #[test]
     fn difficulty_budget_multipliers_match_spec() {
-        assert_eq!(Difficulty::Fast.config().budget_multiplier, 0.8);
-        assert_eq!(Difficulty::Normal.config().budget_multiplier, 1.1);
-        assert_eq!(Difficulty::Hard.config().budget_multiplier, 1.6);
-        assert_eq!(Difficulty::Extreme.config().budget_multiplier, 2.3);
+        assert_eq!(Difficulty::Fast.config().budget_multiplier, 0.6);
+        assert_eq!(Difficulty::Normal.config().budget_multiplier, 0.85);
+        assert_eq!(Difficulty::Hard.config().budget_multiplier, 1.0);
+        assert_eq!(Difficulty::Extreme.config().budget_multiplier, 1.35);
         assert_eq!(Difficulty::Fast.stage_plant_picks(true, 0), 5);
         assert_eq!(Difficulty::Fast.stage_plant_picks(false, 0), 5);
         assert_eq!(Difficulty::Fast.stage_plant_picks(false, 2), 5);
@@ -1104,7 +1105,7 @@ mod progression_tests {
         let difficulty = Difficulty::Fast.config();
         let waves = generate_stage_waves(&stage, difficulty, 1.0, &mut rng);
         let flag_budget = (base_wave_budget(&stage, 10) * difficulty.budget_multiplier).ceil();
-        let flag_budget = (flag_budget * difficulty.final_budget_multiplier).round() as u32 * 3;
+        let flag_budget = ((flag_budget * difficulty.final_budget_multiplier).round() * DEFAULT_FLAG_BUDGET_MULTIPLIER).ceil() as u32;
         let costs: u32 = waves[9].iter().map(|z| {
             if z.armor == NO_SPAWN_ARMOR {
                 zombie_config(z.kind).unwrap().cost
@@ -1197,12 +1198,13 @@ mod progression_tests {
     #[test]
     fn lightning_night_adds_digger_except_on_roof() {
         let mut rng = StdRng::seed_from_u64(99);
+        let config = GameConfig::parse(br#"{"waves":{"zombies":{"17":{"weight":1000000}}}}"#).unwrap();
         let day_stage = StageConfig { map: StageMap::Day, ..NORMAL_STAGES[0] };
-        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
+        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
         assert!(day_waves.iter().skip(4).flatten().any(|z| z.kind == ZOMBIE_DIGGER));
 
         let roof_stage = StageConfig { map: StageMap::Roof, ..NORMAL_STAGES[5] };
-        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
+        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
         assert!(roof_waves.iter().flatten().all(|z| z.kind != ZOMBIE_DIGGER));
     }
 }

@@ -142,6 +142,16 @@ impl<'a> RoomCommand<'a> {
     }
 }
 
+fn append_held_augments(reply: &mut String, match_id: u64, member: &super::Member) {
+    write!(reply, "HELD_AUGMENTS {match_id} {}", member.id).expect("string writer");
+    for (quality, id) in member.earned_augments.iter().cloned()
+        .chain(member.augments.iter().flat_map(|slot| slot.earned()))
+    {
+        write!(reply, " {quality}:{id}").expect("string writer");
+    }
+    reply.push('\n');
+}
+
 fn append_augment_drafts(reply: &mut String, match_id: u64, member: &super::Member) {
     for (idx, slot) in member.augments.iter().enumerate() {
         let draft = &slot.draft;
@@ -182,7 +192,7 @@ impl RoomState {
         if *version != super::ROOM_HANDSHAKE_VERSION {
             return Err("VERSION");
         }
-        if *requested != self.id && (*mode != "JOIN" || *requested != "-") {
+        if *requested != self.id && (!matches!(*mode, "JOIN" | "WATCH") || *requested != "-") {
             return Err("NOT_FOUND");
         }
         let admission = match (*mode, rest) {
@@ -204,6 +214,10 @@ impl RoomState {
                     avatar,
                     name_hex,
                 },
+                password_hex,
+            },
+            ("WATCH", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Watch {
+                profile: MemberProfile { key, identity, avatar, name_hex },
                 password_hex,
             },
             ("RESUME", [key]) => RoomAdmission::Resume { key },
@@ -246,7 +260,32 @@ impl RoomState {
         if let Some(seat) = side {
             self.member_mut(seat).partner.as_mut().unwrap().last_traffic = now;
         }
-        let reply = if self.phase != Phase::Closed
+        let reply = if self.phase != Phase::Closed && let ["COOP_COINS_SAVED", batch] = parts {
+            let viewer = if let Some(seat) = side {
+                self.member_mut(seat).partner.as_deref_mut()
+            } else if let Some(index) = self.observer_connection(connection) {
+                self.observers[index].as_mut()
+            } else if let Some(seat) = self.connection_seat(connection) {
+                Some(self.member_mut(seat))
+            } else {
+                None
+            };
+            match (viewer, batch.parse::<u64>()) {
+                (Some(member), Ok(batch)) => {
+                    if member.pending_coin_credit.is_some_and(|(id, _)| id == batch) {
+                        member.pending_coin_credit = member.queued_coin_credit.take();
+                    }
+                    Ok("OK\n".into())
+                }
+                _ => Err("INVALID"),
+            }
+        } else if self.phase != Phase::Closed && parts == ["WATCH_CAP"] {
+            self.mark_watch_capable(connection)
+        } else if self.phase != Phase::Closed && let ["WATCH_MOVE", index] = parts {
+            self.move_to_observer(connection, index)
+        } else if self.phase != Phase::Closed && let Some(index) = self.observer_connection(connection) {
+            self.observer_command(index, connection, parts, now)
+        } else if self.phase != Phase::Closed
             && (side.is_some() || parts.first().is_some_and(|command| command.starts_with("COOP_")))
         {
             self.coop_command(connection, parts, now)
@@ -407,12 +446,27 @@ impl RoomState {
     pub(super) fn sync(&mut self, seat: SeatId, connection: u64, results: bool, defeat_scene: bool, now: Instant) -> String {
         let mut reply = String::new();
         let is_partner = self.partner_connection_seat(connection) == Some(seat);
-        let coop = self.coop_enabled && (is_partner || self.member(seat).coop_capable);
+        let observer_index = self.observer_connection(connection);
+        let observer = observer_index.and_then(|index| self.observers[index].as_ref());
+        let viewer = observer.unwrap_or_else(|| {
+            let primary = self.member(seat);
+            if is_partner { primary.partner.as_deref().expect("attached partner") } else { primary }
+        });
+        if let Some(index) = observer_index {
+            writeln!(reply, "WATCH_SELF {}", index + 1).expect("string writer");
+        }
+        if let Some((batch, amount)) = viewer.pending_coin_credit {
+            writeln!(reply, "COOP_COINS_CREDIT {batch} {amount}").expect("string writer");
+        }
+        if viewer.watch_capable {
+            self.append_watch_seats(&mut reply);
+        }
+        let coop = self.coop_enabled && (is_partner || viewer.coop_capable);
         if coop {
             let member = self.member(seat);
-            let role = if is_partner { 2 } else if member.partner.is_some() { 1 } else { 0 };
-            let outgoing = self.coop_invites.get(&member.id).copied().unwrap_or(0);
-            let incoming = self.coop_invites.iter().find_map(|(&from, &to)| (to == member.id).then_some(from)).unwrap_or(0);
+            let role = if is_partner { 2 } else if observer.is_none() && member.partner.is_some() { 1 } else { 0 };
+            let outgoing = self.coop_invites.get(&viewer.id).copied().unwrap_or(0);
+            let incoming = self.coop_invites.iter().find_map(|(&from, &to)| (to == viewer.id).then_some(from)).unwrap_or(0);
             writeln!(reply, "COOP_SELF {role} {outgoing} {incoming}").expect("string writer");
         }
         for (index, member) in self
@@ -451,10 +505,10 @@ impl RoomState {
                 writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 -", index + 1).expect("string writer");
             }
         }
-        let (swap_from, swap_to) = self.swap_for(seat).unwrap_or((0, 0));
+        let (swap_from, swap_to) = if observer.is_some() { (0, 0) } else { self.swap_for(seat).unwrap_or((0, 0)) };
         let result = self.phase.result();
         let host = self.host_seat().expect("joined host");
-        let password = if seat == host && !is_partner {
+        let password = if seat == host && !is_partner && observer.is_none() {
             &self.settings.password
         } else {
             "-"
@@ -477,66 +531,90 @@ impl RoomState {
         }
         write!(
             reply,
-            " {} {seat} {host} {swap_from} {swap_to} {} {} {password} {result}",
+            " {} {} {host} {swap_from} {swap_to} {} {} {password} {result}",
             self.settings.locked(),
+            if observer.is_some() { 0 } else { seat },
             self.settings.name,
             self.id,
         )
         .expect("string writer");
-        if !is_partner && let Some(progress) = &self.member(seat).progress {
+        if observer.is_some() {
+            reply.push('\n');
+            self.append_finish(true, now, &mut reply);
+            reply.push_str("OK\n");
+            return reply;
+        }
+        if let Some(progress) = &self.member(seat).progress {
             let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
             let (level, experience) = progress.level_and_experience(difficulty);
             write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
-            let gift_seats = self.combat.as_ref()
-                .filter(|_| self.phase == Phase::Playing)
-                .map_or(0, crate::room::Room::card_gift_seats);
-            write!(reply, " {gift_seats} RESULTS ANIM").expect("string writer");
-            if self.phase == Phase::Playing {
-                let mower_rows = self.mowing_seats.iter().enumerate().fold(0u8, |rows, (slot, owner)| {
-                    if *owner == Some(seat) { rows | (1 << slot) } else { rows }
-                });
-                let hex_seats = self.combat.as_ref().map_or(0, crate::room::Room::card_hex_seats);
-                write!(reply, " MOWER {mower_rows} CARDHEX {hex_seats}").expect("string writer");
+            if !is_partner {
+                let gift_seats = self.combat.as_ref()
+                    .filter(|_| self.phase == Phase::Playing)
+                    .map_or(0, crate::room::Room::card_gift_seats);
+                write!(reply, " {gift_seats} RESULTS ANIM").expect("string writer");
+                if self.phase == Phase::Playing {
+                    let mower_rows = self.mowing_seats.iter().enumerate().fold(0u8, |rows, (slot, owner)| {
+                        if *owner == Some(seat) { rows | (1 << slot) } else { rows }
+                    });
+                    let hex_seats = self.combat.as_ref().map_or(0, crate::room::Room::card_hex_seats);
+                    write!(reply, " MOWER {mower_rows} CARDHEX {hex_seats}").expect("string writer");
+                }
             }
         } else if self.used_mower_rows != 0 {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
         }
         reply.push('\n');
-        if coop && let Some(stage) = self.run.as_ref().and_then(|run| run.seats[seat - 1].as_ref()) {
-            let base = self.game_config.int(&["openingSun", "base"], 50, 0, 1000);
-            writeln!(reply, "COOP_SUN {} {base} {}", self.match_id, stage.modifiers.bonus_sun).expect("string writer");
-        }
-        if is_partner {
-            if self.phase == Phase::Choosing {
-                append_augment_drafts(&mut reply, self.match_id, self.member(seat));
-            }
-            reply.push_str("OK\n");
-            return reply;
-        }
-        for (&(match_id, id, child), &(source, partner_effect)) in self.member(seat).element_credits.iter().take(32) {
-            let operator = if partner_effect { " 2" } else { "" };
-            if let Some(child) = child {
-                writeln!(reply, "POISON_CREDIT {match_id} {} {} {child} {source}{operator}", id.seat, id.sequence)
-                    .expect("string writer");
-            } else {
-                writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}{operator}", id.seat, id.sequence)
-                    .expect("string writer");
+        if !is_partner {
+            for (&(match_id, id, child), &(source, partner_effect)) in self.member(seat).element_credits.iter().take(32) {
+                let operator = if partner_effect { " 2" } else { "" };
+                if let Some(child) = child {
+                    writeln!(reply, "POISON_CREDIT {match_id} {} {} {child} {source}{operator}", id.seat, id.sequence)
+                        .expect("string writer");
+                } else {
+                    writeln!(reply, "BURN_CREDIT {match_id} {} {} {source}{operator}", id.seat, id.sequence)
+                        .expect("string writer");
+                }
             }
         }
         if let Some(run) = &self.run {
             let seat_stage = run.seats[seat - 1].as_ref().expect("occupied stage seat");
-            let opening_sun = self.game_config.int(&["openingSun", "base"], 50, 0, 1000)
-                + seat_stage.modifiers.bonus_sun;
-            writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
+            let stage_sun = run.mutators.active_mutator_id().map(|mutator| {
+                let default = match mutator {
+                    crate::stage::GIANT_TOSS_ARENA => 1000,
+                    crate::stage::COLUMN_LIKE_YOU_SEE_EM => 500,
+                    _ => -1,
+                };
+                self.game_config.int(&["stage_mutators", mutator, "startingSun"], default, 0, 1000)
+            }).filter(|sun| *sun >= 0);
+            let opening_base = stage_sun.unwrap_or_else(|| self.game_config.int(&["openingSun", "base"], 50, 0, 1000));
+            let seat_bonus = seat_stage.modifiers.bonus_sun;
+            if coop {
+                let coop_base = stage_sun.map_or(opening_base, |sun| sun / 2);
+                writeln!(reply, "COOP_SUN {} {coop_base} {seat_bonus}", self.match_id).expect("string writer");
+            }
+            if !is_partner {
+                let opening_sun = opening_base + seat_bonus;
+                writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
+            }
             let stage = run.current_stage();
             let (yeti_wave, yeti_seat) = run
                 .yeti_event
                 .map_or((0, 0), |event| (event.wave_index, event.target_seat));
             let plant_picks = self.member(seat).plant_picks;
             let augment_rounds = self.member(seat).augments.len();
+            let route = if run.mutators.active_mutator_id() == Some(super::SNOW_SKATING)
+                && run.snow_ticks == 0 && run.lightning_seq != 0
+            {
+                let upstream = run.snow_routes.iter().find(|&&(_, to)| to == seat).map_or(0, |p| p.0);
+                let downstream = run.snow_routes.iter().find(|&&(from, _)| from == seat).map_or(0, |p| p.1);
+                format!(" SNOWROUTE {upstream} {downstream}")
+            } else {
+                String::new()
+            };
             writeln!(
                 reply,
-                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}{route}",
                 self.match_id,
                 run.stage_index + 1,
                 run.stages.len(),
@@ -560,14 +638,25 @@ impl RoomState {
                 run.snow_columns,
             )
             .expect("string writer");
-            if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
+            if !is_partner && matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
                 append_waves(&mut reply, &seat_stage.waves);
             }
             if let Some(boss) = &run.boss {
-                writeln!(reply, "{}", boss.sync_line(self.match_id)).expect("string writer");
+                writeln!(reply, "{}", boss.sync_line(self.match_id, seat)).expect("string writer");
             }
         }
-        self.append_enemy_hexes(seat, now, &mut reply);
+        self.append_enemy_hexes(seat, is_partner, now, &mut reply);
+        if is_partner {
+            if matches!(self.phase, Phase::Choosing | Phase::Playing) {
+                append_held_augments(&mut reply, self.match_id, self.member(seat));
+            }
+            if self.phase == Phase::Choosing {
+                append_augment_drafts(&mut reply, self.match_id, self.member(seat));
+            }
+            self.append_finish(true, now, &mut reply);
+            reply.push_str("OK\n");
+            return reply;
+        }
         if self.phase == Phase::Choosing {
             for member in self.members.iter().flatten() {
                 if let Some((round, seeds)) = &member.plant_preview {
@@ -578,22 +667,14 @@ impl RoomState {
                     }
                     reply.push('\n');
                 }
-                write!(reply, "HELD_AUGMENTS {} {}", self.match_id, member.id).expect("string writer");
-                for (quality, id) in member.earned_augments.iter().cloned().chain(member.augments.iter().flat_map(|slot| slot.earned())) {
-                    write!(reply, " {quality}:{id}").expect("string writer");
-                }
-                reply.push('\n');
+                append_held_augments(&mut reply, self.match_id, member);
                 append_augment_drafts(&mut reply, self.match_id, member);
             }
         }
         if self.phase == Phase::Playing {
             if self.run.as_ref().is_some_and(|run| run.mutators.active_mutator_id() == Some(super::SNOW_SKATING)) {
                 for member in self.members.iter().flatten() {
-                    write!(reply, "HELD_AUGMENTS {} {}", self.match_id, member.id).expect("string writer");
-                    for (quality, id) in member.earned_augments.iter().cloned().chain(member.augments.iter().flat_map(|slot| slot.earned())) {
-                        write!(reply, " {quality}:{id}").expect("string writer");
-                    }
-                    reply.push('\n');
+                    append_held_augments(&mut reply, self.match_id, member);
                 }
             }
             if let Some(run) = &self.run {

@@ -616,6 +616,7 @@ pub struct Room {
     gifts: BTreeMap<GiftId, GiftReceipt>,
     colony_sun_requests: BTreeSet<GiftId>,
     status: MatchStatus,
+    snow_handoff_pending: bool,
     defeat_zombie: Option<(SeatId, u32, u8)>,
 }
 
@@ -652,6 +653,7 @@ impl Room {
             gifts: BTreeMap::new(),
             colony_sun_requests: BTreeSet::new(),
             status: MatchStatus::Running,
+            snow_handoff_pending: false,
             defeat_zombie: None,
         })
     }
@@ -1282,8 +1284,19 @@ impl Room {
         self.seats.iter().all(|seat| !seat.active || seat.cleared)
     }
 
+    // Keep CLEAR receipts valid while the final slide is in flight.
+    pub(crate) fn set_snow_handoff_pending(&mut self, pending: bool) {
+        if self.snow_handoff_pending != pending {
+            self.snow_handoff_pending = pending;
+            if !pending {
+                self.check_victory();
+            }
+        }
+    }
+
     fn check_victory(&mut self) {
         if self.status == MatchStatus::Running
+            && !self.snow_handoff_pending
             && self.all_lawns_cleared()
             && self.seats.iter().all(|seat| seat.pending_sun.is_empty())
         {
