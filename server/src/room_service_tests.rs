@@ -663,6 +663,9 @@ fn stage_clear_keeps_run_totals_and_credits_fire_to_departed_player() {
         assert_eq!(command(&mut room, connection, "PICK 2", next), "OK\n");
     }
     assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 999", next), "RETRY\n");
+    // Truncating the run makes stage two the boss stage. Only a dead boss permits CLEAR.
+    assert_eq!(command(&mut room, 1, "M 2 CLEAR 0 1 5", next), "ERR INVALID\n");
+    room.run.as_mut().unwrap().boss.as_mut().unwrap().hp = 0;
     assert_eq!(command(&mut room, 1, "M 2 CLEAR 0 1 5", next), "OK\n");
     assert_eq!(command(&mut room, 3, "M 2 CLEAR 0 1 2", next), "OK\n");
     let snapshot = command(&mut room, 1, "SYNC RESULTS", next);
@@ -2237,10 +2240,11 @@ fn coop_partner_receives_finish_status_without_combat_authority() {
 
         let expected = if defeated {
             assert_eq!(
-                command(&mut room, 1, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
+                // Seat 1 relays to the anchor. Only a breach at seat 3 ends the run.
+                command(&mut room, 3, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
                 "BREACHED 1\n"
             );
-            "RESULTS P 11000\nDEFEATSCENE 1 4 2\n"
+            "RESULTS P 11000\nDEFEATSCENE 3 4 2\n"
         } else {
             assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 0", now), "OK\n");
             assert_eq!(command(&mut room, 3, "M 1 CLEAR 0 1 0", now), "OK\n");

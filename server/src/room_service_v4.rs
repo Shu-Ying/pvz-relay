@@ -181,7 +181,7 @@ impl RoomState {
         self.tick(now);
         self.ensure_open()?;
         let [
-            mode @ ("HOST" | "JOIN" | "RESUME"),
+            mode @ ("HOST" | "JOIN" | "WATCH" | "RESUME"),
             version,
             requested,
             rest @ ..,
