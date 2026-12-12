@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::{sync::Notify, task::JoinHandle, time::timeout};
+use tokio::{sync::Notify, task::JoinHandle, time::{Instant, sleep_until, timeout}};
 use tokio_tungstenite::tungstenite::Message;
 
 
@@ -46,6 +46,8 @@ impl Drop for Peer {
 fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
     if frame {
         queue.clear();
+    } else if !coop::prepare_control(queue, &data) {
+        return true;
     } else if queue.len() >= QUEUE_LIMIT {
         return false;
     }
@@ -81,20 +83,54 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
         return None;
     }
     link.buffer.lock().unwrap().generation = generation;
+    // A successful socket write can still leave seconds of video in the OS send buffer.
+    // Probe only the uploading frame socket. Pongs travel behind the uploaded frames.
+    let mut probe: Option<Instant> = None;
+    let mut next_probe = Instant::now();
+    let mut next_frame = Instant::now();
+    let mut spacing_ms = 0u64;
     loop {
+        let now = Instant::now();
+        if frame {
+            if let Some(sent) = probe {
+                let age = now.saturating_duration_since(sent);
+                if age >= Duration::from_secs(5) {
+                    return None;
+                }
+                if age >= Duration::from_millis(250) {
+                    spacing_ms = 100;
+                }
+            }
+        }
         let next = {
             let mut buffer = link.buffer.lock().unwrap();
             if buffer.closed {
                 return None;
             }
-            buffer.outgoing.pop_front()
+            if frame && now < next_frame {
+                None
+            } else {
+                buffer.outgoing.pop_front()
+            }
         };
         if let Some(data) = next {
             timeout(WRITE_TIMEOUT, ws.send(Message::Binary(data.into())))
                 .await
                 .ok()?
                 .ok()?;
+            if frame {
+                let now = Instant::now();
+                next_frame = now + Duration::from_millis(spacing_ms);
+                if probe.is_none() && now >= next_probe {
+                    timeout(WRITE_TIMEOUT, ws.send(Message::Ping(Default::default()))).await.ok()?.ok()?;
+                    probe = Some(now);
+                    next_probe = now + Duration::from_millis(150);
+                }
+            }
         }
+        let has_outgoing = link.buffer.lock().unwrap().outgoing.front().is_some();
+        let now = Instant::now();
+        let probe_deadline = probe.map_or(now, |sent| sent + Duration::from_secs(5));
         tokio::select! {
             biased;
             input = ws.next() => match input?.ok()? {
@@ -103,11 +139,21 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
                     if !enqueue(&mut buffer.incoming, frame, data.to_vec()) { return None; }
                 }
                 Message::Ping(_) => { timeout(WRITE_TIMEOUT, ws.flush()).await.ok()?.ok()?; }
-                Message::Pong(_) => {}
+                Message::Pong(_) => {
+                    if let Some(sent) = probe.take() {
+                        spacing_ms = match sent.elapsed().as_millis() {
+                            250.. => 100,
+                            150.. => (spacing_ms + 15).min(100),
+                            _ => spacing_ms.saturating_sub(10),
+                        };
+                    }
+                }
                 _ => return None,
             },
             _ = link.outgoing.notified() => {}
-            _ = std::future::ready(()), if link.buffer.lock().unwrap().outgoing.front().is_some() => {}
+            _ = std::future::ready(()), if has_outgoing && (!frame || now >= next_frame) => {}
+            _ = sleep_until(next_frame), if frame && has_outgoing && now < next_frame => {}
+            _ = sleep_until(probe_deadline), if probe.is_some() => return None,
         }
     }
 }

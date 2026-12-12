@@ -80,13 +80,17 @@ curl -fsS http://127.0.0.1:8765/health
 
 [直连示例配置](../deploy/pvz-relay-server.json) 监听 `0.0.0.0:8765`。放行 TCP 8765 后，通过 [官方节点目录](relay-cutover.md) 切流。自定义服务器也可手动填入 `ws://服务器IP:8765`，并为该条目允许明文连接。明文连接的流量和口令可被链路观察者读取。日志可用 `journalctl -u pvz-relay-server -f` 查看。
 
+## 匿名对局统计
+
+参见[统计 API 与部署说明](stats-api.md)。服务模板将 SQLite 放在 `/var/lib/pvz-relay/`。公开聚合查询前请核对 Token、反代路径和日志设置。
+
 ## Caddy、HTTPS 与防火墙
 
 将测试子域名的 DNS 指向 Caddy 所在机器。下例假设 Caddy 与 Rust 服务在同一台主机。官方元信息入口与直连节点的路径见 [节点目录部署](relay-cutover.md)。`handle` 直接转发原路径，所有 WebSocket 路径均由 Caddy 处理升级。 [Caddy WebSocket 反代](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
 
 ```caddyfile
 relay-test.example.com {
-    @relay path /health /game /spectate /coop /coop/frame /config /version.json
+    @relay path /health /api/stats/* /game /spectate /coop /coop/frame /config /version.json
     handle @relay {
         reverse_proxy 127.0.0.1:8766
     }
@@ -95,7 +99,7 @@ relay-test.example.com {
 
 将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
 
-官方联机节点直连 Rust 服务，客户端安装包由 CNB 公开 Release 分发。 [版本分发与主服切换](update-design.md)
+官方联机节点直连 Rust 服务，客户端安装包由 CNB 公开 Release 分发。 [版本分发与主服切换](release.md)
 
 没有域名的局域网私服可把 JSON 的 `bind` 改为本机私有 IPv4，例如 `192.168.1.25:8766`。Windows Server 可按可信网段放行 TCP 端口，玩家在服务器列表填 `http://192.168.1.25:8766`。公网上的明文地址还需玩家对该条目显式允许 HTTP/WS，明文连接中的口令可被链路观察者读取。
 
@@ -148,7 +152,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 3. 用最新 Hash 请求 `GET /config?hash=<config_hash>`，再单独发送 `If-None-Match`。两次均应得到 304 和空响应体。写入非法 JSON 后再次拉取，新建房间应仍使用上一份有效快照，服务端日志应记录解析错误。
 4. 两个客户端用 [Play-Lobby-Dual.bat](../Tools/Play-Lobby-Dual.bat) 走局域网创建和加入流程，预期联网功能可用且两端数值一致。关闭房间、断开公网后启动单机，预期启动和游玩不受配置下载影响。
 
-## 公网协议 v18
+## 公网协议
 
 在 `ws://127.0.0.1:8766/game` 上收发 JSON 文本消息。每个请求得到一条响应。连接的第一条应用消息必须是 `hello`，错误口令或版本不匹配会返回错误并关闭连接。通过后，列表、房间操作和对局命令使用同一条连接。观战快照使用独立的 `/spectate` 连接。
 
@@ -238,4 +242,4 @@ Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次
 
 ## 主服切换与回退
 
-**部署端**先在测试子域名或临时端口完成本页的双端与观战验收，并由 **Windows** 断开公网复测 LAN。公网切换、正式更新清单推广和成对回退按发布文档的顺序执行。 [PVZ 版本分发与主服切换](update-design.md)
+**部署端**先在测试子域名或临时端口完成本页的双端与观战验收，并由 **Windows** 断开公网复测 LAN。公网切换、正式更新清单推广和成对回退按发布文档的顺序执行。 [PVZ 版本分发与主服切换](release.md)

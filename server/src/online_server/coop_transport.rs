@@ -69,7 +69,10 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
         tokio::select! {
-            input = socket.next() => match input {
+            // TCP can deliver a whole backlog together after a stall. Apply backpressure
+            // at the burst limit while still draining replies and processing heartbeats.
+            input = socket.next(), if channel != Channel::Control || burst < 48
+                || burst_window.elapsed() >= Duration::from_millis(100) => match input {
                 Some(Ok(Message::Binary(bytes))) => {
                     let now = Instant::now();
                     if now.saturating_duration_since(ingress) >= Duration::from_secs(1) {
@@ -83,7 +86,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                     messages += 1;
                     burst += 1;
-                    if messages > 256 || (channel == Channel::Control && burst > 48) {
+                    if messages > 256 {
                         return;
                     }
                     match channel {

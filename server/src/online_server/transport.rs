@@ -46,6 +46,7 @@ pub(super) struct Slots {
     spectate: Semaphore,
     coop_control: Semaphore,
     coop_frame: Semaphore,
+    stats: Semaphore,
 }
 
 impl Slots {
@@ -55,6 +56,7 @@ impl Slots {
             spectate: Semaphore::new(max_rooms * crate::room_service::VIEWER_SEATS + 16),
             coop_control: Semaphore::new(max_rooms * 12 + 16),
             coop_frame: Semaphore::new(max_rooms * 8 + 16),
+            stats: Semaphore::new(64),
         }
     }
 }
@@ -146,6 +148,39 @@ async fn accept<'a>(
         .split_inclusive(|&byte| byte == b'\n')
         .next()
         .unwrap_or_default();
+    if request_line.split(|&b| b == b' ').nth(1).is_some_and(|p| p.starts_with(b"/api/stats/")) {
+        let head_only = request_line.starts_with(b"HEAD ");
+        let stats_slot = slots.stats.try_acquire().ok();
+        // Stats requests have a separate bounded queue. Release the handshake
+        // permit before waiting on any query.
+        drop(header_slot);
+        let (status, body) = if stats_slot.is_some() {
+            match super::stats_http::handle(rooms, ip, &headers).await {
+                Ok(body) => ("200 OK", body),
+                Err(status) => (status, std::sync::Arc::from(format!(r#"{{"error":"{status}"}}"#))),
+            }
+        } else {
+            (
+                "503 Service Unavailable",
+                std::sync::Arc::from(r#"{"error":"503 Service Unavailable"}"#),
+            )
+        };
+        let allow = if status == "405 Method Not Allowed" {
+            "Allow: GET\r\n"
+        } else {
+            ""
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{allow}Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        write.write_all(response.as_bytes()).await?;
+        if !head_only {
+            write.write_all(body.as_bytes()).await?;
+        }
+        write.shutdown().await?;
+        return Ok(None);
+    }
     if let Some(target) = std::str::from_utf8(request_line).ok().and_then(|line| {
         let mut fields = line.split_ascii_whitespace();
         let (method, target, version) = (fields.next()?, fields.next()?, fields.next()?);

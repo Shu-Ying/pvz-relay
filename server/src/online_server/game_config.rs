@@ -23,6 +23,11 @@ impl Store {
         }
     }
 
+    pub fn current_hash(&self) -> String {
+        self.current.lock().unwrap().clone().unwrap_or_else(GameConfig::empty)
+            .hash().chars().take(8).collect()
+    }
+
     pub fn latest(&self) -> Arc<GameConfig> {
         let mut current = self.current.lock().unwrap();
         if let Some(path) = &self.path {

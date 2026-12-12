@@ -610,6 +610,8 @@ struct GiftReceipt {
 }
 
 pub struct Room {
+    #[cfg(feature = "online-server")]
+    pub(crate) stats_leaks: [u64; 4],
     game_config: std::sync::Arc<crate::game_config::GameConfig>,
     seats: Vec<Seat>,
     receipts: BTreeMap<BreachId, Receipt>,
@@ -655,6 +657,8 @@ impl Room {
             status: MatchStatus::Running,
             snow_handoff_pending: false,
             defeat_zombie: None,
+            #[cfg(feature = "online-server")]
+            stats_leaks: [0; 4],
         })
     }
 
@@ -776,6 +780,10 @@ impl Room {
         if !zombie.mind_controlled {
             self.seats[from].board_revision += 1;
             self.seats[from].cleared = false;
+        }
+        #[cfg(feature = "online-server")]
+        if !zombie.mind_controlled && !bounce && from < 4 {
+            self.stats_leaks[from] += 1;
         }
         self.receipts.insert(id, Receipt {
             zombie,

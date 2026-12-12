@@ -142,9 +142,11 @@ impl Channel {
     }
 }
 
+// ResyncRequest carries these values on the wire (RelayCoop::Role reserves 0 for Solo).
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
-    P1,
+    P1 = 1,
     P2,
     Spectator,
 }
@@ -222,6 +224,31 @@ pub struct Session {
     pub generation: u64,
 }
 
+// A stalled reader needs the newest cursor and HUD, but every distinct action in order.
+// Return false for a retry already queued. Never merge the private and spectator HUDs.
+pub(crate) fn prepare_control(queue: &mut VecDeque<Vec<u8>>, packet: &[u8]) -> bool {
+    let Some(next) = Header::read(packet) else { return true };
+    match next.kind {
+        Kind::CursorSync | Kind::DualHudState => {
+            queue.retain(|old| {
+                !Header::read(old).is_some_and(|h| {
+                    h.kind == next.kind && h.match_id == next.match_id
+                        && h.board_epoch == next.board_epoch && h.conn_gen == next.conn_gen
+                        && h.round_revision == next.round_revision && h.phase == next.phase
+                        && (h.kind == Kind::CursorSync || h.cmd_seq == next.cmd_seq)
+                })
+            });
+        }
+        Kind::InputCmd | Kind::InputAck => {
+            if queue.iter().any(|old| old.as_slice() == packet) {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 impl State {
     fn permits(&self, endpoint: Endpoint) -> bool {
         if self.match_id == 0 {
@@ -249,6 +276,9 @@ impl State {
         let Some(peer) = self.connections.get_mut(&to) else {
             return false;
         };
+        if !prepare_control(&mut peer.control, packet) {
+            return true;
+        }
         if peer.control.len() >= QUEUE_LIMIT {
             self.connections.remove(&to);
             if to.role == Role::P2 {
@@ -889,6 +919,37 @@ mod tests {
         let notice = Header::read(&resync).unwrap();
         assert_eq!(notice.kind, Kind::ResyncRequest);
         assert_eq!(notice.conn_gen, guest.generation);
+        assert_eq!(&resync[HEADER..], &[2]);
+
+        let rebound = connect(&hub, 1, Role::P1, Channel::Control, 7, now);
+        rebound.poll_control().unwrap();
+        let notice = rebound.poll_control().unwrap();
+        assert_eq!(&notice[HEADER..], &[2]);
+        assert_eq!(Header::read(&notice).unwrap().conn_gen, guest.generation);
+    }
+
+    #[test]
+    fn slow_host_keeps_ordered_actions_and_latest_cursor() {
+        let hub = Hub::default();
+        let now = Instant::now();
+        hub.update(7, roster(2), now);
+        let host = connect(&hub, 1, Role::P1, Channel::Control, 7, now);
+        let guest = connect(&hub, 2, Role::P2, Channel::Control, 7, now);
+        host.poll_control().unwrap();
+        host.poll_control().unwrap();
+        let plant = header(&guest, 7, Kind::InputCmd, 1).write(&[6]);
+        let pickup = header(&guest, 7, Kind::InputCmd, 2).write(&[3]);
+        assert!(guest.send_control(&plant));
+        assert!(guest.send_control(&pickup));
+        for seq in 3..200 {
+            assert!(guest.send_control(&header(&guest, 7, Kind::CursorSync, seq).write(&[0])));
+            assert!(guest.send_control(&plant));
+        }
+        assert!(host.is_current());
+        assert_eq!(host.poll_control().unwrap(), plant);
+        assert_eq!(host.poll_control().unwrap(), pickup);
+        assert_eq!(Header::read(&host.poll_control().unwrap()).unwrap().cmd_seq, 199);
+        assert!(host.poll_control().is_none());
     }
 
     #[test]

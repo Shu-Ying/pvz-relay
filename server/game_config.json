@@ -1061,7 +1061,7 @@
     "family-pea-poison": {"enabled": true, "weight": 1, "buildupPercent": 8},
     "family-pea-freeze": {"enabled": true, "weight": 1, "buildupPercent": 8},
     "family-pea-shock": {"enabled": true, "weight": 1, "buildupPercent": 8},
-    "family-pea-barrage": {"enabled": true, "weight": 1, "damagePercent": 40, "critRatePercent": 25, "pierceCount": 3, "shockwaveRadiusPx": 75, "shockwaveElementRatio": 0.5},
+    "family-pea-barrage": {"enabled": true, "weight": 1, "damagePercent": 40, "critRatePercent": 25, "pierceCount": 3, "shockwaveRadiusPx": 115, "secondHitPercent": 60, "laterHitPercent": 40, "shockwaveElementRatio": 0.5},
     "family-lobber-burn": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-poison": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-freeze": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
@@ -1070,7 +1070,12 @@
     "family-mushroom-burn": {"enabled": true, "weight": 1, "buildupPercent": 6},
     "family-mushroom-freeze": {"enabled": true, "weight": 1, "buildupPercent": 6},
     "family-mushroom-shock": {"enabled": true, "weight": 1, "buildupPercent": 6},
-    "family-mushroom-spore-burst": {"enabled": true, "weight": 1, "damagePercent": 45, "critRatePercent": 25},
+    "family-mushroom-spore-burst": {
+      "enabled": true, "weight": 1, "damagePercent": 45, "critRatePercent": 25,
+      "radiusPx": 170, "durationTicks": 15,
+      "soloMultiplier": 4, "pairMultiplier": 2, "crowdMultiplier": 1,
+      "puffBuildupPercent": 12, "fumeBuildupPercent": 16, "gloomBuildupPercent": 6
+    },
     "stats": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
     "production": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
     "haste": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "cooldownReducePercent": {"1": 7, "2": 10, "3": 15}},

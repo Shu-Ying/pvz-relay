@@ -21,7 +21,17 @@
 
 从源码开始时，执行 `git clone --recurse-submodules https://github.com/Shu-Ying/pvz-relay.git`。在已有克隆里，可从根目录运行 `git submodule update --init --recursive`，让客户端检出主仓固定的提交。更新前先确认客户端工作区的改动已保存。
 
-Steam 游戏资源保存在 Git 忽略的 `local/`。构建、测试和实机操作由用户执行，助手按 [AGENTS.md](../AGENTS.md) 做静态检查。 [当前架构与早期设计](PVZ.md) · [CI 和发布](ci-release-plan.md)
+Steam 游戏资源保存在 Git 忽略的 `local/`。构建、测试和实机操作由用户执行，助手按 本地 `AGENTS.md` 做静态检查。 [CI 和发布](release.md)
+
+## 客户端与房间服务
+
+每个出战席模拟一张草坪。独立席由本机模拟，合作席由 1P 模拟，2P 提交操作并接收画面。房间服务负责座位、波次、接力、重连和团队结果。
+
+| 路径 | 进程与通道 | 参考 |
+| --- | --- | --- |
+| Windows 局域网 | `pvz-relay-prototype.exe` 提供 UDP 发现、TCP 对局和独立观战通道 | [房间协议](../protocol/relay.md) |
+| Windows 与 Android 公网 | Rust 客户端连接 `pvz-relay-server`，通过 `/game` 管理房间与对局 | [部署与握手](hosted-online-deployment.md#公网协议) |
+| 合作与观战 | 公网合作使用 `/coop`、`/coop/frame`，观战使用 `/spectate` | [合作](coop-seat-protocol.md) · [观战](teammate-spectating.md) |
 
 ## 扩展海克斯
 

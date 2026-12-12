@@ -1,12 +1,10 @@
-# PvZ1 联机接力肉鸽模式 — 关卡与服务端刷怪设计规范 (v2.1)
+# 座位、经验与波次生成
 
-本文档面向开发与 AI Agent 实现，定义了 2–4 人联机接力模式的核心局内规则、难度模式编排、全量僵尸权重表及服务端波次生成算法。
-
----
+选卡、地形和特殊玩法见[关卡设计](level-design.md)。合作双方占一个出战席，观战席不参与计算。
 
 ## 1. 核心联机与局内规则 (Core Rules)
 
-### 1.1 座位与接力机制 (2–4 人)
+### 1.1 座位与接力机制
 * **座位顺序**：`Seat 1 -> Seat 2 -> ... -> Seat N`（`Seat N` 为守底位）。
 * **服务端按座位排表**：每关准备时，服务端按已占用槽位的顺序锁定座位梯度，并向每个座位下发自己的整关波次表。各座位按本地战斗进度独立推进波次，按地形规则抽取出场行。开战前进出房间或换座会刷新座位卡片。空槽不计入顺序，最后一个已占用座位为守底位。
 * **座位梯度**：`dist = (player_count - 1) - seat_index`，其中 `seat_index` 是从 0 起算的已占用座位排名。2 人局采用 `1 → 0`，3 人局采用 `2 → 1 → 0`，4 人局采用 `3 → 2 → 1 → 0`，单人房采用 `0`。
@@ -66,14 +64,7 @@
     ```
     * **进关生成与触发同步**：进入新关时，守底位遍历每行 `row`，查询 `slot = row_to_mower_slot(row, is_six_row)`，仅当 `(used_mower_mask & (1 << slot)) == 0` 时生成对应地形小推车（水路为泳池清理车，屋顶为屋顶清理车）；触发时执行 `used_mower_mask |= 1 << slot` 并同步 `MOWERS`。
 
-### 1.2 肉鸽构筑与跨关继承
-* **重置与保留**：每关重置场上植物与阳光；已解锁的植物卡组跨关保留。
-* **初始卡组**：默认解锁 `Sunflower`（向日葵）、`Peashooter`（豌豆射手）、`WallNut`（坚果墙）和 `PotatoMine`（土豆地雷）。快速难度首关进行 **5 次随机植物三选一**，其他难度进行 **4 次**。
-  * 紫卡已改为免前置直种，直接混入常规三选一卡池。
-  * 地形卡（荷叶、花盆）均无抽卡保底机制，鼓励队友跨屏支援或接力硬扛（香蒲陆水直种/屋顶需花盆、蘑菇白天直种等地形细则沿用 [level-design.md](level-design.md)）。
-  * **屋顶关卡初始花盆预置规则（所有难度、所有 Roof 场景、全员各座位生效）**：
-    * 参考原版 5-1，开局初始化草坪时在左侧 3 列（`col 0..=2`，全部 5 行，共 15 格）默认预置普通 `FlowerPot`。
-    * 预置花盆为标准场上植物实体，不提供免费补种或自动重生；若被蹦极偷走、巨人砸毁、投篮/小丑摧毁或被主动铲除，均不恢复；补种或向右侧第 4–9 列扩建阵型仍需依赖抽到 `FlowerPot` 或队友送植物支援。
+### 1.2 过关奖励
 * **过关奖励**：每次进入新关卡按难度赠送植物三选一与海克斯/增益三选一：
   * `Fast`：过关赠送 **5 次**植物三选一 + **2 次**海克斯/增益三选一。
   * `Normal`：过关赠送 **3 次**植物三选一 + **2 次**海克斯/增益三选一。
@@ -286,52 +277,6 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, seat, &mut bobsled_unloc
 - **单座位定向刷出**：触发雪人事件时，服务端从当前在战座位中随机指定 **1 个目标座位**（`target_seat`）及中后期波次（如第 2 旗附近），仅该座位刷出 1 只 `Yeti`，避免多人同表各刷一只导致奖励翻倍。
 - **全队共享奖励**：该 `Yeti` 在逃跑前被击杀后，服务端为全队记入 **1 次额外海克斯三选一**（通关且有后续关卡时按顺序领取；若本关失败或雪人逃跑则不产生奖励）。
 
----
+## 5. 查询各关配置
 
-## 5. 全难度关卡配置表
-
-### 5.1 快速模式（`Fast`，5 关）
-系数：`budget_multiplier = 0.8`, `elite_weight_multiplier = 1.1`, `giga_weight_multiplier = 0.25`。
-
-| 关序 | 地图 | 旗数 (波数) | `base` | `step` | 目标单人总数 (模拟期望) | 僵尸池 (`zombie_pool`) | 定点事件 / 压迫点 |
-| :---: | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| **1** | Day | 1 (10) | 2.5 | 1.50 | 60–75 (~67) | Basic, Conehead, Buckethead, **PoleVaulter** | 第 3 波起出撑杆，前期即考核防漏 |
-| **2** | Night | 2 (20) | 2.0 | 0.85 | 110–130 (~118) | Basic, Conehead, Buckethead, Newspaper, ScreenDoor, **Dancing**, **Football** | 舞王召唤伴舞 + 橄榄球冲锋；第 2 旗墓碑钻出 |
-| **3** | Pool | 2 (20) | 3.0 | 1.15 | 130–160 (~145) | Basic, Conehead, Buckethead, Snorkel, **DolphinRider**, **Zomboni**, **BobsledTeam** | 无水路保护；冰车铺道后解锁雪橇 |
-| **4** | Fog | 2 (20) | 3.5 | 1.30 | 140–170 (~153) | Basic, Conehead, Buckethead, **DolphinRider**, **Balloon**, **JackInTheBox**, **Pogo**, **Digger** | 水陆空地下全维度偷袭，气球无上限压迫防空 |
-| **5** | Roof | 3 (30) | 3.5 | 1.05 | 220–260 (~240) | Basic, Conehead, Buckethead, **Bungee**, **Catapult**, **Ladder**, **PoleVaulter**, **Balloon**, **Gargantuar**, **GigaGargantuar** | 开局左侧 3 列预置花盆（扩建与补种无保底）；第 10 波出巨人，第 15 波起低概率出红眼（`0.25x` 权重） |
-
-### 5.2 普通模式（`Normal`，7 关）
-结构：`1 Day → 1 Night → 2 Pool → 1 Fog → 2 Roof`（`budget_multiplier = 1.1`, `elite_weight_multiplier = 1.4`, `giga_weight_multiplier = 0.60`）。同大区多关按「基础机制引入 → 完整精英池」两段递增：
-
-| 关序 | 地图 | 旗数 (波数) | `base` | `step` | 僵尸池梯度 | 定点事件 |
-| :---: | :--- | :---: | :---: | :---: | :--- | :--- |
-| **1** | Day-1 | 1 (10) | 2.5 | 1.50 | Basic, Conehead, Buckethead, PoleVaulter | — |
-| **2** | Night-1 | 2 (20) | 2.0 | 0.85 | Basic, Conehead, Buckethead, Newspaper, ScreenDoor, Dancing, Football | 第 2 旗墓碑钻出 |
-| **3** | Pool-1 | 2 (20) | 2.5 | 1.00 | Basic, Conehead, Buckethead, Snorkel, DolphinRider | 无水路保护 |
-| **4** | Pool-2 | 3 (30) | 3.0 | 1.10 | Pool-1 池 + Zomboni, BobsledTeam | 冰车 + 雪橇组合压迫 |
-| **5** | Fog-1 | 2 (20) | 3.5 | 1.30 | Basic, Conehead, Buckethead, DolphinRider, Balloon, JackInTheBox, Pogo, Digger | — |
-| **6** | Roof-1 | 3 (30) | 3.0 | 1.00 | Basic, Conehead, Buckethead, Bungee, Catapult, Ladder, PoleVaulter, Balloon | 屋顶机械 + 防空考核 |
-| **7** | Roof-2 | 3 (30) | 3.5 | 1.15 | Roof-1 池 + Gargantuar, GigaGargantuar | 终局攻坚 |
-
-### 5.3 困难模式（`Hard`，9 关）与极难模式（`Extreme`，12 关）
-`Hard` 结构为 `2 Day → 2 Night → 2 Pool → 1 Fog → 2 Roof`（取下表第 1–5、7、9、11–12 关）；`Extreme` 结构为 `2 Day → 2 Night → 3 Pool → 2 Fog → 3 Roof`（取下表全部 12 关），并通过 `DifficultyConfig` 区分倍率（`Hard`: `1.6x / 1.8x / 1.20x`；`Extreme`: `2.3x / 2.5x / 2.00x`）。
-同大区多关递增规则：
-- 第 1 小关：引入大区核心地形/常规怪，不含该大区顶级精英。
-- 第 2 小关：补全该大区完整精英池，`base +0.5` 或旗数 `+1`。
-- 第 3 小关（`Pool-3` / `Roof-3`）：跨区精英混编 + 巨人/红眼高压收底，旗数拉至 3–4 旗。
-
-| 关序 | 地图 | 旗数 (波数) | `base` | `step` | 僵尸池梯度 | 定点事件 |
-| :---: | :--- | :---: | :---: | :---: | :--- | :--- |
-| **1** | Day-1 | 2 (20) | 2.0 | 0.80 | Basic, Conehead, Buckethead, PoleVaulter | — |
-| **2** | Day-2 | 2 (20) | 2.5 | 0.95 | Day-1 池 + Football | — |
-| **3** | Night-1 | 2 (20) | 2.5 | 0.90 | Basic, Conehead, Buckethead, Newspaper, ScreenDoor, Dancing | 第 2 旗墓碑钻出 |
-| **4** | Night-2 | 3 (30) | 2.5 | 1.00 | Night-1 池 + Football, JackInTheBox | 第 3 旗墓碑钻出 |
-| **5** | Pool-1 | 2 (20) | 2.5 | 1.00 | Basic, Conehead, Buckethead, Snorkel, DolphinRider | — |
-| **6** | Pool-2 | 3 (30) | 3.0 | 1.05 | Pool-1 池 + Zomboni, BobsledTeam | — |
-| **7** | Pool-3 | 3 (30) | 3.5 | 1.15 | Pool-2 池 + PoleVaulter, Football, Gargantuar | 泳池巨人收底 |
-| **8** | Fog-1 | 2 (20) | 3.0 | 1.15 | Basic, Conehead, Buckethead, DolphinRider, Balloon, Pogo, Digger | — |
-| **9** | Fog-2 | 3 (30) | 3.5 | 1.20 | Fog-1 池 + JackInTheBox, Dancing, Zomboni, BobsledTeam |  |
-| **10** | Roof-1 | 3 (30) | 3.0 | 1.05 | Basic, Conehead, Buckethead, Bungee, Catapult, Ladder, PoleVaulter | — |
-| **11** | Roof-2 | 3 (30) | 3.5 | 1.15 | Roof-1 池 + Balloon, Football, Gargantuar | 屋顶巨人压迫 |
-| **12** | Roof-3 | 4 (40) | 3.5 | 1.20 | Roof-2 池 + JackInTheBox, GigaGargantuar | 4 旗终局总攻 |
+在 [game_config.json](../server/game_config.json) 查看 `waves.stages`（逐关配置）、`waves.difficulty`（难度倍率）、`waves.zombies`（僵尸池）和 `stage_maps`（地图覆盖），对照 [stage.rs](../server/src/stage.rs) 的关卡选择与波次生成。末关默认使用[僵王博士终局规则](level-design.md#僵王博士终局关卡)，不能用普通屋顶关的波次表推算。

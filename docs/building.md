@@ -1,6 +1,6 @@
 # 编译、环境搭建与发布指南
 
-[项目 README](../README.md) · [项目文档索引](README.md) · [开发与联调](development.md) · [CI 与发布](ci-release-plan.md)
+[项目 README](../README.md) · [项目文档索引](README.md) · [开发与联调](development.md) · [CI 与发布](release.md)
 
 ## 环境搭建
 
@@ -107,4 +107,4 @@ python -m pip install --target build/linux-tools/python ziglang==0.15.2
 
 需要用当前工作区源码编译指定版本时，双击 [Build-Version.bat](../Tools/Build-Version.bat) 输入版本号，或运行 `./Tools/Build-Version.bat 1.0.4`。它使用相同的工具链、签名和中文资源，在隔离目录构建，保留当前源码的未提交改动。产物写入 `release/version-builds/<版本>/<构建编号>/`，其中 Android 包命名为 `pvz-android-arm64-<版本>.apk`。根目录 `VERSION`、常规构建目录和已有发布包保留原状。
 
-Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。完整包、清单生成和双端验收见[版本分发与主服切换](update-design.md)。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。
+Windows 窗口标题和 Android 安装后的应用名称均为「植物大战僵尸联机版」。完整包、清单生成和双端验收见[版本分发与主服切换](release.md)。独立公网服务端的构建与部署见[公网托管服务部署与验收](hosted-online-deployment.md)。

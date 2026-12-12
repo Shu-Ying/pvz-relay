@@ -19,7 +19,7 @@ use tokio_tungstenite::{
 };
 
 use crate::spectate_wire::{MAX_FRAGMENT, MAX_FRAGMENTS};
-use crate::room_service::{PLAYER_SEATS, VIEWER_SEATS};
+use crate::room_service::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, VIEWER_SEATS};
 
 use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget};
 
@@ -272,7 +272,8 @@ impl Session {
     fn watch(&self, seat: u8, generation: u32) -> bool {
         let target = match usize::from(seat) {
             0 => None,
-            seat if seat <= PLAYER_SEATS && seat - 1 != self.ticket.seat && generation != 0 => {
+            seat if seat <= PLAYER_SEATS && seat - 1 != self.ticket.seat
+                && PARTNER_VIEWER_OFFSET + seat - 1 != self.ticket.seat && generation != 0 => {
                 Some((seat - 1, generation))
             }
             _ => return false,
@@ -635,7 +636,7 @@ mod tests {
         let hub = Arc::new(Hub::new());
         hub.set_attendance(Attendance {
             match_id: 7,
-            players: [Some(1), Some(2), None, None, Some(3), None],
+            players: [Some(1), Some(2), None, None, Some(3), None, None, Some(4), None, None],
         });
         let now = Instant::now();
         let attach = |game, side| {
@@ -645,6 +646,9 @@ mod tests {
         let publisher = attach(1, 11);
         let first = attach(2, 12);
         let second = attach(3, 13);
+        let partner = attach(4, 14);
+        assert!(!partner.watch(2, 1));
+        assert!(partner.watch(1, 2));
         assert!(first.watch(1, 4));
         assert!(second.watch(1, 9));
         assert!(*publisher.demand.borrow());
@@ -656,8 +660,13 @@ mod tests {
         assert_eq!((first_frame.generation, second_frame.generation), (4, 9));
         assert!(Arc::ptr_eq(&first_frame.frame, &second_frame.frame));
         assert_eq!(&first_frame.frame.payload[..], b"new");
+        let partner_frame = partner.mailbox.latest.lock().unwrap().take().unwrap();
+        assert_eq!(partner_frame.generation, 2);
+        assert!(Arc::ptr_eq(&first_frame.frame, &partner_frame.frame));
         assert!(first.watch(0, 4));
         drop(second);
+        assert!(*publisher.demand.borrow());
+        drop(partner);
         assert!(!*publisher.demand.borrow());
     }
 
@@ -667,7 +676,7 @@ mod tests {
         let hub = Arc::new(Hub::new());
         hub.set_attendance(Attendance {
             match_id: 7,
-            players: [Some(1), None, None, None, None, None],
+            players: [Some(1), None, None, None, None, None, None, None, None, None],
         });
         let now = Instant::now();
         assert!(service.issue(Arc::clone(&hub), 2, 7, now).is_none());
@@ -681,7 +690,7 @@ mod tests {
         let replaced = service.issue(Arc::clone(&hub), 1, 7, now).unwrap();
         hub.set_attendance(Attendance {
             match_id: 7,
-            players: [Some(3), None, None, None, None, None],
+            players: [Some(3), None, None, None, None, None, None, None, None, None],
         });
         assert!(service.claim(&replaced, now).is_none());
     }

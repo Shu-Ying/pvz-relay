@@ -1,4 +1,8 @@
 mod maintenance;
+mod stats_http;
+pub(crate) fn release_version() -> Option<String> {
+    maintenance::release_version()
+}
 mod config;
 mod coop_transport;
 mod game_config;
@@ -37,17 +41,43 @@ pub async fn run() -> io::Result<()> {
         settings.max_rooms,
         settings.requires_password()
     );
+    let path = std::env::var_os("PVZ_STATS_DB_PATH")
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "./data/stats.db".into());
+    let (stats, _drain) = match crate::stats::Service::start(std::path::Path::new(&path)) {
+        Ok((s, d)) => (Some(s), Some(d)),
+        Err(error) => {
+            eprintln!("WARN stats unavailable: {error}");
+            (None, None)
+        }
+    };
     tokio::select! {
-        result = serve(listener, settings) => result,
+        result = serve_with_stats(listener, settings, stats) => result,
+        result = terminate() => result,
         result = tokio::signal::ctrl_c() => result,
     }
 }
 
+async fn terminate() -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?.recv().await;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    std::future::pending().await
+}
+
+#[cfg(test)]
 async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
+    serve_with_stats(listener, settings, None).await
+}
+
+async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Option<crate::stats::Service>) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
     let rooms = Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl)
-        .with_coop(settings.coop_pair_rate.is_some()).with_game_config(crate::game_config::config_path()?));
+        .with_stats(stats).with_coop(settings.coop_pair_rate.is_some()).with_game_config(crate::game_config::config_path()?));
     rooms.config.latest();
     let burst = settings.spectate.map_or(0, |limits| limits.max_frame_bytes() + spectate::FRAME_HEADER)
         .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });

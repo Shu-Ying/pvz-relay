@@ -12,5 +12,7 @@ pub mod room;
 pub mod room_service;
 mod room_wire;
 pub mod spectate_wire;
+#[cfg(feature = "online-server")]
+mod stats;
 pub mod stage;
 pub mod stage_mutator;

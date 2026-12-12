@@ -7,6 +7,10 @@ Type=simple
 User=pvz-relay
 Group=pvz-relay
 WorkingDirectory=/opt/pvz-relay-server
+StateDirectory=pvz-relay
+StateDirectoryMode=0700
+Environment=PVZ_STATS_DB_PATH=/var/lib/pvz-relay/stats.db
+EnvironmentFile=-/etc/pvz-relay/stats.env
 ExecStart=/opt/pvz-relay-server/pvz-relay-server
 Restart=always
 LimitNOFILE=65535

@@ -2,31 +2,12 @@
 
 基于开源 C++ 重构版 [PvZ-Portable](https://github.com/wszqkzqk/PvZ-Portable) 与 Rust 联机服务端制作的《植物大战僵尸》多人联机魔改版，支持 **Windows x64** 与 **Android arm64** 跨平台联机。
 
-- **2–4 人接力防守**：每名玩家守卫独立草坪；前序座位被突破时僵尸转移到下一座位，末座失守则全队失败。
-- **肉鸽关卡与海克斯强化**：支持 `Fast`（5 关）、`Normal`（7 关）、`Hard`（9 关）、`Extreme`（12 关），含闪电夜、排山倒海等关卡玩法与僵王博士终局关卡；每局 6 槽起步随升级扩展至 10 槽（带上「万能口袋」可扩展至 11 槽），通过植物三选一与白银 / 金色 / 彩色海克斯构筑阵地。
-- **实时支援与队友观战**：支持全局暂停、按快捷键向队友赠送阳光或免费植物卡，以及点击队友头像实时观看对方草坪。
-- **植物星级与玩法扩展**：包含 6+ 种植物星级成长线（最高 3 星）、紫卡直接种植、蘑菇白天工作，支持单人冒险、局域网房间与公网服务器联机。
+- **接力与合作**。最多四个出战席，每席一张草坪，支持两人合席，另有两个观战席。漏过的僵尸转移到下一张草坪，守底位失守则全队失败。
+- **闯关与成长**。快速、普通、困难、极难分别有 5、7、9、12 关。通过植物三选一和海克斯构筑阵容，图鉴记录植物星级进度。
+- **队友支援**。点击头像观看队友草坪，可以赠送阳光或植物卡。发送方支付植物费用和手续费，接收方可免费种植一次。
+- **显示与资源**。支持宽屏、画面锐化和可选的 [2× 高清贴图](docs/hd-textures.md)。源码仓库不包含原版游戏资源。
 
-## 画面与宽屏增强
-- **现代宽屏适配（16:9 ~ 20:9）**：保持垂直 `600` 逻辑高度不变，向左右对称扩展视野并预留侧边 HUD 空间，适配 PC 宽屏与移动端异形屏安全区（Safe Area）。核心草坪、植物种植、刷怪与碰撞判定严格锁定在原版 `[0, 800] × [0, 600]` 逻辑坐标系内，确保多人联机同步与原版手感的兼容性。
-- **原生分辨率渲染与高清字体**：渲染管线直接输出至窗口/屏幕原生分辨率帧缓冲；动态矢量字体（`SysFont`）按物理视口倍率高清光栅化，原版位图字库（`ImageFont`）支持 2x 纹理替换，图鉴文本、界面按钮与卡片阳光数字均清晰呈现。
-- **可选 2× 高清材质扩展（`hd.pak`）**：支持外挂 2× 超分资源包，逻辑尺寸与物理纹理尺寸分离，所有 `.reanim` 骨骼动画锚点与 UI 布局保持原版比例；未放置高清包时自动回退至原版 1× 资源，不影响不同画质配置的玩家同房联机。详情见[2× 高清贴图](docs/hd-textures.md)。
-- **智能画面锐化**：在游戏内 **「选项 / 设置」** 菜单中提供 **「画面锐化」** 开关。默认根据资源状态自动适配：未加载 `hd.pak` 时默认开启锐化以提升原版贴图清晰度；检测到 `hd.pak` 时默认切换为线性采样（`GL_LINEAR`），呈现更顺滑的 2x 画质（亦可随时手动切换并保存）。
----
-## 高清材质包（可选）
-本源码仓库不包含原版或超分游戏美术资源。CNB 发布的 Windows 和 Android 完整包已内置 `hd.pak`，默认启用高清贴图，Android 首次启动会自动解压。自行准备资源时可按以下方式安装。
-### 1. Windows 端
-将 `hd.pak` 直接放入游戏根目录，与 `main.pak` 同级即可：
-```text
-游戏目录/
-├── pvz-portable.exe
-├── main.pak          # 原版资源包（必需）
-└── hd.pak            # 2× 高清资源包（可选，放入即自动生效）
-```
-### 2. Android 端
-- **方式一（推荐）**：启动游戏后，在资源导入界面通过系统文件选择器选取 `hd.pak` 导入（与导入 `main.pak` 方式一致）。
-- **方式二**：通过电脑或文件管理器将 `hd.pak` 复制到应用私有数据目录下的 `files/` 文件夹中（与 `main.pak` 同级）。
-> **说明**：客户端启动时仅对 `hd.pak` 建立轻量级文件偏移索引，按需流式读取单张纹理并上传显存，不会将整包常驻内存；开发调试阶段亦支持在同级目录下使用散装 `hd_override/` 文件夹进行单图覆盖。
+[项目文档索引](docs/README.md) · [游玩与快捷键](docs/playing.md) · [构建](docs/building.md) · [公网部署](docs/hosted-online-deployment.md) · [版本发布与回退](docs/release.md)
 
 ## 怎么使用
 
@@ -44,29 +25,13 @@
 
 详细操作、快捷键、海克斯测试与存档位置见[游玩与客户端配置](docs/playing.md)，自建公网私服见[公网托管服务部署与验收](docs/hosted-online-deployment.md)。
 
-## 环境搭建
-
-| 目标平台 / 用途 | 所需环境 |
-| --- | --- |
-| Windows 客户端与局域网服务 | Git、Visual Studio 2022 / 2026（「使用 C++ 的桌面开发」，含 MSVC x64、CMake、vcpkg）、支持 Rust 2024 的 Rust 工具链 |
-| Android APK | JDK 25、Android SDK 37.0、Build-Tools 36.0.0、NDK 30.0.16248370、CMake 4.1.2、`aarch64-linux-android` Rust 目标、含项目 baseline 的独立 vcpkg |
-| 中文资源生成 | Python 3.10+、Pillow、自备 Steam 年度版游戏资源与汉化补丁 |
-
-克隆仓库（包含 `client/` 子模块）：
+## 从源码开始
 
 ```powershell
 git clone --recurse-submodules https://github.com/Shu-Ying/pvz-relay.git
 ```
 
-完整的环境变量配置、子模块同步与 Android 本地 vcpkg 初始化步骤见[编译、环境搭建与发布指南](docs/building.md#环境搭建)。
-
-## 构建与编译
-
-- **Windows 编译与启动**：在仓库根目录运行 `.\Tools\Scripts\Build-Windows.ps1`（或双击 [Build-Windows.bat](Tools/Build-Windows.bat)），详细参数与中文启动脚本见[Windows 编译与启动](docs/building.md#windows-编译与启动)。
-- **Android 编译与发布签名**：运行 `.\Tools\Scripts\Build-Android.ps1`（或双击 [Build-Android.bat](Tools/Build-Android.bat)），签名配置与包名说明见[Android 编译](docs/building.md#android-编译)和[Android 发布签名](docs/building.md#android-发布签名)。
-- **一键生成全平台发布包**：运行 `./Tools/Scripts/Build-Release.ps1`（或双击 [Build-Release.bat](Tools/Build-Release.bat)），产物说明见[一键生成发布产物](docs/building.md#一键生成发布产物)。
-- **独立公网服务端编译**：构建 `pvz-relay-server` 见[公网托管服务部署与验收](docs/hosted-online-deployment.md#下载或构建)。
-- **开发联调与更多文档**：同机双开、Rust 原型测试与新增海克斯见[开发与联调](docs/development.md)，元素伤害与反应规则见[元素伤害与交互机制](docs/element-gauge.md)，全部文档索引见[项目文档索引](docs/README.md)。
+按[构建指南](docs/building.md)准备 Windows 或 Android 环境与资源。同机双开、客户端与服务端职责见[开发与联调](docs/development.md)。
 
 ## 如何提交 Issue
 

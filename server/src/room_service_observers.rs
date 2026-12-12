@@ -4,7 +4,8 @@ use super::*;
 
 pub(crate) const PLAYER_SEATS: usize = 4;
 pub(crate) const OBSERVER_SEATS: usize = 2;
-pub(crate) const VIEWER_SEATS: usize = PLAYER_SEATS + OBSERVER_SEATS;
+pub(crate) const PARTNER_VIEWER_OFFSET: usize = PLAYER_SEATS + OBSERVER_SEATS;
+pub(crate) const VIEWER_SEATS: usize = PARTNER_VIEWER_OFFSET + PLAYER_SEATS;
 
 impl RoomState {
     pub(super) fn observer_matching(&self, predicate: impl Fn(&Member) -> bool) -> Option<usize> {
@@ -20,8 +21,10 @@ impl RoomState {
     pub(super) fn viewer_member(&self, index: usize) -> Option<&Member> {
         if index < PLAYER_SEATS {
             self.members.get(index)?.as_ref()
-        } else {
+        } else if index < PARTNER_VIEWER_OFFSET {
             self.observers.get(index - PLAYER_SEATS)?.as_ref()
+        } else {
+            self.members.get(index - PARTNER_VIEWER_OFFSET)?.as_ref()?.partner.as_deref()
         }
     }
 

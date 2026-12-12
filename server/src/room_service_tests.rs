@@ -48,7 +48,7 @@ fn enemy_hex_vote_waits_for_rewards_allows_changes_and_persists() {
     let start = snapshot.lines().find(|line| line.starts_with("ENEMY_HEX_VOTE_START ")).unwrap();
     let fields = start.split_whitespace().collect::<Vec<_>>();
     assert_eq!(&fields[1..4], &["3", "3", "1"]);
-    assert_eq!(&fields[6..], &["15000", "15000"]);
+    assert_eq!(&fields[6..], &["15000", "15000", "PLAYERS"]);
     let [first, second] = [fields[4], fields[5]];
     assert_ne!(first, second);
     for (seat, hex) in [(1, first), (2, first), (1, second)] {
@@ -71,34 +71,48 @@ fn enemy_hex_vote_waits_for_rewards_allows_changes_and_persists() {
 
 #[test]
 fn coop_partner_receives_enemy_hex_choices_and_votes_before_resolution() {
-    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
     join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+    join(&mut room, 3, "solo-key", "solo-id", "-", now).unwrap();
     for player in [1, 2] {
         assert_eq!(command(&mut room, player, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
     assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
     assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
-    start(&mut room, now, &[]);
+    start(&mut room, now, &[3]);
     room.run.as_mut().unwrap().stages = crate::stage::stages_for_difficulty(crate::stage::Difficulty::Fast).to_vec();
     room.advance_to_next_stage(now);
     room.advance_to_next_stage(now);
-    assert_eq!(command(&mut room, 1, "LOAD 3", now), "OK\n");
-    for slot in &mut room.member_mut(1).augments {
-        slot.draft.status = 3;
+    for seat in [1, 3] {
+        assert_eq!(command(&mut room, seat as u64, "LOAD 3", now), "OK\n");
+        for slot in &mut room.member_mut(seat).augments {
+            slot.draft.status = 3;
+        }
     }
-    assert_eq!(command(&mut room, 1, "ENEMY_HEX_READY 3", now), "OK\n");
+    for actor in [1, 3] {
+        assert_eq!(command(&mut room, actor, "ENEMY_HEX_READY 3", now), "OK\n");
+    }
     let snapshot = command(&mut room, 2, "SYNC", now);
     assert!(snapshot.contains("STAGE 3 3 "));
     let start = snapshot.lines().find(|line| line.starts_with("ENEMY_HEX_VOTE_START ")).unwrap();
     let choice = start.split_whitespace().nth(4).unwrap();
+    let other = start.split_whitespace().nth(5).unwrap();
+    let change = format!("ENEMY_HEX_VOTE_CAST 3 {other}");
+    assert_eq!(command(&mut room, 2, &change, now), "OK\n");
     let cast = format!("ENEMY_HEX_VOTE_CAST 3 {choice}");
     assert_eq!(command(&mut room, 2, &cast, now), "OK\n");
     let snapshot = command(&mut room, 2, "SYNC", now);
     assert!(snapshot.contains(&format!("ENEMY_HEX_VOTE_UPDATE 3 1:{choice}\n")));
     assert!(!snapshot.contains("ENEMY_HEX_VOTE_RESULT"));
     assert_eq!(command(&mut room, 1, &cast, now), "OK\n");
-    for player in [1, 2] {
-        assert!(command(&mut room, player, "SYNC", now).contains(&format!("ENEMY_HEX_VOTE_RESULT 3 {choice} {choice}\n")));
+    let snapshot = command(&mut room, 3, "SYNC", now);
+    assert!(snapshot.contains(" PLAYERS 1:0 2:0\n"), "{snapshot}");
+    assert!(!snapshot.contains("ENEMY_HEX_VOTE_RESULT"));
+    assert_eq!(command(&mut room, 3, &change, now), "OK\n");
+    for player in [1, 2, 3] {
+        let snapshot = command(&mut room, player, "SYNC", now);
+        assert!(snapshot.contains(" PLAYERS 1:0 2:0 3:1\n"), "{snapshot}");
+        assert!(snapshot.contains(&format!("ENEMY_HEX_VOTE_RESULT 3 {choice} {choice}\n")));
     }
 }
 
@@ -2238,7 +2252,10 @@ fn coop_partner_receives_finish_status_without_combat_authority() {
         room.member_mut(1).progress.as_mut().unwrap().add_kill_experience(10, crate::stage::Difficulty::Fast);
         let snapshot = command(&mut room, 2, "SYNC", now);
         let guest_room = snapshot.lines().find(|line| line.starts_with("ROOM ")).unwrap();
-        assert!(guest_room.ends_with(" R 0 1 10"), "{guest_room}");
+        let gift_seats = room.combat.as_ref().unwrap().card_gift_seats();
+        assert!(guest_room.ends_with(&format!(" R 0 1 10 {gift_seats}")), "{guest_room}");
+        assert_eq!(room.viewer_member(super::PARTNER_VIEWER_OFFSET).unwrap().connection, Some(2));
+        assert_eq!(room.viewer_member(0).unwrap().connection, Some(1));
 
         let expected = if defeated {
             assert_eq!(
@@ -2302,4 +2319,59 @@ fn coop_primary_leave_aborts_stage_and_keeps_partner_in_room() {
     assert!(snapshot.contains("ROOM W 0"));
     assert!(snapshot.contains("MEMBER 2 3 1 "));
     assert_eq!(command(&mut room, 3, "READY 1", now), "OK\n");
+}
+
+#[cfg(feature = "online-server")]
+#[test]
+fn hosted_stats_keep_one_uuid_and_ignore_retransmitted_offers() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    room.stats_tx = Some(tx);
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
+    let tier = room.member(1).augments[0].tier;
+    let first = format!("AUGMENT 1 1 {tier} 1 0 0 - stats haste");
+    let pick = format!("AUGMENT 1 1 {tier} 2 0 1 stats stats haste");
+    for msg in [&first, &first, &pick, &pick] {
+        assert_eq!(command(&mut room, 1, msg, now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "PICK 1", now), "OK\n");
+    let id = room.stats.as_ref().unwrap().id;
+    room.finish(now, 'V');
+    assert!(rx.try_recv().is_err());
+    room.advance_to_next_stage(now);
+    room.finish(now, 'D');
+    room.return_to_waiting(false, now);
+    let event = rx.try_recv().unwrap();
+    assert_eq!(event.id, id);
+    assert_eq!(id.get_version_num(), 4);
+    assert_eq!(event.stages.len(), 2);
+    assert_eq!(event.result, "lose");
+    assert_eq!(event.choices.len(), 2);
+    assert_eq!(event.choices.iter().filter(|h| h.decision.is_some()).count(), 1);
+    assert!(rx.try_recv().is_err());
+}
+
+#[cfg(feature = "online-server")]
+#[test]
+fn stats_leave_timeout_and_full_queue_do_not_change_gameplay() {
+    for reason in ["abandon", "disconnect", "full"] {
+        let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(usize::from(reason != "full"));
+        room.stats_tx = Some(tx);
+        start(&mut room, now, &[]);
+        room.settings.port = None;
+        if reason == "disconnect" {
+            room.disconnect(1, now);
+            assert!(rx.try_recv().is_err());
+            room.tick(now + super::MATCH_RESERVATION + Duration::from_secs(1));
+        } else {
+            room.leave(1, now);
+        }
+        if reason == "full" {
+            assert!(rx.try_recv().is_err());
+        } else {
+            assert_eq!(rx.try_recv().unwrap().result, reason);
+        }
+    }
 }

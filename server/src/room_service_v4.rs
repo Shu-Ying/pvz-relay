@@ -296,7 +296,7 @@ impl RoomState {
         reply.unwrap_or_else(error_reply)
     }
 
-    pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str]) -> Result<(), RoomError> {
+    pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str], _now: Instant) -> Result<(), RoomError> {
         let [round, tier, revision, refreshes, status, selected, options @ ..] = fields else {
             return Err("INVALID");
         };
@@ -431,6 +431,10 @@ impl RoomState {
         } else {
             *old = update;
         }
+        #[cfg(feature = "online-server")]
+        if let Some(stats) = &mut self.stats {
+            stats.offer(_now, seat - 1, round, candidates, (status == 1).then_some(*selected));
+        }
         Ok(())
     }
 
@@ -548,11 +552,12 @@ impl RoomState {
             let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
             let (level, experience) = progress.level_and_experience(difficulty);
             write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
+            let gift_seats = self.combat.as_ref()
+                .filter(|_| self.phase == Phase::Playing)
+                .map_or(0, crate::room::Room::card_gift_seats);
+            write!(reply, " {gift_seats}").expect("string writer");
             if !is_partner {
-                let gift_seats = self.combat.as_ref()
-                    .filter(|_| self.phase == Phase::Playing)
-                    .map_or(0, crate::room::Room::card_gift_seats);
-                write!(reply, " {gift_seats} RESULTS ANIM").expect("string writer");
+                reply.push_str(" RESULTS ANIM");
                 if self.phase == Phase::Playing {
                     let mower_rows = self.mowing_seats.iter().enumerate().fold(0u8, |rows, (slot, owner)| {
                         if *owner == Some(seat) { rows | (1 << slot) } else { rows }

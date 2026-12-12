@@ -15,6 +15,8 @@ use super::spectate::{Attendance, Hub};
 type RoomHandle = Arc<Mutex<HostedRoom>>;
 
 pub(super) struct Rooms {
+    pub stats: Option<crate::stats::Service>,
+    pub gate: super::stats_http::Gate,
     pub maintenance_event: tokio::sync::watch::Sender<Option<(String, usize)>>,
     pub online: std::sync::atomic::AtomicUsize,
     rooms: Mutex<BTreeMap<String, RoomHandle>>,
@@ -42,6 +44,8 @@ impl Rooms {
     pub fn new(max_rooms: usize, empty_ttl: Duration) -> Self {
         Self {
             maintenance_event: tokio::sync::watch::channel(None).0,
+            stats: None,
+            gate: super::stats_http::Gate::new(std::env::var_os("PVZ_STATS_TOKEN").unwrap_or_default().as_encoded_bytes()),
             online: Default::default(),
             rooms: Mutex::default(),
             config: Default::default(),
@@ -49,6 +53,11 @@ impl Rooms {
             coop_enabled: true,
             empty_ttl,
         }
+    }
+
+    pub fn with_stats(mut self, stats: Option<crate::stats::Service>) -> Self {
+        self.stats = stats;
+        self
     }
 
     pub fn with_coop(mut self, enabled: bool) -> Self {
@@ -83,6 +92,7 @@ impl Rooms {
         let room_id = format!("{:032x}", rand::random::<u128>());
         let mut state = RoomState::with_game_config(room_id.clone(), settings, now, self.config.latest());
         state.coop_enabled = self.coop_enabled;
+        state.stats_tx = self.stats.as_ref().map(|s| s.writer.clone());
         state.admit(connection, RoomAdmission::Host(host), now)?;
         let (sender, revoked) = oneshot::channel();
         let room = Arc::new(Mutex::new(HostedRoom {
@@ -172,6 +182,7 @@ impl Rooms {
                 .empty_since
                 .is_some_and(|since| now >= since + self.empty_ttl)
             {
+                entry.state.end_stats(now, "disconnect");
                 entry.retired = true;
                 let mut rooms = self.rooms.lock().unwrap();
                 if rooms

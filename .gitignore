@@ -31,3 +31,6 @@ keystore.properties
 # Downloaded official node directory and temporary cache writes
 relay-official-servers-cache.json
 relay-official-servers-cache.*.tmp
+
+# Anonymous match statistics (SQLite and WAL sidecars)
+**/data/stats.db*

@@ -8,7 +8,7 @@ use crate::spectate_wire::{
     UPLOAD, UPLOAD_FRAGMENT_OFFSET, fragment,
 };
 
-use super::super::{PLAYER_SEATS, Phase, RoomError, RoomState, VIEWER_SEATS};
+use super::super::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, Phase, RoomError, RoomState, VIEWER_SEATS};
 
 const SEATS: usize = VIEWER_SEATS;
 const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -259,6 +259,10 @@ impl SpectateHub {
             let member = state.observers[index].as_mut().unwrap();
             member.last_traffic = now;
             (PLAYER_SEATS + index + 1, member.id)
+        } else if let Some(primary) = state.partner_connection_seat(connection) {
+            let partner = state.member_mut(primary).partner.as_deref_mut().unwrap();
+            partner.last_traffic = now;
+            (PARTNER_VIEWER_OFFSET + primary, partner.id)
         } else {
             return Err("SESSION");
         };
@@ -281,7 +285,7 @@ impl SpectateHub {
             None
         } else {
             let target = state.parse_seat(target)?;
-            if target == seat {
+            if target == seat || seat == PARTNER_VIEWER_OFFSET + target {
                 return Err("SEAT");
             }
             state.members[target - 1].as_ref().map(|member| Target {

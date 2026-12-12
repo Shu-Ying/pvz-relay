@@ -28,7 +28,7 @@ mod tests;
 mod results;
 #[path = "room_service_observers.rs"]
 mod observers;
-pub(crate) use observers::{PLAYER_SEATS, VIEWER_SEATS};
+pub(crate) use observers::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, VIEWER_SEATS};
 #[path = "room_service_transport.rs"]
 mod transport;
 #[path = "room_service_v4.rs"]
@@ -387,6 +387,10 @@ pub struct RoomState {
     observers: [Option<Member>; observers::OBSERVER_SEATS],
     phase: Phase,
     combat: Option<Room>,
+    #[cfg(feature = "online-server")]
+    pub(crate) stats_tx: Option<crate::stats::Sender>,
+    #[cfg(feature = "online-server")]
+    stats: Option<Box<crate::stats::MatchStatsEvent>>,
     run: Option<RunState>,
     stage_mutator_registry: Vec<StageMutatorEntry>,
     lightning_night: LightningNightSettings,
@@ -481,6 +485,10 @@ impl RoomState {
             observers: std::array::from_fn(|_| None),
             phase: Phase::Waiting,
             combat: None,
+            #[cfg(feature = "online-server")]
+            stats_tx: None,
+            #[cfg(feature = "online-server")]
+            stats: None,
             run: None,
             stage_mutator_registry: vec![StageMutatorEntry {
                 id: "portal".into(),
@@ -982,7 +990,7 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
-                self.update_augment(seat, fields)?;
+                self.update_augment(seat, fields, now)?;
             }
             RoomCommand::EnemyHexReady(id) => {
                 self.require_match(id)?;
@@ -1005,7 +1013,7 @@ impl RoomState {
                 if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
                     return Err("STARTED");
                 }
-                self.return_to_waiting(false);
+                self.return_to_waiting(false, now);
             }
             RoomCommand::Match(id, combat) => {
                 if matches!(combat, ["CLEAR", ..]) && self.run.as_ref()
@@ -1085,6 +1093,10 @@ impl RoomState {
                         }
                     }
                     self.used_mower_rows |= rows;
+                    #[cfg(feature = "online-server")]
+                    if let Some(stats) = &mut self.stats {
+                        stats.mowers = Some(self.used_mower_rows.count_ones());
+                    }
                     return Ok("OK\n".into());
                 }
                 if let ["MOWER_EXIT", rows] = combat {
@@ -1448,6 +1460,14 @@ impl RoomState {
             member.progress = Some(PlayerProgress::default());
             member.claimed_level = 1;
         }
+        #[cfg(feature = "online-server")]
+        if self.stats_tx.is_some() {
+            let coop = self.members.iter().flatten().filter(|m| m.partner.as_ref().is_some_and(|p| !p.coop_departed)).count();
+            self.stats = Some(Box::new(crate::stats::MatchStatsEvent::new(
+                now, self.game_config.hash(), self.settings.difficulty, coop,
+                std::array::from_fn(|i| self.members.get(i).is_some_and(Option::is_some)),
+            )));
+        }
         self.run = Some(RunState {
             stages,
             active_enemy_hexes: Vec::new(),
@@ -1605,6 +1625,23 @@ impl RoomState {
             (stage_cfg, yeti_event, pending_yeti, pending_lightning, pending_sunflower)
         };
         let _ = yeti_event;
+        #[cfg(feature = "online-server")]
+        if let (Some(stats), Some(run)) = (&mut self.stats, &self.run) {
+            let level = if run.boss.is_some() {
+                "boss"
+            } else if run.mutators.active_mutator_id() == Some(crate::stage::WATERWAY_TRACKS) {
+                "waterway_tracks"
+            } else {
+                match stage_cfg.map {
+                    StageMap::Day => "day",
+                    StageMap::Night => "night",
+                    StageMap::Pool => "pool",
+                    StageMap::Fog => "night_pool",
+                    StageMap::Roof => "roof",
+                }
+            };
+            stats.stage(now, level);
+        }
         let rows = stage_cfg.map.rows();
         let layout = vec![rows; self.members.len()];
         let mut combat = Room::with_game_config(&layout, self.game_config.clone()).expect("valid stage rows");
@@ -1718,7 +1755,19 @@ impl RoomState {
         self.prepare_stage(now, false);
     }
 
-    fn return_to_waiting(&mut self, release_offline: bool) {
+    #[cfg(feature = "online-server")]
+    pub(crate) fn end_stats(&mut self, now: Instant, reason: &'static str) {
+        if let (Some(mut event), Some(tx)) = (self.stats.take(), &self.stats_tx) {
+            event.finish(now, reason, self.combat.as_ref());
+            if tx.try_send(event).is_err() {
+                crate::stats::report_drop();
+            }
+        }
+    }
+
+    fn return_to_waiting(&mut self, release_offline: bool, _now: Instant) {
+        #[cfg(feature = "online-server")]
+        self.end_stats(_now, "abandon");
         for slot in &mut self.members {
             if let Some(member) = slot {
                 if release_offline && !member.host && !member.online() {
@@ -1771,13 +1820,21 @@ impl RoomState {
     }
 
     fn leave(&mut self, seat: SeatId, now: Instant) {
+        // Removing the last board can satisfy all_lawns_cleared vacuously.
+        #[cfg(feature = "online-server")]
+        if self.members.iter().flatten().count() == 1 || self.member(seat).partner.is_some()
+            || matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
+        {
+            let expired = self.member(seat).hosted_resume_until.is_some_and(|t| now >= t);
+            self.end_stats(now, if expired { "disconnect" } else { "abandon" });
+        }
         if self.combat.is_some() && self.member(seat).partner.is_some() {
             // End the run and release the Board, keeping the partner's login in this room.
-            self.return_to_waiting(false);
+            self.return_to_waiting(false, now);
         }
         self.remove_member(seat, now);
         if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
-            self.return_to_waiting(false);
+            self.return_to_waiting(false, now);
         } else if self.combat.is_some() {
             self.update_result(now);
             self.update_defeat_report(now);
@@ -1842,6 +1899,19 @@ impl RoomState {
     }
 
     fn finish(&mut self, now: Instant, result: char) {
+        #[cfg(feature = "online-server")]
+        if result == 'V' && self.has_next_stage() {
+            if let Some(stats) = &mut self.stats {
+                stats.end_stage(now, "win", self.combat.as_ref());
+            }
+        } else {
+            self.end_stats(now, match result {
+                'V' => "win",
+                'D' => "lose",
+                'A' => "disconnect",
+                _ => "error",
+            });
+        }
         let combat = self.combat.as_mut().expect("active match");
         combat.close_pending_gifts();
         self.run.as_mut().expect("active run").results.count_confirmed_support(combat);
@@ -2056,7 +2126,7 @@ impl RoomState {
             return;
         }
         match self.phase {
-            Phase::Loading(deadline) if now >= deadline => self.expire_loading(),
+            Phase::Loading(deadline) if now >= deadline => self.expire_loading(now),
             Phase::Waiting => {
                 for seat in 1..=self.members.len() {
                     if let Some(member) = &self.members[seat - 1]
@@ -2082,7 +2152,7 @@ impl RoomState {
                 }
                 if self.release_expired_guests(now) {
                     match self.phase {
-                        Phase::Choosing => self.return_to_waiting(false),
+                        Phase::Choosing => self.return_to_waiting(false, now),
                         Phase::Playing => self.finish(now, 'A'),
                         _ => {}
                     }
@@ -2093,7 +2163,7 @@ impl RoomState {
                     if result == 'V' && self.has_next_stage() {
                         self.advance_to_next_stage(now);
                     } else {
-                        self.return_to_waiting(true);
+                        self.return_to_waiting(true, now);
                     }
                 }
             }
@@ -2127,20 +2197,22 @@ impl RoomState {
         }
         self.promote_host();
         match self.phase {
-            Phase::Loading(deadline) if now >= deadline => self.expire_loading(),
+            Phase::Loading(deadline) if now >= deadline => self.expire_loading(now),
             Phase::Finished { until, result } if now >= until => {
                 if result == 'V' && self.has_next_stage() {
                     self.advance_to_next_stage(now);
                 } else {
-                    self.return_to_waiting(false);
+                    self.return_to_waiting(false, now);
                 }
             }
             _ => {}
         }
     }
 
-    fn expire_loading(&mut self) {
-        self.return_to_waiting(false);
+    fn expire_loading(&mut self, now: Instant) {
+        #[cfg(feature = "online-server")]
+        self.end_stats(now, "error");
+        self.return_to_waiting(false, now);
         self.last_load_timeout = Some(self.match_id);
         for member in self.members.iter_mut().flatten() {
             member.notice = Some("LOAD_TIMEOUT");

@@ -1,0 +1,26 @@
+{
+  "cached_at": 1797100824,
+  "config_hash": "e71f066d",
+  "config_scope": "current",
+  "items": [
+    {
+      "avg_win_duration_sec": 300,
+      "level_id": "day",
+      "matches": 13,
+      "mode": "relay_roguelike",
+      "name": "白天",
+      "top_fail_wave": null,
+      "win_rate": 0.9231
+    },
+    {
+      "avg_win_duration_sec": 600,
+      "level_id": "night_pool",
+      "matches": 12,
+      "mode": "relay_roguelike",
+      "name": "黑夜泳池",
+      "top_fail_wave": null,
+      "win_rate": 0.5
+    }
+  ],
+  "window_days": 7
+}

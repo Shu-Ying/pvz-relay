@@ -1,0 +1,28 @@
+{
+  "cached_at": 1797100824,
+  "config_hash": "e71f066d",
+  "config_scope": "current",
+  "filtered_low_sample_count": 1,
+  "items": [
+    {
+      "avg_decision_ms": 3350,
+      "hex_id": "family-lobber-meteor-rain",
+      "name": "投手家族·陨石雨",
+      "offers": 12,
+      "pick_rate": 0.6667,
+      "picks": 8,
+      "win_rate_when_picked": 0.75
+    },
+    {
+      "avg_decision_ms": 3950,
+      "hex_id": "stats",
+      "name": "数值",
+      "offers": 12,
+      "pick_rate": 0.3333,
+      "picks": 4,
+      "win_rate_when_picked": 0.0
+    }
+  ],
+  "min_offers": 10,
+  "window_days": 7
+}

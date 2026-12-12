@@ -1,0 +1,25 @@
+{
+  "abandon_rate": 0.0769,
+  "avg_win_duration_sec": 900,
+  "cached_at": 1797100824,
+  "config_hash": "e71f066d",
+  "config_scope": "current",
+  "disconnect_rate": 0.1538,
+  "player_count_dist": {
+    "1": 4,
+    "2": 3,
+    "3": 3,
+    "4": 3
+  },
+  "top_killer_zombies": [
+    {
+      "kills": 4,
+      "name": "冰车僵尸",
+      "zombie_id": "zamboni"
+    }
+  ],
+  "total_matches": 13,
+  "win_count": 6,
+  "win_rate": 0.4615,
+  "window_days": 7
+}

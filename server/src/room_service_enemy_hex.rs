@@ -51,10 +51,16 @@ pub(super) fn tier_at(
 pub(super) struct EnemyHexVote {
     tier: usize,
     candidates: [&'static str; 2],
-    votes: [Option<usize>; 4],
-    partner_votes: [Option<usize>; 4],
+    votes: BTreeMap<u64, usize>,
     deadline: Instant,
     selected: Option<usize>,
+}
+
+fn online_voters(members: &[Option<Member>]) -> impl Iterator<Item = u64> + '_ {
+    members.iter().flatten().flat_map(|primary| {
+        let partner = primary.partner.as_deref().filter(|p| p.coop_capable && !p.coop_departed);
+        std::iter::once(primary).chain(partner).filter(|m| m.online()).map(|m| m.id)
+    })
 }
 
 impl RoomState {
@@ -109,6 +115,12 @@ impl RoomState {
         if !self.member(seat).enemy_hex_ready {
             return Err("READY");
         }
+        let primary = self.member(seat);
+        let player_id = if is_partner {
+            primary.partner.as_deref().ok_or("COOP_ROLE")?.id
+        } else {
+            primary.id
+        };
         self.tick_enemy_hex(now);
         let vote = self
             .run
@@ -123,8 +135,7 @@ impl RoomState {
         if vote.selected.is_some() {
             return Ok(());
         }
-        let votes = if is_partner { &mut vote.partner_votes } else { &mut vote.votes };
-        votes[seat - 1] = Some(choice);
+        vote.votes.insert(player_id, choice);
         self.tick_enemy_hex(now);
         Ok(())
     }
@@ -167,41 +178,33 @@ impl RoomState {
                 })
                 .collect::<Vec<_>>();
             pool.shuffle(&mut rand::rng());
-            let candidates = pool[..2].try_into().expect("two candidates per node");
+            let candidates: [&'static str; 2] = pool[..2].try_into().expect("two candidates per node");
+            #[cfg(feature = "online-server")]
+            if let Some(stats) = &mut self.stats {
+                stats.offer(now, 4, 0, &candidates, None);
+            }
             run.enemy_hex_vote = Some(EnemyHexVote {
                 tier,
                 candidates,
-                votes: [None; 4],
-                partner_votes: [None; 4],
+                votes: BTreeMap::new(),
                 deadline: now + Duration::from_millis(VOTE_MS),
                 selected: None,
             });
         }
 
         let vote = run.enemy_hex_vote.as_mut().expect("vote started");
-        let partner_online = |member: &Member| {
-            member.partner.as_ref().is_some_and(|partner| partner.online() && partner.coop_capable)
-        };
-        if vote.selected.is_some()
-            || (now < vote.deadline
-                && (online.is_empty()
-                    || online.iter().any(|(index, member)| {
-                        vote.votes[*index].is_none() || (partner_online(member) && vote.partner_votes[*index].is_none())
-                    })))
-        {
+        if vote.selected.is_some() {
             return;
         }
+        let voters = online_voters(&self.members).collect::<BTreeSet<_>>();
+        if now < vote.deadline && (voters.is_empty() || voters.iter().any(|id| !vote.votes.contains_key(id))) {
+            return;
+        }
+        // Freeze the ballots used in the result, even if a player disconnects afterwards.
+        vote.votes.retain(|id, _| voters.contains(id));
         let mut totals = [0; 2];
-        for (index, member) in online {
-            let primary = vote.votes[index];
-            let partner = if partner_online(member) { vote.partner_votes[index] } else { None };
-            let choice = match (primary, partner) {
-                (Some(a), Some(b)) if a != b => Some(if rand::random() { a } else { b }),
-                _ => primary.or(partner),
-            };
-            if let Some(choice) = choice {
-                totals[choice] += 1;
-            }
+        for &choice in vote.votes.values() {
+            totals[choice] += 1;
         }
         let selected = match totals[0].cmp(&totals[1]) {
             std::cmp::Ordering::Greater => 0,
@@ -210,6 +213,10 @@ impl RoomState {
         };
         vote.selected = Some(selected);
         let id = vote.candidates[selected];
+        #[cfg(feature = "online-server")]
+        if let Some(stats) = &mut self.stats {
+            stats.offer(now, 4, 0, &vote.candidates, Some(id));
+        }
         run.active_enemy_hexes.push(id);
         if id == "steel_reinforcement" {
             let mut rng = rand::rng();
@@ -239,16 +246,29 @@ impl RoomState {
                 .saturating_duration_since(now)
                 .as_millis()
                 .min(u128::from(VOTE_MS));
-            writeln!(
+            // Older clients ignore the optional tail and read their seat projection below.
+            write!(
                 reply,
-                "ENEMY_HEX_VOTE_START {} {stage} {} {a} {b} {VOTE_MS} {remaining}",
+                "ENEMY_HEX_VOTE_START {} {stage} {} {a} {b} {VOTE_MS} {remaining} PLAYERS",
                 self.match_id, vote.tier
             )
             .expect("string writer");
+            let voters = online_voters(&self.members).collect::<BTreeSet<_>>();
+            for (id, choice) in &vote.votes {
+                if vote.selected.is_some() || voters.contains(id) {
+                    write!(reply, " {id}:{choice}").expect("string writer");
+                }
+            }
+            writeln!(reply).expect("string writer");
             write!(reply, "ENEMY_HEX_VOTE_UPDATE {}", self.match_id).expect("string writer");
-            for (index, choice) in vote.votes.iter().enumerate() {
-                let choice = if index + 1 == seat && is_partner { vote.partner_votes[index] } else { *choice };
-                if let Some(choice) = choice.filter(|_| self.members[index].as_ref().is_some_and(Member::online)) {
+            for (index, member) in self.members.iter().enumerate() {
+                let Some(primary) = member else { continue };
+                let player = if index + 1 == seat && is_partner {
+                    primary.partner.as_deref().unwrap_or(primary)
+                } else {
+                    primary
+                };
+                if let Some(&choice) = vote.votes.get(&player.id).filter(|_| player.online()) {
                     write!(reply, " {}:{}", index + 1, vote.candidates[choice])
                         .expect("string writer");
                 }

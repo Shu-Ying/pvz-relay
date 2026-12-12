@@ -16,7 +16,7 @@ required-features = ["online-server"]
 
 [features]
 online-client = ["dep:flate2", "dep:futures-util", "dep:httparse", "dep:rustls", "dep:serde", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:url", "dep:webpki-roots"]
-online-server = ["dep:httparse", "dep:flate2", "dep:futures-util", "dep:serde", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
+online-server = ["dep:rusqlite", "dep:uuid", "dep:httparse", "dep:flate2", "dep:futures-util", "dep:serde", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
 
 [dependencies]
 futures-util = { version = "0.3", features = ["sink"], optional = true }
@@ -33,3 +33,5 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-tungstenite = { version = "0.30", optional = true }
 url = { version = "2", optional = true }
 webpki-roots = { version = "1", optional = true }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
