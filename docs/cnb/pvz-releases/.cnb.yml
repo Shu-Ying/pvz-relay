@@ -5,16 +5,27 @@ main:
         cpus: 2
         tags: cnb:arch:amd64
       docker:
-        image: ubuntu:24.04
+        image: eclipse-temurin:21-jdk-noble
       lock:
         key: pvz-release
         wait: true
       stages:
         - name: Install packaging tools
           script: |
-            apt-get update &&
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              ca-certificates curl git git-lfs jq openjdk-21-jre-headless \
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
+            export TZ=Etc/UTC
+            apt-get update
+            if ! apt-get install -y --no-install-recommends tzdata; then
+              # CNB bind-mounts /etc/localtime. Skip postinst only in this disposable container.
+              rm -f /etc/localtime.dpkg-new
+              printf '#!/bin/sh\nexit 0\n' > /var/lib/dpkg/info/tzdata.postinst
+              chmod +x /var/lib/dpkg/info/tzdata.postinst
+              dpkg --configure -a
+            fi
+            apt-mark hold tzdata
+            apt-get install -y --no-install-recommends \
+              ca-certificates curl git git-lfs jq \
               openssh-client python3 python3-pil unzip zip
         - name: Assemble and verify complete packages
           imports:
@@ -27,7 +38,7 @@ main:
             title: ${RELEASE_TAG}
             descriptionFromFile: out/release-notes.md
             overlying: true
-        - name: Publish and verify attachments, then push the server update
+        - name: Publish and verify attachments, then schedule on Debian
           imports:
             - https://cnb.cool/pvz-relay/pvz-secrets/-/blob/main/env.yml
           script: bash deploy-server.sh

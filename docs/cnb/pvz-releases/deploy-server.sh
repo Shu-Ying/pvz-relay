@@ -36,38 +36,26 @@ for asset in pvz-relay-windows-x64-full.zip pvz-relay-android-arm64-v8a-full.apk
 done
 unset CNB_TOKEN
 
-case ${RELAY_DEPLOY_ENABLED:-false} in
+case ${DEBIAN_DEPLOY_ENABLED:-false} in
   false) echo 'CNB attachments verified. Server deployment is disabled.'; exit 0 ;;
   true) ;;
-  *) echo 'RELAY_DEPLOY_ENABLED must be true or false' >&2; exit 1 ;;
+  *) echo 'DEBIAN_DEPLOY_ENABLED must be true or false' >&2; exit 1 ;;
 esac
 
-: "${RELAY_SSH_HOST:?}" "${RELAY_SSH_PORT:?}" "${RELAY_SSH_USER:?}"
-: "${RELAY_SSH_KEY_BASE64:?}" "${RELAY_SSH_KNOWN_HOSTS:?}"
-[[ "$RELAY_SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$RELAY_SSH_USER" =~ ^[a-z][a-z0-9_-]*$ ]]
-[[ "$RELAY_SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( RELAY_SSH_PORT <= 65535 ))
+: "${DEBIAN_SSH_HOST:?}" "${DEBIAN_SSH_PORT:?}" "${DEBIAN_SSH_USER:?}"
+: "${DEBIAN_SSH_KEY_BASE64:?}" "${DEBIAN_SSH_KNOWN_HOSTS:?}"
+[[ "$DEBIAN_SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$DEBIAN_SSH_USER" =~ ^[a-z][a-z0-9_-]*$ ]]
+[[ "$DEBIAN_SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( DEBIAN_SSH_PORT <= 65535 ))
 umask 077
-printf '%s' "$RELAY_SSH_KEY_BASE64" | base64 -d > "$work/ssh-key"
-printf '%s\n' "$RELAY_SSH_KNOWN_HOSTS" > "$work/known_hosts"
-unset RELAY_SSH_KEY_BASE64
+printf '%s' "$DEBIAN_SSH_KEY_BASE64" | base64 -d > "$work/ssh-key"
+printf '%s\n' "$DEBIAN_SSH_KNOWN_HOSTS" > "$work/known_hosts"
+unset DEBIAN_SSH_KEY_BASE64
 
-server=out/Server.exe
-manifest=$public/version.json
-jq -nc --argjson exe_bytes "$(wc -c < "$server")" --argjson manifest_bytes "$(wc -c < "$manifest")" \
-  --arg exe_sha "$(sha256sum < "$server" | cut -d' ' -f1)" \
-  --arg manifest_sha "$(sha256sum < "$manifest" | cut -d' ' -f1)" \
-  '{exe_bytes:$exe_bytes, manifest_bytes:$manifest_bytes, exe_sha:$exe_sha, manifest_sha:$manifest_sha}' > "$work/header"
-cat "$work/header" "$manifest" "$server" |
-  ssh -T -i "$work/ssh-key" -p "$RELAY_SSH_PORT" \
+cp "$public/version.json" out/debian/
+(cd out/debian && sha256sum pvz-relay-server-linux-x64 game_config.json release.json version.json > SHA256SUMS)
+tar -C out/debian -cf - pvz-relay-server-linux-x64 game_config.json release.json version.json SHA256SUMS |
+  ssh -T -i "$work/ssh-key" -p "$DEBIAN_SSH_PORT" \
     -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$work/known_hosts" -o ConnectTimeout=15 \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-    "$RELAY_SSH_USER@$RELAY_SSH_HOST" pvz-release-v1
-
-origin=https://pvz.diuse.work
-curl --fail --silent --show-error --max-time 15 "$origin/health" > "$work/health"
-curl --fail --silent --show-error --max-time 15 "$origin/version.json" > "$work/active"
-jq -e --slurpfile expected "$manifest" \
-  '.status == "ok" and .release_version == $expected[0].latest_version and .protocol_version == $expected[0].min_protocol' \
-  "$work/health" > /dev/null
-jq -e --slurpfile expected "$manifest" '. == $expected[0]' "$work/active" > /dev/null
+    "$DEBIAN_SSH_USER@$DEBIAN_SSH_HOST" pvz-release-v2

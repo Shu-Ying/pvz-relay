@@ -5,14 +5,12 @@
 ## 发布标签
 
 1. **发布端**核对 `VERSION`、客户端子模块提交、已递增的 [Android versionCode](../client/android/app/build.gradle) 和 UTF-8 的 `release-notes.md`。在维护窗口用 `git tag -a v<版本> -F release-notes.md` 创建附注标签并推送。
-2. **GitHub Actions**上传 Windows 裸 ZIP、Android 裸 APK、Windows 服务端 EXE，发布当前标签的 GitHub Release，再触发 CNB 组装。
-3. **CNB**根据同一源提交生成中文资源，组装 Windows 与 Android 完整包，校验 Android 正式签名，发布附件和清单。CNB 通过 HTTPS 跟随跳转并核对公开附件的实际字节后，经 SSH 发送服务端 EXE 与清单。 [仓库与密钥配置](cnb/README.md)
+2. **GitHub Actions** 上传 Windows 裸 ZIP、Android 裸 APK 和 Linux x64 房间服压缩包，发布当前标签，再触发 CNB。
+3. **CNB** 根据同一源提交生成中文资源、组装和签名完整包，回下载核对附件后通过受限 SSH 向 Debian 投递。
 
 ## 正式切换与回退
 
-- **部署端**在维护窗口打开 `RELAY_DEPLOY_ENABLED`。服务器核对上传哈希和当前版本，只在 EXE 内容变化时停止、替换和重启 `PvZRelayServer`。本机 `/health` 返回预期版本和协议后，脚本原子替换 `version.json` 并验证读取结果。CNB 另做公网 `/health` 和 `/version.json` 检查。
-- 本机切换或读取失败时，脚本尝试恢复旧文件和服务。公网检查失败时，先检查 Caddy 转发和本机端点，修复后可补跑同一标签。重启会结束现有房间并使恢复凭证失效。
-- **部署端**手动回退时停止 `PvZRelayServer`，用同批次的 `.bak_*` 恢复旧 EXE 和清单，再启动服务。首次发布前没有清单时，移走新清单可恢复 `/version.json` 的 404。核对公网健康和清单后，由 **Windows 与 Android 验收端**验证对应版本的入房和开局。
+按[运维安装与验收说明](cnb/README.md)先配置 Windows 清单入口与机器人，再启用 Debian 调度，最后开启 `DEBIAN_DEPLOY_ENABLED`。Debian 验活失败会成对恢复二进制和配置并保留旧清单。重启会结束现有房间。清单回调失败时由定时器重试，管理员也可使用 `/pvz 同步版本`。
 
 ## 客户端备份与回退
 

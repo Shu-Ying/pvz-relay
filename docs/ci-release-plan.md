@@ -1,6 +1,6 @@
 # GitHub Actions 与 CNB 发布
 
-[CI and Cloud Release](../.github/workflows/ci-release.yml) 在 GitHub 托管 Ubuntu Runner 上运行 Rust 检查。正式发版由主仓库 `main` 上可达的 `v<版本>` 附注标签触发，版本须与 `VERSION` 一致。Windows 客户端和服务端在 GitHub 托管 Windows Runner 上构建，Android 裸 APK 在 GitHub 托管 Ubuntu Runner 上构建。三个文件上传完成后，GitHub 发布当前标签的 Release 并调用 CNB 的 `api_trigger`。
+[CI and Cloud Release](../.github/workflows/ci-release.yml) 在 GitHub 托管 Ubuntu Runner 上运行 Rust 检查。正式发版由主仓库 `main` 上可达的 `v<版本>` 附注标签触发，版本须与 `VERSION` 一致。Windows 客户端在 Windows Runner 上构建，Android 裸 APK 和 Linux x64 房间服分别在 Ubuntu Runner 上构建。三个文件上传完成后，GitHub 发布当前标签的 Release 并调用 CNB 的 `api_trigger`。
 
 ## CI 产物
 
@@ -8,10 +8,10 @@
 | --- | --- |
 | `pvz-relay-windows-x64-bare.zip` | GitHub Release。含 Windows 客户端、局域网房间服务、数值基线、模组资源和许可证。 |
 | `pvz-relay-android-arm64-v8a-bare.apk` | GitHub Release。使用一次性证书签名的 Android Release 变体，专供 CNB 组装。 |
-| `pvz-relay-server-windows-x64.exe` | GitHub Release。独立公网服务端，由 CNB 推送到主服。 |
+| `pvz-relay-server-linux-x64.tar.gz` | GitHub Release。包含 ELF、game_config.json 和 SHA256SUMS，由 CNB 投递 Debian。 |
 | `pvz-relay-windows-x64-full.zip` | CNB 公开 Release。Windows 玩家安装包。 |
 | `pvz-relay-android-arm64-v8a-full.apk` | CNB 公开 Release。正式证书签名的 Android 玩家安装包。 |
-| `version.json` | CNB 公开 Release 及游戏服务器。包含完整包地址和 SHA-256。 |
+| `version.json` | CNB 公开 Release 及 Windows 元信息站点。包含完整包地址和 SHA-256。 |
 
 客户端有更新时，先提交并推送客户端，再更新主仓库的子模块指针。每次发版核对 [Android versionCode](../client/android/app/build.gradle) 已高于上一版。GitHub 的发布任务也可在已有的附注标签上手动运行。补跑 CNB 可使用原标签和源提交，已上传的同名附件须逐字节一致才能继续。
 

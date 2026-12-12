@@ -16,7 +16,7 @@ required-features = ["online-server"]
 
 [features]
 online-client = ["dep:flate2", "dep:futures-util", "dep:httparse", "dep:rustls", "dep:serde", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:url", "dep:webpki-roots"]
-online-server = ["dep:flate2", "dep:futures-util", "dep:serde", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
+online-server = ["dep:httparse", "dep:flate2", "dep:futures-util", "dep:serde", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
 
 [dependencies]
 futures-util = { version = "0.3", features = ["sink"], optional = true }

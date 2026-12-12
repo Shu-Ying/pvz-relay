@@ -15,6 +15,8 @@ use super::spectate::{Attendance, Hub};
 type RoomHandle = Arc<Mutex<HostedRoom>>;
 
 pub(super) struct Rooms {
+    pub maintenance_event: tokio::sync::watch::Sender<Option<(String, usize)>>,
+    pub online: std::sync::atomic::AtomicUsize,
     rooms: Mutex<BTreeMap<String, RoomHandle>>,
     pub config: super::game_config::Store,
     max_rooms: usize,
@@ -39,6 +41,8 @@ struct HostedRoom {
 impl Rooms {
     pub fn new(max_rooms: usize, empty_ttl: Duration) -> Self {
         Self {
+            maintenance_event: tokio::sync::watch::channel(None).0,
+            online: Default::default(),
             rooms: Mutex::default(),
             config: Default::default(),
             max_rooms,
@@ -137,6 +141,11 @@ impl Rooms {
             connection,
             revoked,
         })
+    }
+
+    pub fn active_count(&self) -> usize {
+        let rooms: Vec<_> = self.rooms.lock().unwrap().values().cloned().collect();
+        rooms.iter().filter(|room| !room.lock().unwrap().connections.is_empty()).count()
     }
 
     pub fn list(&self) -> Vec<HostedListing> {

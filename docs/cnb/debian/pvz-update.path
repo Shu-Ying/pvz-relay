@@ -1,0 +1,9 @@
+[Unit]
+Description=Handle PvZ administration requests
+
+[Path]
+PathChanged=/opt/pvz-relay-server/state/control
+Unit=pvz-update.service
+
+[Install]
+WantedBy=multi-user.target

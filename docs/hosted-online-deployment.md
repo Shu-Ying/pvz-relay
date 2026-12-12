@@ -4,7 +4,7 @@
 
 ## 下载或构建
 
-GitHub Release 提供 `pvz-relay-server-windows-x64.exe`，本地一键发布提供 `pvz-relay-server-windows-x64-<版本>.exe`。手动部署时将其改名为 `pvz-relay-server.exe`。Debian 12 x64 构建可从 GitHub Actions 的 `pvz-relay-server-linux-x64` 产物下载。 [CI 产物位置](ci-release-plan.md#ci-产物)
+GitHub Release 的 `pvz-relay-server-linux-x64.tar.gz` 含 Debian 12 x64 服务端、游戏配置和哈希清单。正式节点按[一次性部署说明](cnb/README.md)安装。以下手动构建命令适用于自托管节点。
 
 从仓库根目录在 Windows PowerShell 执行以下命令。使用 MSVC x64 工具链，独立 EXE 使用静态 CRT。
 
@@ -64,7 +64,7 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 
 ## Debian 12 systemd 部署
 
-在仓库根目录执行以下命令。下载 CI 产物时，可从解压目录使用其中的同名二进制、配置、游戏基线和单元文件。
+在仓库根目录执行以下命令。以下示例使用本地构建产物和仓库内的服务单元。
 
 ```sh
 getent passwd pvz-relay >/dev/null || sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin pvz-relay
@@ -79,20 +79,6 @@ curl -fsS http://127.0.0.1:8765/health
 ```
 
 [直连示例配置](../deploy/pvz-relay-server.json) 监听 `0.0.0.0:8765`。放行 TCP 8765 后，通过 [官方节点目录](relay-cutover.md) 切流。自定义服务器也可手动填入 `ws://服务器IP:8765`，并为该条目允许明文连接。明文连接的流量和口令可被链路观察者读取。日志可用 `journalctl -u pvz-relay-server -f` 查看。
-
-### GitHub Actions 自动更新
-
-先完成上面的 systemd 安装，并确保 Debian 节点有 `python3` 和 `curl`。服务器管理员将 [更新脚本](../deploy/update-pvz-relay.sh) 安装到 `/usr/local/bin/update-pvz-relay.sh`，属主设为 `root:root`，权限设为 `0755`。部署账号应能通过 `sudo -n` 执行该脚本并传入 `--bundle`。
-
-工作流只上传服务端和游戏配置。更新脚本变更后，管理员需在 Debian 上从已核对的仓库根目录重新安装脚本。确认脚本中的 `origin` 对应本机服务监听端口，且请求 `/config` 时使用 `curl --compressed` 解压 gzip 响应。
-
-```bash
-sudo install -o root -g root -m 0755 deploy/update-pvz-relay.sh /usr/local/bin/update-pvz-relay.sh
-```
-
-在仓库 Secrets 配置 `DEBIAN_RELAY_HOST`、`DEBIAN_RELAY_USER` 和 `DEBIAN_RELAY_SSH_KEY`。可用 `DEBIAN_RELAY_PORT` 指定 SSH 端口，默认 22。可在仓库 Variables 配置 `DEBIAN_RELAY_KNOWN_HOSTS`，填入已核验的 OpenSSH 主机公钥记录。省略时，部署任务使用该次运行首次看到的主机密钥。
-
-通过现有发版标签校验后，或从 `main` 手动运行 CI and Cloud Release 时，Rust 检查和 Linux 构建成功后会自动部署。未配置主机时跳过部署。任务经 SSH 发送同一次构建的二进制和 `game_config.json`，更新脚本替换这两个文件并启动服务。脚本检查 `/health` 并与 `/config` 返回的实际数值做对比。检查失败时恢复两个旧文件并启动上一版服务。自动部署节点的数值以发布包为准，自定义数值的节点应使用独立的部署流程。
 
 ## Caddy、HTTPS 与防火墙
 

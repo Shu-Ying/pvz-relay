@@ -1,3 +1,4 @@
+mod maintenance;
 mod config;
 mod coop_transport;
 mod game_config;
@@ -61,6 +62,14 @@ async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
             _ = sweep.tick() => {
                 let now = Instant::now();
                 rooms.sweep(now);
+                // One filesystem poll for all subscribers. Wake them only on a
+                // new schedule, a countdown milestone or cancellation.
+                let event = maintenance::pending().map(|p| p.event());
+                rooms.maintenance_event.send_if_modified(|last| {
+                    if *last == event { return false; }
+                    *last = event;
+                    true
+                });
                 if let Some(spectate) = &spectate {
                     spectate.sweep(now);
                 }

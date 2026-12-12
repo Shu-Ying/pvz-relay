@@ -384,6 +384,10 @@ async fn serve_commands(
         });
         tokio::select! {
             frame = ws.next() => {
+                if let Some(Ok(msg)) = &frame && let Some(line) = super::net::status_line(msg) {
+                    connection.push_reply(&line)?;
+                    continue;
+                }
                 let Some(text) = read_frame(ws, frame).await? else { continue; };
                 match replies.pop_front().ok_or(INVALID_RESPONSE)? {
                     PendingReply::SpectateTicket(reply) => {

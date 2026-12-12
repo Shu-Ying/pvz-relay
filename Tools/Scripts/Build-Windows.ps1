@@ -5,6 +5,7 @@ param(
     [string]$OutputDirectory,
     [string]$BuildDirectory,
     [int]$ParallelJobs = 0,
+    [switch]$ClientOnly,
     [switch]$UsePreparedResources
 )
 
@@ -108,6 +109,9 @@ foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
 }
 
 if ($Configuration -eq 'Release') {
+    Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force
+}
+if ($Configuration -eq 'Release' -and !$ClientOnly) {
     $previousRustFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
     $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
     try {
@@ -123,7 +127,6 @@ if ($Configuration -eq 'Release') {
         $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
     }
     Copy-Item -LiteralPath (Join-Path $relayTarget "$windowsTarget\release\pvz-relay-server.exe") -Destination $outputDir -Force
-    Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force
 }
 
 Write-Output (Join-Path $outputDir 'pvz-portable.exe')

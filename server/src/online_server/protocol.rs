@@ -85,7 +85,10 @@ pub(super) struct Health {
     pub status: &'static str,
     pub protocol_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub release_version: Option<&'static str>,
+    pub release_version: Option<String>,
+    pub online_clients: usize,
+    pub active_rooms: usize,
+    pub pending_update: Option<super::maintenance::Pending>,
     pub requires_password: bool,
     pub spectate_enabled: bool,
     pub coop_enabled: bool,

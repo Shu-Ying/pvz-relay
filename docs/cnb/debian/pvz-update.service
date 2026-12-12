@@ -1,0 +1,12 @@
+[Unit]
+Description=Check PvZ release and retry pending callbacks
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/lib/pvz/update.py tick
+TimeoutStartSec=5min
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,23 @@
+pvz.diuse.work {
+    root * C:/Users/Administrator/Desktop/PVZ/releases
+    @internal {
+        path /internal/pvz/*
+        remote_ip 43.143.70.57
+    }
+    handle @internal {
+        request_body {
+            max_size 128KB
+        }
+        reverse_proxy 127.0.0.1:8080
+    }
+    @meta path /version.json /servers.json
+    handle @meta {
+        import anti_bot
+        header Cache-Control "no-cache, max-age=30"
+        header Access-Control-Allow-Origin "*"
+        file_server
+    }
+    handle {
+        respond "Relay moved to dedicated node" 410
+    }
+}

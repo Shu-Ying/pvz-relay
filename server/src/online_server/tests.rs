@@ -120,7 +120,10 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
     let health: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
     let mut expected_health = json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false,
         "coop_enabled":true, "coop_version":crate::coop::VERSION, "coop_capabilities":crate::coop::CAPABILITIES});
-    if let Some(version) = option_env!("PVZ_RELAY_RELEASE_VERSION") {
+    expected_health["online_clients"] = json!(0);
+    expected_health["active_rooms"] = json!(0);
+    expected_health["pending_update"] = Value::Null;
+    if let Some(version) = super::maintenance::release_version() {
         expected_health["release_version"] = json!(version);
     }
     assert_eq!(health, expected_health);

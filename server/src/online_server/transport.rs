@@ -1,3 +1,5 @@
+use super::maintenance;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     io::{self, Cursor},
     sync::{Arc, Mutex},
@@ -92,14 +94,14 @@ pub(super) async fn handle(
     if socket.set_nodelay(true).is_err() {
         return;
     }
-    let Ok(Ok(Some((mut ws, route, _slot)))) =
+    let Ok(Ok(Some((mut ws, route, _slot, updates)))) =
         timeout(HTTP_TIMEOUT, accept(socket, settings, rooms, slots, header_slot)).await
     else {
         return;
     };
     match route {
         Route::Game => {
-            serve_game(&mut ws, connection, settings, rooms, spectate).await;
+            serve_game(&mut ws, connection, settings, rooms, spectate, updates).await;
             let _ = timeout(WRITE_TIMEOUT, ws.close(None)).await;
         }
         Route::Spectate => {
@@ -122,7 +124,8 @@ async fn accept<'a>(
     rooms: &Rooms,
     slots: &'a Slots,
     header_slot: OwnedSemaphorePermit,
-) -> io::Result<Option<(Socket, Route, SemaphorePermit<'a>)>> {
+) -> io::Result<Option<(Socket, Route, SemaphorePermit<'a>, bool)>> {
+    let ip = socket.peer_addr()?.ip();
     let (read, mut write) = socket.into_split();
     let mut reader = BufReader::new(read);
     let mut headers = Vec::new();
@@ -153,6 +156,18 @@ async fn accept<'a>(
         serve_config(&mut write, target, &headers, rooms).await?;
         return Ok(None);
     }
+    if request_line.split(|&b| b == b' ').nth(1).is_some_and(|p| p.starts_with(b"/admin/")) {
+        let (status, body) = match maintenance::admin(ip, &headers, &mut reader).await {
+            Ok(body) => ("200 OK", body),
+            Err(status) => (status, maintenance::error(status)),
+        };
+        let hash = maintenance::sha256(&body);
+        let response = format!("HTTP/1.1 {status}\r\nX-Pvz-Sha256: {hash}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        write.write_all(response.as_bytes()).await?;
+        write.write_all(&body).await?;
+        write.shutdown().await?;
+        return Ok(None);
+    }
     drop(header_slot);
     match request_line {
         b"GET /health HTTP/1.1\r\n"
@@ -162,7 +177,10 @@ async fn accept<'a>(
             let body = serde_json::to_vec(&Health {
                 status: "ok",
                 protocol_version: VERSION,
-                release_version: option_env!("PVZ_RELAY_RELEASE_VERSION"),
+                release_version: maintenance::release_version(),
+                online_clients: rooms.online.load(Ordering::Relaxed),
+                active_rooms: rooms.active_count(),
+                pending_update: maintenance::pending(),
                 requires_password: settings.requires_password(),
                 spectate_enabled: settings.spectate.is_some(),
                 coop_enabled: settings.coop_pair_rate.is_some(),
@@ -248,6 +266,7 @@ async fn accept<'a>(
         .max_write_buffer_size(256 * 1024)
         .max_message_size(Some(limit))
         .max_frame_size(Some(limit));
+    let mut updates = false;
     #[expect(
         clippy::result_large_err,
         reason = "Tungstenite's handshake callback requires an unboxed HTTP error response"
@@ -256,6 +275,7 @@ async fn accept<'a>(
         stream,
         |request: &server::Request, response| {
             if request.uri().path() == route.path() && request.uri().query().is_none() {
+                updates = request.headers().get("x-pvz-status").is_some_and(|v| v == "1");
                 return Ok(response);
             }
             let mut error = server::ErrorResponse::new(None);
@@ -266,7 +286,26 @@ async fn accept<'a>(
     )
     .await
     .map_err(io::Error::other)?;
-    Ok(Some((ws, route, slot)))
+    Ok(Some((ws, route, slot, updates)))
+}
+
+struct OnlineGuard<'a>(&'a AtomicUsize);
+impl Drop for OnlineGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+// Opted-in sockets only. Control frames never enter the request/reply FIFO.
+fn status_frame(rooms: &Rooms) -> Option<Message> {
+    let online = rooms.online.load(Ordering::Relaxed);
+    let payload = if let Some(p) = maintenance::pending() {
+        let step = p.step();
+        format!("PVZ {} {} {} {} {}", online, rooms.active_count(), p.remaining_sec, p.target_version, step)
+    } else {
+        format!("PVZ {} {} 0 - 0", online, rooms.active_count())
+    };
+    (payload.len() <= 125).then(|| Message::Pong(payload.into_bytes().into()))
 }
 
 async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
@@ -275,6 +314,7 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     settings: &Settings,
     rooms: &Rooms,
     spectate: Option<&spectate::Service>,
+    updates: bool,
 ) {
     let Ok(Some(Ok(Message::Text(hello)))) = timeout(HELLO_TIMEOUT, ws.next()).await else {
         return;
@@ -307,6 +347,12 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
 
+    rooms.online.fetch_add(1, Ordering::Relaxed);
+    let _online = OnlineGuard(&rooms.online);
+    let mut events = rooms.maintenance_event.subscribe();
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut idle = tokio::time::Instant::now() + IDLE_TIMEOUT;
     let mut membership: Option<Membership> = None;
     let mut period_start = Instant::now();
     let mut requests = 0;
@@ -314,9 +360,21 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         let frame = tokio::select! {
             biased;
             _ = wait_for_revocation(&mut membership) => break,
-            frame = timeout(IDLE_TIMEOUT, ws.next()) => frame,
+            _ = events.changed(), if updates => {
+                tick.reset_immediately();
+                continue;
+            }
+            _ = tick.tick(), if updates => {
+                if let Some(msg) = status_frame(rooms)
+                    && !timeout(WRITE_TIMEOUT, ws.send(msg)).await.is_ok_and(|r| r.is_ok()) {
+                    break;
+                }
+                continue;
+            }
+            frame = tokio::time::timeout_at(idle, ws.next()) => frame,
         };
         let Ok(Some(Ok(frame))) = frame else { break };
+        idle = tokio::time::Instant::now() + IDLE_TIMEOUT;
         let now = Instant::now();
         if now.duration_since(period_start) >= Duration::from_secs(1) {
             period_start = now;
@@ -348,6 +406,9 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             Message::Close(_) => break,
             _ => Err("INVALID"),
         };
+        if updates && matches!(&reply, Ok(Reply::Joined { .. })) {
+            tick.reset_immediately();
+        }
         if write_reply(ws, reply.unwrap_or_else(|code| Reply::Error { code }))
             .await
             .is_err()
@@ -412,6 +473,8 @@ fn dispatch(
             return Ok(Reply::CoopTicket { ticket });
         }
         _ if membership.is_some() => return Err("ALREADY_IN_ROOM"),
+        Request::Create { .. } if maintenance::pending().is_some_and(|p| p.draining) =>
+            return Err("MAINTENANCE_DRAINING"),
         Request::Create {
             capacity,
             difficulty,

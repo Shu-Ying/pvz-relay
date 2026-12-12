@@ -26,7 +26,7 @@ Android 可从启动器的资源管理快捷入口选择「导入高清包」，
 
 ## 正式发布
 
-单独将 `hd.pak` 上传到 CNB 的固定资源 Release（例如 `hd-v1`）。Windows 用户下载后放在 `main.pak` 同级目录，Android 用户从资源管理页导入。公开下载地址和 SHA-256 写在固定资源 Release 说明中，高清资源改变时再发布 `hd-v2`。 [高清包发布方法](cnb/README.md#独立发布-hdpak)
+CNB 日常发布的 Windows 和 Android 完整包均包含 `hd.pak`。Windows 解压后即可使用，Android 首次启动时自动解压，无需手动导入。详见[日常发布与高清资源校验](cnb/README.md#日常发布与高清资源校验)。
 
 ## 验收
 

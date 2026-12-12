@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 022
-export TZ=UTC LC_ALL=C.UTF-8
+export TZ=Etc/UTC LC_ALL=C.UTF-8
 
 : "${RELEASE_TAG:?}" "${SOURCE_SHA:?}" "${ASSETS_REF:?}" "${ASSETS_TOKEN:?}"
 : "${P12_BASE64:?}" "${P12_STORE_PASS:?}" "${P12_KEY_ALIAS:?}" "${EXPECTED_SIGNER_SHA256:?}"
@@ -33,17 +33,23 @@ protocol=$(sed -nE 's/^pub\(super\) const VERSION: u32 = ([1-9][0-9]*);$/\1/p' "
 gh_release="https://github.com/Shu-Ying/pvz-relay/releases/download/$RELEASE_TAG"
 win_bare=pvz-relay-windows-x64-bare.zip
 apk_bare=pvz-relay-android-arm64-v8a-bare.apk
-server=pvz-relay-server-windows-x64.exe
+server=pvz-relay-server-linux-x64.tar.gz
 win_full=pvz-relay-windows-x64-full.zip
 apk_full=pvz-relay-android-arm64-v8a-full.apk
 for asset in "$win_bare" "$apk_bare" "$server"; do
   curl_get "$gh_release/$asset" -o "$work/$asset"
   test -s "$work/$asset"
 done
-cp "$work/$server" out/Server.exe
+mkdir -p out/debian
+tar -xzf "$work/$server" -C out/debian pvz-relay-server-linux-x64 game_config.json SHA256SUMS
+(cd out/debian && sha256sum --strict -c SHA256SUMS)
+cmp out/debian/game_config.json "$work/source/server/game_config.json"
+jq -n --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --argjson protocol "$protocol" \
+  '{tag:$tag, source_sha:$sha, protocol:$protocol}' > out/debian/release.json
 
-# Clone with LFS smudging disabled. Fetch only the pinned commit and the standard assets.
+# Disable smudging until the pinned revision is checked out.
 git init -q "$work/assets"
+git -C "$work/assets" lfs install --local
 git -C "$work/assets" remote add origin https://cnb.cool/pvz-relay/pvz-assets
 git_assets() {
   GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 git -C "$work/assets" \
@@ -53,25 +59,34 @@ git_assets() {
 git_assets fetch origin main
 git -C "$work/assets" merge-base --is-ancestor "$ASSETS_REF" FETCH_HEAD
 git_assets checkout --detach "$ASSETS_REF"
-git_assets lfs pull --include='main.pak,font.ttf,properties/**' --exclude='' origin
+git_assets lfs pull --include='main.pak,hd.pak,font.ttf,properties/**' --exclude='' origin
 unset ASSETS_TOKEN
+for pak in main.pak hd.pak; do
+  expected=$(git -C "$work/assets" show "HEAD:$pak" | sed -n 's/^oid sha256://p')
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! -s "$work/assets/$pak" ]] ||
+     ! printf '%s  %s\n' "$expected" "$work/assets/$pak" | sha256sum --check; then
+    echo "Missing or invalid LFS object for $pak at $ASSETS_REF" >&2
+    exit 1
+  fi
+done
 env -i PATH="$PATH" LC_ALL="$LC_ALL" python3 "$work/source/Tools/Scripts/Prepare-Steam-Chinese.py" "$work/assets" "$work/assets/font.ttf" \
   --output "$work/resources"
+cp "$work/assets/hd.pak" "$work/resources/hd.pak"
 
 # Normalize timestamps and ordering so a retry can reuse the published bytes for this tag.
 epoch=$(git -C "$work/source" log -1 --format=%ct)
 unzip -q "$work/$win_bare" -d "$work/windows"
 test -s "$work/windows/pvz-portable.exe"
 test -s "$work/windows/pvz-relay-prototype.exe"
-cp -R "$work/resources/main.pak" "$work/resources/properties" "$work/resources/data" "$work/windows/"
+cp -R "$work/resources/"{main.pak,hd.pak,properties,data} "$work/windows/"
 cp "$work/assets/font.ttf" "$work/windows/font.ttf"
 (cd "$work/windows" && find . -type f -exec touch -d "@$epoch" {} + &&
   find . -type f | sort | zip -X -1 -q "$public/$win_full" -@)
 
 bundle=assets/pvz-game-resources.zip
 mkdir -p "$work/apk/assets"
-(cd "$work/resources" && find main.pak properties data -type f -exec touch -d "@$epoch" {} + &&
-  find main.pak properties data -type f | sort | zip -X -1 -q "$work/apk/$bundle" -@)
+(cd "$work/resources" && find main.pak hd.pak properties data -type f -exec touch -d "@$epoch" {} + &&
+  find main.pak hd.pak properties data -type f | sort | zip -X -0 -q "$work/apk/$bundle" -@)
 touch -d "@$epoch" "$work/apk/$bundle"
 cp "$work/$apk_bare" "$work/apk/pvz.apk"
 zipinfo -1 "$work/apk/pvz.apk" > "$work/apk-entries"
@@ -114,9 +129,34 @@ grep -Fx "native-code: 'arm64-v8a'" "$work/badging"
 unzip -tq "$public/$win_full"
 unzip -p "$public/$apk_full" "$bundle" > "$work/verified-resources.zip"
 unzip -tq "$work/verified-resources.zip"
-pak_sha=$(sha256sum < "$work/resources/main.pak" | cut -d' ' -f1)
-[[ $(unzip -p "$public/$win_full" main.pak | sha256sum | cut -d' ' -f1) == "$pak_sha" ]]
-[[ $(unzip -p "$work/verified-resources.zip" main.pak | sha256sum | cut -d' ' -f1) == "$pak_sha" ]]
+python3 - "$public/$win_full" "$public/$apk_full" "$work/verified-resources.zip" "$work/assets" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+from zipfile import ZipFile, ZIP_STORED
+
+windows, apk, resources, assets = map(Path, sys.argv[1:])
+
+def entry(archive, name, stored=False):
+    if archive.namelist().count(name) != 1:
+        raise SystemExit(f"{archive.filename}: expected exactly one {name}")
+    info = archive.getinfo(name)
+    if stored and info.compress_type != ZIP_STORED:
+        raise SystemExit(f"{archive.filename}: {name} must be stored uncompressed")
+    return info
+
+with ZipFile(apk) as signed, ZipFile(windows) as win, ZipFile(resources) as android:
+    entry(signed, "assets/pvz-game-resources.zip", stored=True)
+    for name in ("main.pak", "hd.pak"):
+        with (assets / name).open("rb") as source:
+            expected = hashlib.file_digest(source, "sha256").digest()
+        for archive in (win, android):
+            with archive.open(entry(archive, name, stored=archive is android)) as stream:
+                if hashlib.file_digest(stream, "sha256").digest() != expected:
+                    raise SystemExit(f"{archive.filename}: {name} SHA-256 mismatch")
+    for package in (windows, apk):
+        print(f"{package.name}: {package.stat().st_size} bytes, main.pak and hd.pak verified")
+PY
 
 base="https://cnb.cool/pvz-relay/pvz-releases/-/releases/download/$RELEASE_TAG"
 win_sha=$(sha256sum < "$public/$win_full" | cut -d' ' -f1)

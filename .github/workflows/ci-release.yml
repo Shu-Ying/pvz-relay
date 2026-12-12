@@ -42,8 +42,6 @@ jobs:
       - name: Build and verify Linux x64
         shell: bash
         run: |
-          PVZ_RELAY_RELEASE_VERSION=$(tr -d '\r' < VERSION)
-          export PVZ_RELAY_RELEASE_VERSION
           cargo +stable build --manifest-path server/Cargo.toml --locked --release \
             --target x86_64-unknown-linux-gnu --features online-server --bin pvz-relay-server
           binary=server/target/x86_64-unknown-linux-gnu/release/pvz-relay-server
@@ -53,92 +51,18 @@ jobs:
           test -n "$max_glibc"
           test "$(printf '%s\n' "$max_glibc" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35
           printf 'Highest required glibc symbol version: %s\n' "$max_glibc"
-          install -Dm755 "$binary" dist/linux-server/pvz-relay-server
-          cp deploy/pvz-relay-server.service deploy/pvz-relay-server.json server/game_config.json dist/linux-server/
+          name=pvz-relay-server-linux-x64
+          test "$(od -An -tx1 -N4 "$binary" | tr -d ' ')" = 7f454c46
+          install -Dm755 "$binary" "dist/$name"
+          cp server/game_config.json dist/
+          cd dist
+          sha256sum "$name" game_config.json > SHA256SUMS
+          tar -czf "$name.tar.gz" "$name" game_config.json SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
-          name: pvz-relay-server-linux-x64
-          path: dist/linux-server/
+          name: linux-server-release
+          path: dist/pvz-relay-server-linux-x64.tar.gz
           if-no-files-found: error
-
-  deploy-debian:
-    name: Deploy Linux x64 to Debian 12
-    needs: [linux-server, rust, release-source]
-    if: >-
-      !cancelled() &&
-      github.repository == 'Shu-Ying/pvz-relay' &&
-      needs.linux-server.result == 'success' &&
-      needs.rust.result == 'success' &&
-      (needs.release-source.result == 'success' ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    runs-on: ubuntu-latest
-    concurrency:
-      group: deploy-debian-relay
-      cancel-in-progress: false
-    steps:
-      - name: Check deployment configuration
-        id: target
-        shell: bash
-        env:
-          DEBIAN_RELAY_HOST: ${{ secrets.DEBIAN_RELAY_HOST }}
-        run: |
-          if [[ -z "$DEBIAN_RELAY_HOST" ]]; then
-            echo 'DEBIAN_RELAY_HOST is unset. Skipping Debian deployment.'
-            exit 0
-          fi
-          echo 'enabled=true' >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
-        if: steps.target.outputs.enabled == 'true'
-        with:
-          name: pvz-relay-server-linux-x64
-          path: dist/linux-server
-      - name: Upload, activate, and check health
-        if: steps.target.outputs.enabled == 'true'
-        shell: bash
-        env:
-          DEBIAN_RELAY_HOST: ${{ secrets.DEBIAN_RELAY_HOST }}
-          DEBIAN_RELAY_PORT: ${{ secrets.DEBIAN_RELAY_PORT }}
-          DEBIAN_RELAY_USER: ${{ secrets.DEBIAN_RELAY_USER }}
-          DEBIAN_RELAY_SSH_KEY: ${{ secrets.DEBIAN_RELAY_SSH_KEY }}
-          DEBIAN_RELAY_KNOWN_HOSTS: ${{ vars.DEBIAN_RELAY_KNOWN_HOSTS }}
-        run: |
-          : "${DEBIAN_RELAY_USER:?Set the DEBIAN_RELAY_USER GitHub secret}"
-          : "${DEBIAN_RELAY_SSH_KEY:?Set the DEBIAN_RELAY_SSH_KEY GitHub secret}"
-          test -s dist/linux-server/pvz-relay-server
-          test -s dist/linux-server/game_config.json
-
-          umask 077
-          ssh_dir=$(mktemp -d "$RUNNER_TEMP/debian-ssh.XXXXXXXX")
-          trap 'rm -rf -- "$ssh_dir"' EXIT
-          printf '%s\n' "$DEBIAN_RELAY_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
-
-          host_check=accept-new
-          if [[ -n "$DEBIAN_RELAY_KNOWN_HOSTS" ]]; then
-            printf '%s\n' "$DEBIAN_RELAY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-            host_check=yes
-          fi
-          ssh_options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15
-                       -o "StrictHostKeyChecking=$host_check" -o "UserKnownHostsFile=$ssh_dir/known_hosts")
-          port=${DEBIAN_RELAY_PORT:-22}
-          tar -C dist/linux-server -cf "$ssh_dir/bundle.tar" pvz-relay-server game_config.json
-          ssh_status=0
-          ssh -p "$port" "${ssh_options[@]}" -- "$DEBIAN_RELAY_USER@$DEBIAN_RELAY_HOST" \
-            'sudo -n /usr/local/bin/update-pvz-relay.sh --bundle' < "$ssh_dir/bundle.tar" \
-            > "$ssh_dir/reply" || ssh_status=$?
-          cat "$ssh_dir/reply"
-          if (( ssh_status != 0 )); then
-            echo "::error::SSH deployment exited with $ssh_status. Check sudo access and the installed /usr/local/bin/update-pvz-relay.sh --bundle version."
-            exit "$ssh_status"
-          fi
-          expected_config=$(sha256sum dist/linux-server/game_config.json | cut -d ' ' -f 1)
-          if ! grep -q '^PVZ_RELAY_CONFIG_SHA256=' "$ssh_dir/reply"; then
-            echo "::error::Missing configuration checksum. Install the current deploy/update-pvz-relay.sh on Debian."
-            exit 1
-          fi
-          if ! grep -Fxq "PVZ_RELAY_CONFIG_SHA256=$expected_config" "$ssh_dir/reply"; then
-            echo "::error::Deployed game_config.json checksum differs from the build artifact."
-            exit 1
-          fi
 
   release-source:
     name: Validate the annotated release tag
@@ -172,7 +96,7 @@ jobs:
           printf 'sha=%s\ntag=%s\nversion=%s\n' "$sha" "$tag" "$version" >> "$GITHUB_OUTPUT"
 
   windows:
-    name: Build Windows client and server
+    name: Build Windows client
     needs: release-source
     runs-on: windows-2022
     steps:
@@ -188,7 +112,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup default stable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./Tools/Scripts/Build-Windows.ps1 -Configuration Release -UsePreparedResources -ParallelJobs 2
+          ./Tools/Scripts/Build-Windows.ps1 -Configuration Release -UsePreparedResources -ClientOnly -ParallelJobs 2
           $output = 'build/windows/Release'
           $stage = New-Item -ItemType Directory 'build/release-client'
           foreach ($name in @('pvz-portable.exe', 'pvz-relay-prototype.exe', 'game_config.json', 'mod_assets')) {
@@ -210,7 +134,6 @@ jobs:
           }
           python -c "import shutil, sys; shutil.make_archive('dist/pvz-relay-windows-x64-bare', 'zip', sys.argv[1])" $stage.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "$output/pvz-relay-server.exe" dist/pvz-relay-server-windows-x64.exe
       - uses: actions/upload-artifact@v7
         with:
           name: windows-release
@@ -281,7 +204,7 @@ jobs:
 
   github-release:
     name: Publish bare packages to GitHub Release
-    needs: [release-source, windows, android]
+    needs: [release-source, linux-server, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -303,7 +226,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release-source.outputs.tag }}
         run: |
-          assets=(pvz-relay-windows-x64-bare.zip pvz-relay-android-arm64-v8a-bare.apk pvz-relay-server-windows-x64.exe)
+          assets=(pvz-relay-windows-x64-bare.zip pvz-relay-android-arm64-v8a-bare.apk pvz-relay-server-linux-x64.tar.gz)
           for name in "${assets[@]}"; do test -s "dist/$name"; done
           if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,assets); then
             git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" > "$RUNNER_TEMP/release-notes.md"

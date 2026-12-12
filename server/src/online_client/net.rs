@@ -387,7 +387,12 @@ pub(super) async fn open_websocket(
         .max_write_buffer_size(MAX_GAME_MESSAGE)
         .max_message_size(Some(message_limit))
         .max_frame_size(Some(message_limit));
-    let (ws, _) = client_async_with_config(endpoint.as_str(), stream, Some(config))
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = endpoint.as_str().into_client_request().map_err(websocket_error)?;
+    if path == "/game" {
+        request.headers_mut().insert("x-pvz-status", "1".parse().unwrap());
+    }
+    let (ws, _) = client_async_with_config(request, stream, Some(config))
         .await
         .map_err(|error| match &error {
             WsError::Http(response) if retired(address, &endpoint, response.status().as_u16()) => {
@@ -623,7 +628,39 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
     Ok(result)
 }
 
+pub(super) fn status_line(frame: &Message) -> Option<String> {
+    let Message::Pong(data) = frame else { return None };
+    let text = std::str::from_utf8(data).ok()?;
+    if !text.starts_with("PVZ ") || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b" .-".contains(&b)) {
+        return None;
+    }
+    Some(format!("{text}\n"))
+}
+
+async fn lobby(address: Endpoint, password: Option<String>, tx: tokio::sync::mpsc::Sender<String>) -> Result<(), Code> {
+    let (mut ws, _) = timeout(QUERY_TIMEOUT, open_game(&address, password.as_deref(), false))
+        .await.map_err(|_| TIMEOUT)??;
+    let mut ping = tokio::time::interval(Duration::from_secs(25));
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        tokio::select! {
+            _ = ping.tick() => send_message(&mut ws, Message::Ping(Default::default())).await?,
+            _ = tokio::time::sleep_until(deadline) => return Err(TIMEOUT),
+            frame = ws.next() => {
+                let msg = frame.ok_or(UNAVAILABLE)?.map_err(websocket_error)?;
+                if let Some(line) = status_line(&msg) {
+                    deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                    let _ = tx.try_send(line);
+                } else if read_frame(&mut ws, Some(Ok(msg))).await?.is_some() {
+                    return Err(INVALID_RESPONSE);
+                }
+            }
+        }
+    }
+}
+
 pub struct Query {
+    stream: Option<tokio::sync::mpsc::Receiver<String>>,
     result: Option<oneshot::Receiver<String>>,
     ready: Option<String>,
     task: Option<JoinHandle<()>>,
@@ -633,6 +670,7 @@ enum QueryOperation {
     Health,
     Rooms,
     LocalNetwork,
+    Status,
 }
 
 async fn classify_local_network(address: &Url) -> Result<String, Code> {
@@ -655,6 +693,7 @@ async fn classify_local_network(address: &Url) -> Result<String, Code> {
 impl Query {
     pub(super) fn failure(code: Code) -> Self {
         Self {
+            stream: None,
             result: None,
             ready: Some(error_line(code)),
             task: None,
@@ -666,11 +705,17 @@ impl Query {
         password: Option<String>,
         operation: QueryOperation,
     ) -> Result<Self, Code> {
+        if matches!(operation, QueryOperation::Status) {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let task = runtime()?.spawn(async move { let _ = lobby(address, password, tx).await; });
+            return Ok(Self {stream: Some(rx), result: None, ready: None, task: Some(task)});
+        }
         static QUERY_SLOTS: Semaphore = Semaphore::const_new(8);
         Self::spawn(async move {
             let query = async {
                 let _permit = QUERY_SLOTS.acquire().await.map_err(|_| UNAVAILABLE)?;
                 match operation {
+                    QueryOperation::Status => unreachable!(),
                     QueryOperation::Health => fetch_health(&address).await,
                     QueryOperation::Rooms => fetch_list(&address, password.as_deref()).await,
                     QueryOperation::LocalNetwork => {
@@ -695,6 +740,7 @@ impl Query {
             let _ = sender.send(query.await.unwrap_or_else(error_line));
         });
         Ok(Self {
+            stream: None,
             result: Some(result),
             ready: None,
             task: Some(task),
@@ -722,11 +768,12 @@ pub unsafe extern "C" fn pvz_online_query_open(
             0 => QueryOperation::Health,
             1 => QueryOperation::Rooms,
             2 => QueryOperation::LocalNetwork,
+            3 => QueryOperation::Status,
             _ => return Err("INVALID"),
         };
         // The caller supplies NUL-terminated strings for the duration of this call.
         let address = unsafe { endpoint_from_c(endpoint, allow_insecure) }?;
-        let password = if op == 1 {
+        let password = if op == 1 || op == 3 {
             unsafe { password_from_c(password) }?
         } else {
             None
@@ -752,6 +799,13 @@ pub unsafe extern "C" fn pvz_online_query_poll(
     let Some(query) = (unsafe { query.as_mut() }) else {
         return -1;
     };
+    if let Some(rx) = &mut query.stream {
+        match rx.try_recv() {
+            Ok(text) => query.ready = Some(text),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return 0,
+            Err(_) => return -1,
+        }
+    }
     if let Some(receiver) = &mut query.result {
         match receiver.try_recv() {
             Ok(text) => query.ready = Some(text),
