@@ -115,8 +115,21 @@ jobs:
           ./Tools/Scripts/Build-Windows.ps1 -Configuration Release -UsePreparedResources -ClientOnly -ParallelJobs 2
           $output = 'build/windows/Release'
           $stage = New-Item -ItemType Directory 'build/release-client'
-          foreach ($name in @('pvz-portable.exe', 'pvz-relay-prototype.exe', 'game_config.json', 'mod_assets')) {
+          foreach ($name in @('pvz-portable.exe', 'pvz-relay-prototype.exe', 'game_config.json', 'mod_assets', 'assets')) {
             Copy-Item -LiteralPath "$output/$name" -Destination $stage.FullName -Recurse
+          }
+          $requiredBushAssets = @(
+            'bush_cover.png', 'bush_cover_night.png',
+            'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
+            'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
+            'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
+            'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+          )
+          foreach ($bush in $requiredBushAssets) {
+            $bushPath = Join-Path $stage.FullName "assets/widescreen_bush/$bush"
+            if (-not (Test-Path -LiteralPath $bushPath -PathType Leaf) -or (Get-Item -LiteralPath $bushPath).Length -eq 0) {
+              throw "The Windows bare package is missing widescreen bush asset: assets/widescreen_bush/$bush"
+            }
           }
           Get-ChildItem -LiteralPath $output -Filter '*.dll' -File | Copy-Item -Destination $stage.FullName
           Copy-Item LICENSE,COPYING -Destination $stage.FullName
@@ -195,6 +208,17 @@ jobs:
             echo 'The Android bare APK contains game resources.' >&2
             exit 1
           fi
+          for bush in \
+            bush_cover.png bush_cover_night.png \
+            bush_base.png b3_1.png b3_2.png b3_3.png b3_4.png b3_5.png b3_6.png b3_7.png \
+            b4_1.png b4_2.png b4_3.png leaf.png \
+            nbush_base.png nb3_1.png nb3_2.png nb3_3.png nb3_4.png nb3_5.png nb3_6.png nb3_7.png \
+            nb4_1.png nb4_2.png nleaf.png; do
+            if ! grep -Fxq "assets/widescreen_bush/$bush" <<< "$entries"; then
+              echo "The Android bare APK is missing widescreen bush asset: assets/widescreen_bush/$bush" >&2
+              exit 1
+            fi
+          done
           cp "$apk" dist/pvz-relay-android-arm64-v8a-bare.apk
       - uses: actions/upload-artifact@v7
         with:

@@ -189,6 +189,7 @@ $windowsFiles += @(
     (Join-Path $root 'COPYING')
 )
 $windowsModAssets = Join-Path $windows 'mod_assets'
+$windowsBushAssets = Join-Path $windows 'assets'
 $windowsName = "pvz-windows-$version.zip"
 $serverName = "pvz-relay-server-windows-x64-$version.exe"
 if ($runnerBuild) {
@@ -217,6 +218,9 @@ if ($runnerBuild) {
     if (-not (Test-Path -LiteralPath $locale -PathType Leaf)) {
         Copy-Item -LiteralPath (Join-Path $root 'config/relay-zh-CN.json') -Destination $locale
     }
+    $windowsBushAssets = Join-Path $release 'assets'
+    $bushDest = New-Item -ItemType Directory -Path (Join-Path $windowsBushAssets 'widescreen_bush') -Force
+    Copy-Item -Path (Join-Path $root 'client/assets/widescreen_bush/*.png') -Destination $bushDest.FullName -Force
 }
 
 function Assert-ModImages($archive, $prefix) {
@@ -225,6 +229,20 @@ function Assert-ModImages($archive, $prefix) {
         $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
         if ($null -eq $entry -or $entry.Length -eq 0) {
             throw "Missing mod image in package: $path"
+        }
+    }
+    $bushAssets = @(
+        'bush_cover.png', 'bush_cover_night.png',
+        'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
+        'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
+        'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
+        'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+    )
+    foreach ($name in $bushAssets) {
+        $path = "assets/widescreen_bush/$name"
+        $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
+        if ($null -eq $entry -or $entry.Length -eq 0) {
+            throw "Missing widescreen bush image in package: $path"
         }
     }
 }
@@ -264,14 +282,14 @@ try {
     if ($runnerBuild) {
         $baseZip = Join-Path $release ('.windows-base-' + [Guid]::NewGuid().ToString('N') + '.zip')
         $baseFiles = @($windowsFiles | Where-Object { [IO.Path]::GetFileName($_) -ne 'game_config.json' })
-        Compress-Archive -LiteralPath ($baseFiles + @($windowsModAssets)) -DestinationPath $baseZip
+        Compress-Archive -LiteralPath ($baseFiles + @($windowsModAssets, $windowsBushAssets)) -DestinationPath $baseZip
         Push-Location -LiteralPath $root
         try {
             & $Python (Join-Path $PSScriptRoot 'Package-Release-Mirror.py') package-windows $baseZip $temporaryZip $resourceDir
             if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed with exit code $LASTEXITCODE." }
         } finally { Pop-Location }
     } else {
-        Compress-Archive -LiteralPath ($windowsFiles + $windowsResources + @($windowsModAssets)) -DestinationPath $temporaryZip
+        Compress-Archive -LiteralPath ($windowsFiles + $windowsResources + @($windowsModAssets, $windowsBushAssets)) -DestinationPath $temporaryZip
     }
     $windowsPackage = [IO.Compression.ZipFile]::OpenRead($temporaryZip)
     try {

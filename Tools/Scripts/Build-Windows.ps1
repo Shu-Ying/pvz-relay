@@ -107,6 +107,22 @@ New-Item -ItemType Directory -Path $modImages -Force | Out-Null
 foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
     Copy-Item -LiteralPath (Join-Path $root "client\assets\mod_assets\images\$name") -Destination $modImages -Force
 }
+$bushImages = Join-Path $outputDir 'assets\widescreen_bush'
+New-Item -ItemType Directory -Path $bushImages -Force | Out-Null
+$requiredBushAssets = @(
+    'bush_cover.png', 'bush_cover_night.png',
+    'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
+    'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
+    'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
+    'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+)
+foreach ($name in $requiredBushAssets) {
+    $src = Join-Path $root "client\assets\widescreen_bush\$name"
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "Missing widescreen bush asset: $src"
+    }
+    Copy-Item -LiteralPath $src -Destination $bushImages -Force
+}
 
 if ($Configuration -eq 'Release') {
     Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force

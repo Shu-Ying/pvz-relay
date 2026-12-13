@@ -94,6 +94,26 @@ if ($Upstream) {
             Copy-Item -LiteralPath $relayExe -Destination $runtimeRelay -Force
         }
     }
+    $bushSourceDir = Join-Path $root 'client\assets\widescreen_bush'
+    if (-not (Test-Path -LiteralPath $bushSourceDir -PathType Container)) {
+        $bushSourceDir = Join-Path $root 'assets\widescreen_bush'
+    }
+    $runtimeBushDir = Join-Path $runtime 'assets\widescreen_bush'
+    New-Item -ItemType Directory -Path $runtimeBushDir -Force | Out-Null
+    $requiredBushAssets = @(
+        'bush_cover.png', 'bush_cover_night.png',
+        'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
+        'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
+        'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
+        'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+    )
+    foreach ($name in $requiredBushAssets) {
+        $src = Join-Path $bushSourceDir $name
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            throw "Missing widescreen bush asset: $src"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeBushDir $name) -Force
+    }
 }
 
 if ($PrepareOnly) {
