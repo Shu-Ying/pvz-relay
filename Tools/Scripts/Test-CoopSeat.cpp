@@ -10,6 +10,8 @@ using namespace RelayCoop;
 
 // The standalone test does not initialize the game logger.
 void Sexy::DispatchLogLn(SexyLogPriority, std::string_view) {}
+// This standalone fixture has no held augments or game resource registry.
+std::span<const RelayPerkDefinition> GetRelayPerkDefinitions() { return {}; }
 
 constexpr auto ChooseRoll(int choice)
 {
@@ -63,6 +65,43 @@ int main(int argc, char** argv)
 {
 	if (argc != 2)
 		return 2;
+	{
+		using namespace RelayCoopFrame;
+		static_assert(LanBudgetMs(1157) == 4 && LanBudgetMs(1158) == 7);
+		static_assert(LanBudgetMs(10029) == 30 && LanBudgetMs(32936) == 92);
+		FrameMatchCache cache;
+		const std::vector<int> before{7, 2, 7, 0}, after{7, 7, 2, 7, 0};
+		int calls = 0;
+		auto key = [&](int id) { ++calls; return id; };
+		cache.Match(1, 10, 11, before, after, key);
+		assert((cache.prevIndexForCurr == std::vector<int>{0, 2, 1, -1, -1}));
+		cache.Match(1, 10, 11, before, after, key);
+		assert(calls == 9);
+		cache.Match(2, 10, 11, before, after, key);
+		assert(calls == 18);
+		cache.Clear();
+		assert(cache.prevIndexForCurr.empty());
+
+		PlaybackClock clock;
+		double time = 1000, arrival = 1000;
+		for (int i = 0; i < 40; ++i)
+		{
+			const double dt = i % 3 == 0 ? 40 : 30;
+			arrival += dt;
+			const auto next = clock.Advance(time, arrival, dt, static_cast<uint32_t>(dt / 10), 1);
+			assert(next > time && std::abs(next - arrival) < 1);
+			time = next;
+		}
+		assert(clock.Delay() > 33 && clock.Delay() < 50);
+		assert(clock.EarlierPair(time, time - 30));
+		assert(!clock.EarlierPair(time + 25, time - 30));
+		assert(PlaybackClock::Alpha(100, 134, 117) == 0.5);
+		assert(PlaybackClock::Alpha(100, 134, 200) == 1.25);
+		assert(PlaybackClock::Alpha(0, 125, 300) == 1.2);
+		assert(PlaybackClock::Alpha(100, 134, 90) == 0);
+		clock.jitter = 100;
+		assert(clock.Delay() == 120);
+	}
 	const Header header{Kind::DualHudState, Phase::Draft, 8, 8, 10, 19, 0};
 	DualHudState hud;
 	hud.stateVersion = 5;
@@ -111,6 +150,13 @@ int main(int argc, char** argv)
 
 	const CursorState cursor{8, 5, 9, 0, 321};
 	assert(DecodeCursor(EncodeCursor(cursor)) == cursor);
+	auto pixel = cursor;
+	pixel.x = 799;
+	pixel.y = 599;
+	assert(EncodeCursor(pixel).size() == 8);
+	assert(DecodeCursor(EncodeCursor(pixel, true)) == pixel);
+	pixel.x = 800;
+	assert(!DecodeCursor(EncodeCursor(pixel, true)));
 	assert(!DecodeCursor(EncodeCursor({9, 5, 9, 0, 321})));
 	assert(!DecodeCursor(EncodeCursor({8, 5, 9, 2, 321})));
 

@@ -6,6 +6,7 @@ use subtle::ConstantTimeEq;
 
 use super::{protocol::VersionManifest, spectate::Limits};
 
+const MAX_HOSTED_ROOMS: usize = 30;
 const FILE_NAME: &str = "pvz-relay-server.json";
 const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 
@@ -18,6 +19,9 @@ struct FileSettings {
     spectate_enabled: bool,
     coop_enabled: bool,
     coop_pair_bytes_per_sec: u64,
+    coop_60hz_max_pairs: usize,
+    coop_30hz_max_pairs: usize,
+    spectate_soft_bytes_per_sec: u64,
     spectate_per_viewer_bytes_per_sec: u64,
     spectate_global_bytes_per_sec: u64,
     spectate_publish_bytes_per_sec: u64,
@@ -30,11 +34,14 @@ impl Default for FileSettings {
     fn default() -> Self {
         Self {
             bind: ([127, 0, 0, 1], 8765).into(),
-            max_rooms: 32,
+            max_rooms: MAX_HOSTED_ROOMS,
             server_password: None,
             spectate_enabled: false,
             coop_enabled: true,
             coop_pair_bytes_per_sec: 0,
+            coop_60hz_max_pairs: 12,
+            coop_30hz_max_pairs: 30,
+            spectate_soft_bytes_per_sec: 0,
             spectate_per_viewer_bytes_per_sec: 0,
             spectate_global_bytes_per_sec: 0,
             spectate_publish_bytes_per_sec: 0,
@@ -52,6 +59,8 @@ pub(super) struct Settings {
     pub spectate: Option<Limits>,
     pub coop_pair_rate: Option<u64>,
     pub frame_budget_rate: u64,
+    pub pair_thresholds: [usize; 2],
+    pub spectator_soft_rate: u64,
     pub version_path: Option<PathBuf>,
     password: Option<Digest>,
 }
@@ -84,6 +93,10 @@ impl Settings {
             return Err(invalid("empty_room_ttl_seconds must be between 1 and 3600"));
         }
         let frame_budget_rate = settings.spectate_global_bytes_per_sec;
+        let pair_thresholds = [settings.coop_60hz_max_pairs, settings.coop_30hz_max_pairs];
+        if pair_thresholds[0] == 0 || pair_thresholds[0] >= pair_thresholds[1] {
+            return Err(invalid("require 0 < coop_60hz_max_pairs < coop_30hz_max_pairs"));
+        }
         if settings.coop_enabled {
             let coop_frame_bytes = (crate::coop::MAX_FRAME + 4) as u64;
             for (name, rate) in [
@@ -124,11 +137,14 @@ impl Settings {
         }
         Ok(Self {
             bind: settings.bind,
-            max_rooms: settings.max_rooms,
+            // Accept older configurations (including 32) without exceeding the service ceiling.
+            max_rooms: settings.max_rooms.min(MAX_HOSTED_ROOMS),
             empty_room_ttl: Duration::from_secs(settings.empty_room_ttl_seconds),
             spectate: settings.spectate_enabled.then_some(limits),
             coop_pair_rate: settings.coop_enabled.then_some(settings.coop_pair_bytes_per_sec),
             frame_budget_rate,
+            pair_thresholds,
+            spectator_soft_rate: settings.spectate_soft_bytes_per_sec,
             version_path,
             password: settings
                 .server_password

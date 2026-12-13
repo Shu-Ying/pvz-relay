@@ -14,6 +14,28 @@ use crate::room_service::{MemberProfile, RoomAdmission, RoomSettings};
 use super::{config::Settings, protocol::VERSION, rooms::Rooms};
 
 #[test]
+fn hosted_room_ceiling_applies_to_default_and_legacy_configs() {
+    let config = Settings::parse(b"{}").unwrap();
+    assert_eq!(config.max_rooms, 30);
+    assert_eq!(Settings::parse(br#"{"max_rooms":32}"#).unwrap().max_rooms, 30);
+    assert_eq!(Settings::parse(br#"{"max_rooms":2}"#).unwrap().max_rooms, 2);
+
+    let now = Instant::now();
+    let rooms = Rooms::new(config.max_rooms, config.empty_room_ttl);
+    let settings = || RoomSettings::hosted(2, 0, "74657374", "-").unwrap();
+    let host = MemberProfile {
+        key: "host-token",
+        identity: "host-id",
+        avatar: "0",
+        name_hex: "686f7374",
+    };
+    let _members: Vec<_> = (1..=30)
+        .map(|id| rooms.create(id, settings(), host, now).unwrap())
+        .collect();
+    assert!(matches!(rooms.create(31, settings(), host, now), Err("SERVER_FULL")));
+}
+
+#[test]
 fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
     let now = Instant::now();
     let rooms = Rooms::new(1, Duration::from_secs(1));
@@ -309,6 +331,9 @@ fn hosted_frame_bandwidth_defaults_to_unlimited() {
     let settings = Settings::parse(br#"{"spectate_enabled":true}"#).unwrap();
     let limits = settings.spectate.unwrap();
     assert_eq!(settings.frame_budget_rate, 0);
+    assert_eq!(settings.pair_thresholds, [12, 30]);
+    assert_eq!(settings.spectator_soft_rate, 0);
+    assert!(Settings::parse(br#"{"coop_60hz_max_pairs":30,"coop_30hz_max_pairs":30}"#).is_err());
     assert_eq!(settings.coop_pair_rate, Some(0));
     assert_eq!((limits.publisher_bytes, limits.viewer_bytes, limits.global_bytes), (0, 0, 0));
     assert_eq!(limits.publisher_fps, 60);
@@ -597,6 +622,7 @@ async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
     }
 
     let (mut sender, _) = side(&mut host, address, room, "P1", true).await;
+    assert_eq!(&binary(&mut sender).await[..], b"CP\x01\x11\x00");
     let (mut stalled_viewer, _) = side(&mut guest, address, room, "P2", true).await;
     let (burst_sent, burst_ready) = tokio::sync::oneshot::channel();
     let publisher = tokio::spawn(async move {

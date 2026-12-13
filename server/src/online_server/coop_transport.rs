@@ -24,7 +24,6 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     rooms: &Rooms,
     connection: u64,
     channel: Channel,
-    pair_rate: u64,
     global: Arc<Mutex<GlobalBudget>>,
 ) {
     let Ok(Some(Ok(Message::Binary(bind)))) = timeout(ACCEPT_TIMEOUT, socket.next()).await else {
@@ -45,7 +44,10 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     if !write(&mut socket, Message::Binary(reply.into())).await {
         return;
     }
-    let mut wake = interval(Duration::from_millis(8));
+    let mut advertised = 0;
+    const TICK: Duration = Duration::from_millis(8);
+    let mut pacer = coop::FramePacer::default();
+    let mut wake = interval(TICK);
     wake.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ping = interval(Duration::from_secs(15));
     ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -55,7 +57,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             connection,
             0,
             coop::MAX_FRAME + 4,
-            global,
+            global.clone(),
             Instant::now(),
         )
     });
@@ -119,16 +121,39 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         let Some(data) = session.poll_control() else { break; };
                         if !write(&mut socket, Message::Binary(data.into())).await { return; }
                     }
+                } else if session.role() == Role::P1 {
+                    let spacing = global.lock().unwrap().spacing();
+                    if advertised != spacing {
+                        let mut hint = coop::PACING_PREFIX.to_vec();
+                        hint.extend(spacing.to_le_bytes());
+                        if !write(&mut socket, Message::Binary(hint.into())).await { return; }
+                        advertised = spacing;
+                    }
                 } else if let Some(budget) = &mut budget {
-                    frame = session.poll_frame().or(frame).filter(|frame| session.frame_current(frame));
                     let now = Instant::now();
+                    let fresh = session.poll_frame();
+                    let is_new = fresh.is_some();
+                    frame = fresh.or(frame).filter(|f| session.frame_current(f));
+                    let Some(data) = &frame else {
+                        budget.clear_wait();
+                        continue;
+                    };
+                    let pair_rate = {
+                        let mut state = global.lock().unwrap();
+                        if is_new { state.active_pair(connection, now); }
+                        state.pair_rate
+                    };
+                    if !pacer.ready(now, pair_rate) {
+                        budget.clear_wait();
+                        continue;
+                    }
+                    let bytes = data.payload.len() + 4;
                     let mut consulted = false;
-                    if let Some(data) = &frame
-                        && session.try_frame_egress(data.payload.len() + 4, now, pair_rate, || {
-                            consulted = true;
-                            budget.try_take(data.payload.len() + 4, now)
-                        })
-                    {
+                    if session.try_frame_egress(bytes, now, pair_rate, || {
+                        consulted = true;
+                        budget.try_take(bytes, now)
+                    }) {
+                        pacer.sent(now, bytes, pair_rate, TICK);
                         let data = frame.take().unwrap();
                         if !write(&mut socket, Message::Binary(data.payload.to_vec().into())).await { return; }
                     }

@@ -91,8 +91,8 @@
 | **T4** | `Football`, `JackInTheBox`, `Pogo`, `Digger`, `Ladder`, `Catapult`, `Bungee` | 6 | **60** | 高压精英 |
 | **T4.5** | `Zomboni` | 7 | **70** | 冰车 |
 | **T4.5** | `BobsledTeam`（4 名队员） | 6 | **15 / 人**（小队共 60） | 4 名队员均分，完全整除 |
-| **T5** | `Gargantuar` | 10 | **100** | 普通巨人 |
-| **T5+** | `GigaGargantuar` | 15 | **150** | 红眼巨人 |
+| **T5** | `Gargantuar` | 9 | **100** | 普通巨人 |
+| **T5+** | `GigaGargantuar` | 13 | **150** | 红眼巨人 |
 | **事件 / 衍生** | `Yeti` / `BackupDancer` / `Imp` | — | **100 / 0 / 0** | 伴舞与小鬼 0 经验防刷分 |
 
 * **各难度升级经验门槛（Lv.1 → Lv.6，共 5 次升级）**：
@@ -161,10 +161,11 @@ struct ZombieConfig {
 | **T2.5** | `Buckethead`, `ScreenDoor`, `Snorkel` | 4 | 2800 | `false` | 3 | `Any` / `LandOnly` / `WaterOnly` | 不吃精英倍率；潜水仅水路 |
 | **T3** | `PoleVaulter` (撑杆), `DolphinRider` (海豚) | 4 | 2200 | `true` | 3 | `LandOnly` / `WaterOnly` | 撑杆传递保留有/无杆状态；海豚高速破水路 |
 | **T3.5** | `Dancing` (舞王), `Balloon` (气球) | 5 | 2000 | `true` | 4 | `LandOnly` / `Any` | 舞王自带伴舞；气球穿防传递下家 |
-| **T4** | `Football`, `JackInTheBox`, `Pogo`, `Digger`, `Ladder`, `Catapult`, `Bungee` | 6 | 1600 | `true` | 5 | `LandOnly` (蹦极 `Any`) | 常规高压精英池 |
+| **T4** | `Football` | 6 | 1900 | `true` | 5 | `LandOnly` | 橄榄球僵尸 |
+| **T4** | `JackInTheBox`, `Pogo`, `Digger`, `Ladder`, `Catapult`, `Bungee` | 6 | 1600 | `true` | 5 | `LandOnly` (蹦极 `Any`) | 常规高压精英池 |
 | **T4.5** | `Zomboni` (冰车), `BobsledTeam` (雪橇小队) | 7 / 6 | 1500 / 1800 | `true` | 6 | `LandOnly` | **雪橇小队 `requires_ice_trail = true`**：服务端在首次出现冰车的 `+2` 波后才解锁抽样；客户端无有效冰道时降级替换为 `Football` |
-| **T5** | `Gargantuar` (普通巨人) | 10 | 1200 | `true` | 10 | `LandOnly` | 第 1 面旗帜大波起解锁 |
-| **T5+** | `GigaGargantuar` (红眼巨人) | 15 | 1000 | `false` | 15 | `LandOnly` | **全难度启用**，仅受 `giga_weight_multiplier` 独立控频，不叠加精英倍率 |
+| **T5** | `Gargantuar` (普通巨人) | 9 | 1500 | `true` | 10 | `LandOnly` | 第 1 面旗帜大波起解锁 |
+| **T5+** | `GigaGargantuar` (红眼巨人) | 13 | 1300 | `false` | 15 | `LandOnly` | **全难度启用**，仅受 `giga_weight_multiplier` 独立控频，不叠加精英倍率 |
 
 *注：`Yeti`（雪人）不进入常规权重池，由服务端按整趟配额（1–3 只）低概率调度，并仅定向注入单个随机在战座位。*
 
@@ -182,18 +183,14 @@ struct ZombieConfig {
 ## 4. 服务端刷怪算法 (Wave Generator Logic)
 
 ### 4.1 难度全局系数
-```rust
-struct DifficultyConfig {
-    budget_multiplier: f32,       // 波次总点数倍率
-    elite_weight_multiplier: f32, // T3-T5 (is_elite == true) 权重倍率；不含 T2.5 与红眼
-    giga_weight_multiplier: f32,  // 红眼巨人专属权重倍率（实现快速模式低概率出红眼）
-}
+| 难度 | 基础预算 | 前期 | 末波 | 精英权重 | 红眼权重 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 快速 | 0.70 | 0.65 | 1.20 | 0.85 | 0.35 |
+| 普通 | 0.95 | 0.70 | 1.35 | 1.15 | 0.65 |
+| 困难 | 1.15 | 0.75 | 1.50 | 1.40 | 1.25 |
+| 极难 | 1.50 | 0.80 | 1.65 | 1.75 | 1.85 |
 
-Fast    => DifficultyConfig { budget_multiplier: 0.8, elite_weight_multiplier: 1.1, giga_weight_multiplier: 0.25 }
-Normal  => DifficultyConfig { budget_multiplier: 1.1, elite_weight_multiplier: 1.4, giga_weight_multiplier: 0.60 }
-Hard    => DifficultyConfig { budget_multiplier: 1.6, elite_weight_multiplier: 1.8, giga_weight_multiplier: 1.20 }
-Extreme => DifficultyConfig { budget_multiplier: 2.3, elite_weight_multiplier: 2.5, giga_weight_multiplier: 2.00 }
-```
+普通巨人和红眼的出怪成本分别为 9 和 13，击杀经验仍为 100 和 150。
 
 ### 4.2 单波生成伪代码
 波次基础预算不再硬编码数组，改为每关配置 `(base, step)` 两个浮点参数，由服务端按 1-based `wave_index` 动态计算：
@@ -205,9 +202,9 @@ fn base_wave_budget(stage: &StageConfig, wave_index: u32) -> f32 {
 
 ```
 
-普通、困难和极难每关前 5 波按原整数点数的 75% 结算，从后半段第一波的 100% 线性增加到最后一波的 120%。中间波使用原点数，快速难度各波倍率为 100%。先将原点数乘以波次倍率并四舍五入，再应用旗帜波倍率。热更新字段为各难度下的 `earlyBudgetMultiplier` 和 `finalBudgetMultiplier`。在波次预算取整前乘本座位的 `budget_mult`，在波次、地形、冰道与关卡进度筛完候选池后再放大池内精英的权重。铁桶、铁门、潜水和路障加报纸变种等 T2.5 敌人保持原权重，红眼巨人继续使用独立的红眼权重。列阵关以该倍率缩放每波数量，沿用各波原有的候选池。僵王关由首领逻辑安排出怪。
+前 4 波使用前期倍率（`seatBuffer.earlyWaveCount`），中间波为 1，后半段从 1 线性升至末波倍率。闯关进度达到 45% 时，重型权重乘 2.4，旗帜波为重型单位预留 55% 预算，普通波间隔最多缩短 25%。进度达到 65% 后普通巨人和红眼可分别从第 6、9 波入池。热更新字段为各难度下的 `earlyBudgetMultiplier` 和 `finalBudgetMultiplier`。在波次预算取整前乘本座位的 `budget_mult`，在波次、地形、冰道与关卡进度筛完候选池后再放大池内精英的权重。铁桶、铁门、潜水和路障加报纸变种等 T2.5 敌人保持原权重，红眼巨人继续使用独立的红眼权重。列阵关以该倍率缩放每波数量，沿用各波原有的候选池。僵王关由首领逻辑安排出怪。
 
-困难和极难在同一关内每经过一波旗帜，后续波次新刷出的僵尸分别累计增加 3% 和 5% 的本体生命与护甲。第 11 波获得第一档，第 21 波获得第二档，进入新关后重新计数。盲盒外壳沿用独立的壳生命值。
+困难和极难在同一关内每经过一波旗帜，后续波次新刷出的僵尸分别累计增加 6% 和 8% 的本体生命与护甲。第 11 波获得第一档，第 21 波获得第二档，进入新关后重新计数。盲盒外壳沿用独立的壳生命值。
 
 ```text
 // 整关预生成循环外初始化：
@@ -218,7 +215,7 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, seat, &mut bobsled_unloc
     budget = ceil(base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier)
     budget = round(budget * wave_budget_multiplier * seat.budget_mult)
     if is_flag_wave:
-        budget = ceil(budget * flag_budget_multiplier) // 旗帜大波，默认 3.0×
+        budget = ceil(budget * flag_budget_multiplier) // 旗帜大波，默认 2.5×
 
     result = []
     if is_flag_wave:

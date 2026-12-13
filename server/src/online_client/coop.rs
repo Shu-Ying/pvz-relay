@@ -19,6 +19,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 struct Buffer {
+    server_ms: u16,
+    effective_ms: u16,
     generation: u64,
     closed: bool,
     outgoing: VecDeque<Vec<u8>>,
@@ -40,6 +42,35 @@ pub struct Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+const STEPS: [u16; 6] = [17, 25, 33, 50, 67, 100];
+
+#[derive(Default)]
+struct Probe {
+    step: usize,
+    healthy: u8,
+}
+
+impl Probe {
+    fn observe(&mut self, ms: u128) {
+        self.healthy = if ms < 100 { self.healthy + 1 } else { 0 };
+        self.step = match ms {
+            500.. => 5,
+            320.. => self.step.max(4),
+            220.. => (self.step + 2).min(5),
+            140.. => (self.step + 1).min(5),
+            _ if self.healthy >= 5 => {
+                self.healthy = 0;
+                self.step.saturating_sub(1)
+            }
+            _ => self.step,
+        };
+    }
+
+    fn spacing(&self, server: u16) -> u16 {
+        STEPS[self.step].max(server)
     }
 }
 
@@ -87,23 +118,31 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
     // Probe only the uploading frame socket. Pongs travel behind the uploaded frames.
     let mut probe: Option<Instant> = None;
     let mut next_probe = Instant::now();
-    let mut next_frame = Instant::now();
-    let mut spacing_ms = 0u64;
+    let mut last_frame = None;
+    let mut pacing = Probe::default();
+    let mut server_ms = 0;
+    let mut pending_step = 0;
+    let mut previous_spacing = 0;
     loop {
         let now = Instant::now();
-        if frame {
-            if let Some(sent) = probe {
-                let age = now.saturating_duration_since(sent);
-                if age >= Duration::from_secs(5) {
-                    return None;
-                }
-                if age >= Duration::from_millis(250) {
-                    spacing_ms = 100;
-                }
+        if let Some(sent) = probe {
+            let age = now.saturating_duration_since(sent).as_millis();
+            if age >= 5000 { return None; }
+            let step = if age >= 500 { 5 } else if age >= 320 { 4 } else { 0 };
+            if step > pending_step {
+                pacing.observe(age);
+                pending_step = step;
             }
         }
+        let spacing = pacing.spacing(server_ms);
+        let next_frame = last_frame.map_or(now, |last: Instant| last + Duration::from_millis(spacing.into()));
         let next = {
             let mut buffer = link.buffer.lock().unwrap();
+            if frame && (previous_spacing != spacing || buffer.server_ms != server_ms) {
+                buffer.effective_ms = spacing;
+                buffer.server_ms = server_ms;
+                previous_spacing = spacing;
+            }
             if buffer.closed {
                 return None;
             }
@@ -120,20 +159,26 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
                 .ok()?;
             if frame {
                 let now = Instant::now();
-                next_frame = now + Duration::from_millis(spacing_ms);
+                last_frame = Some(now);
                 if probe.is_none() && now >= next_probe {
                     timeout(WRITE_TIMEOUT, ws.send(Message::Ping(Default::default()))).await.ok()?.ok()?;
                     probe = Some(now);
+                    pending_step = 0;
                     next_probe = now + Duration::from_millis(150);
                 }
             }
         }
         let has_outgoing = link.buffer.lock().unwrap().outgoing.front().is_some();
         let now = Instant::now();
-        let probe_deadline = probe.map_or(now, |sent| sent + Duration::from_secs(5));
+        let wake_ms = match pending_step { 0 => 320, 4 => 500, _ => 5000 };
+        let probe_deadline = probe.map_or(now, |sent| sent + Duration::from_millis(wake_ms));
         tokio::select! {
             biased;
             input = ws.next() => match input?.ok()? {
+                Message::Binary(data) if frame && data.len() == 5 && data.starts_with(coop::PACING_PREFIX) => {
+                    let value = u16::from_le_bytes([data[3], data[4]]);
+                    if matches!(value, 17 | 33 | 50) { server_ms = value; }
+                }
                 Message::Binary(data) => {
                     let mut buffer = link.buffer.lock().unwrap();
                     if !enqueue(&mut buffer.incoming, frame, data.to_vec()) { return None; }
@@ -141,11 +186,7 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
                 Message::Ping(_) => { timeout(WRITE_TIMEOUT, ws.flush()).await.ok()?.ok()?; }
                 Message::Pong(_) => {
                     if let Some(sent) = probe.take() {
-                        spacing_ms = match sent.elapsed().as_millis() {
-                            250.. => 100,
-                            150.. => (spacing_ms + 15).min(100),
-                            _ => spacing_ms.saturating_sub(10),
-                        };
+                        pacing.observe(sent.elapsed().as_millis());
                     }
                 }
                 _ => return None,
@@ -153,7 +194,7 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
             _ = link.outgoing.notified() => {}
             _ = std::future::ready(()), if has_outgoing && (!frame || now >= next_frame) => {}
             _ = sleep_until(next_frame), if frame && has_outgoing && now < next_frame => {}
-            _ = sleep_until(probe_deadline), if probe.is_some() => return None,
+            _ = sleep_until(probe_deadline), if probe.is_some() => {}
         }
     }
 }
@@ -213,6 +254,36 @@ pub unsafe extern "C" fn pvz_coop_status(peer: *const Peer, generation: *mut u64
     let buffer = peer.link.buffer.lock().unwrap();
     *generation = buffer.generation;
     !buffer.closed
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_coop_upload_spacing_ms(peer: *const Peer, server: *mut u16) -> u16 {
+    let Some(peer) = (unsafe { peer.as_ref() }) else { return 17 };
+    let buffer = peer.link.buffer.lock().unwrap();
+    if let Some(out) = unsafe { server.as_mut() } {
+        *out = buffer.server_ms;
+    }
+    buffer.effective_ms.max(17)
+}
+
+#[cfg(test)]
+#[test]
+fn upload_backoff_requires_consecutive_healthy_pongs() {
+    let mut p = Probe::default();
+    assert_eq!(p.spacing(33), 33);
+    for (ms, expected) in [(140, 25), (220, 50), (320, 67), (520, 100)] {
+        p.observe(ms);
+        assert_eq!(p.spacing(0), expected);
+    }
+    for _ in 0..4 { p.observe(80); }
+    p.observe(100);
+    for _ in 0..4 { p.observe(80); }
+    assert_eq!(p.spacing(0), 100);
+    p.observe(80);
+    assert_eq!(p.spacing(0), 67);
+    for _ in 0..20 { p.observe(50); }
+    assert_eq!(p.spacing(0), 17);
+    assert_eq!(p.spacing(50), 50);
 }
 
 #[unsafe(no_mangle)]

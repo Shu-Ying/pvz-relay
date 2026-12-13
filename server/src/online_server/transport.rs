@@ -113,8 +113,8 @@ pub(super) async fn handle(
         }
         Route::CoopControl | Route::CoopFrame => {
             let channel = if matches!(route, Route::CoopControl) { crate::coop::Channel::Control } else { crate::coop::Channel::Frame };
-            if let Some(rate) = settings.coop_pair_rate {
-                coop_transport::serve(ws, rooms, connection, channel, rate, global).await;
+            if settings.coop_pair_rate.is_some() {
+                coop_transport::serve(ws, rooms, connection, channel, global).await;
             }
         }
     }

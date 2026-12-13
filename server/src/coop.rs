@@ -10,6 +10,8 @@ pub const HEADER: usize = 40;
 pub const MAX_CONTROL: usize = 4096;
 pub const MAX_FRAME: usize =
     crate::spectate_wire::MAX_FRAGMENT * crate::spectate_wire::MAX_FRAGMENTS;
+// Outside the 20-byte gameplay frame envelope. Old uploaders discard short replies.
+pub const PACING_PREFIX: &[u8; 3] = b"CP\x01";
 const QUEUE_LIMIT: usize = 64;
 const TICKET_LIFETIME: Duration = Duration::from_secs(10);
 
@@ -185,6 +187,31 @@ struct Ticket {
 pub struct Frame {
     publisher_generation: u64,
     pub payload: Arc<[u8]>,
+}
+
+// Spread a pair's byte allowance across the second. The session's rolling
+// window still enforces the hard cap across reconnects, independently of this timer.
+#[cfg(feature = "online-server")]
+#[derive(Default)]
+pub struct FramePacer {
+    due: Option<Instant>,
+    rate: u64,
+}
+
+#[cfg(feature = "online-server")]
+impl FramePacer {
+    pub fn ready(&self, now: Instant, rate: u64) -> bool {
+        rate != self.rate || self.due.is_none_or(|due| now >= due)
+    }
+
+    pub fn sent(&mut self, now: Instant, bytes: usize, rate: u64, tick: Duration) {
+        let start = self.due.filter(|&due| self.rate == rate && now.saturating_duration_since(due) <= tick)
+            .unwrap_or(now);
+        self.rate = rate;
+        self.due = (rate != 0).then(|| {
+            start + Duration::from_nanos((bytes as u64 * 1_000_000_000).div_ceil(rate))
+        });
+    }
 }
 
 struct Connection {
@@ -1046,6 +1073,24 @@ mod tests {
         assert_eq!(Header::read(&reply).unwrap().board_epoch, 8);
         assert_eq!(reply[HEADER], 1); // StaleBoard
         assert!(host.poll_control().is_none());
+    }
+
+    #[cfg(feature = "online-server")]
+    #[test]
+    fn large_frames_are_spread_across_the_budget_window() {
+        let mut pacer = FramePacer::default();
+        let start = Instant::now();
+        let tick = Duration::from_millis(8);
+        let mut sent = 0;
+        for i in 0..125 {
+            let now = start + tick * i;
+            if pacer.ready(now, 500_000) {
+                pacer.sent(now, 10_000, 500_000, tick);
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 50);
+        assert!(pacer.ready(start + Duration::from_millis(995), 0));
     }
 
     #[cfg(feature = "online-server")]

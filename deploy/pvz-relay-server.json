@@ -1,10 +1,14 @@
 {
   "bind": "0.0.0.0:8765",
+  "max_rooms": 30,
   "spectate_enabled": true,
   "coop_enabled": true,
   "spectate_publish_max_fps": 60,
   "spectate_publish_bytes_per_sec": 0,
   "spectate_per_viewer_bytes_per_sec": 0,
-  "spectate_global_bytes_per_sec": 0,
-  "coop_pair_bytes_per_sec": 0
+  "spectate_global_bytes_per_sec": 12500000,
+  "spectate_soft_bytes_per_sec": 3000000,
+  "coop_pair_bytes_per_sec": 500000,
+  "coop_60hz_max_pairs": 12,
+  "coop_30hz_max_pairs": 30
 }

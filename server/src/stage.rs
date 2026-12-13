@@ -73,32 +73,32 @@ impl Difficulty {
     pub fn config(self) -> DifficultyConfig {
         match self {
             Self::Fast => DifficultyConfig {
-                budget_multiplier: 0.6,
-                early_budget_multiplier: 1.0,
-                final_budget_multiplier: 1.1,
-                elite_weight_multiplier: 0.8,
-                giga_weight_multiplier: 0.25,
+                budget_multiplier: 0.7,
+                early_budget_multiplier: 0.65,
+                final_budget_multiplier: 1.2,
+                elite_weight_multiplier: 0.85,
+                giga_weight_multiplier: 0.35,
             },
             Self::Normal => DifficultyConfig {
-                budget_multiplier: 0.85,
-                early_budget_multiplier: 0.6,
-                final_budget_multiplier: 1.25,
-                elite_weight_multiplier: 1.0,
-                giga_weight_multiplier: 0.5,
+                budget_multiplier: 0.95,
+                early_budget_multiplier: 0.7,
+                final_budget_multiplier: 1.35,
+                elite_weight_multiplier: 1.15,
+                giga_weight_multiplier: 0.65,
             },
             Self::Hard => DifficultyConfig {
-                budget_multiplier: 1.0,
-                early_budget_multiplier: 0.6,
-                final_budget_multiplier: 1.35,
-                elite_weight_multiplier: 1.2,
-                giga_weight_multiplier: 1.0,
+                budget_multiplier: 1.15,
+                early_budget_multiplier: 0.75,
+                final_budget_multiplier: 1.5,
+                elite_weight_multiplier: 1.4,
+                giga_weight_multiplier: 1.25,
             },
             Self::Extreme => DifficultyConfig {
-                budget_multiplier: 1.35,
-                early_budget_multiplier: 0.6,
-                final_budget_multiplier: 1.45,
-                elite_weight_multiplier: 1.5,
-                giga_weight_multiplier: 1.5,
+                budget_multiplier: 1.5,
+                early_budget_multiplier: 0.8,
+                final_budget_multiplier: 1.65,
+                elite_weight_multiplier: 1.75,
+                giga_weight_multiplier: 1.85,
             },
         }
     }
@@ -216,7 +216,7 @@ pub const ZOMBIE_REGISTRY: &[ZombieConfig] = &[
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DOLPHIN_RIDER, cost: 4, weight: 2200, min_wave: 3, row_type: RowConstraint::WaterOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DANCER, cost: 5, weight: 2000, min_wave: 4, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_BALLOON, cost: 5, weight: 2000, min_wave: 4, row_type: RowConstraint::Any, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_FOOTBALL, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_FOOTBALL, cost: 6, weight: 1900, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_JACK_IN_THE_BOX, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_POGO, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_DIGGER, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
@@ -225,8 +225,8 @@ pub const ZOMBIE_REGISTRY: &[ZombieConfig] = &[
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_BUNGEE, cost: 6, weight: 1600, min_wave: 5, row_type: RowConstraint::Any, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_ZAMBONI, cost: 7, weight: 1500, min_wave: 6, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_BOBSLED, cost: 6, weight: 1150, min_wave: 6, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: true },
-    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_GARGANTUAR, cost: 10, weight: 1200, min_wave: 10, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
-    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_REDEYE_GARGANTUAR, cost: 15, weight: 1000, min_wave: 15, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_GARGANTUAR, cost: 9, weight: 1500, min_wave: 10, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_REDEYE_GARGANTUAR, cost: 13, weight: 1300, min_wave: 15, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
 ];
 
 pub fn zombie_config(id: u32) -> Option<&'static ZombieConfig> {
@@ -248,7 +248,9 @@ pub fn kill_experience(kind: u32) -> Option<u32> {
     match kind {
         ZOMBIE_BACKUP_DANCER | ZOMBIE_IMP => Some(0),
         ZOMBIE_BOBSLED => Some(15),
-        ZOMBIE_YETI => Some(100),
+        // Keep progression independent of the reduced giant spawn costs.
+        ZOMBIE_YETI | ZOMBIE_GARGANTUAR => Some(100),
+        ZOMBIE_REDEYE_GARGANTUAR => Some(150),
         ZOMBIE_DUCKY_TUBE => Some(10),
         0..=ZOMBIE_REDEYE_GARGANTUAR => {
             if let Some(cfg) = zombie_config(kind) {
@@ -476,11 +478,11 @@ pub(crate) fn is_giant_toss_escort(id: u32) -> bool {
     matches!(id, ZOMBIE_NORMAL | ZOMBIE_TRAFFIC_CONE | ZOMBIE_PAIL)
 }
 
-const DEFAULT_FLAG_BUDGET_MULTIPLIER: f32 = 2.2;
+const DEFAULT_FLAG_BUDGET_MULTIPLIER: f32 = 2.5;
 const MAX_WAVE_ENTRIES: usize = 199;
 
 fn late_assault_enabled(progress: f32, config: &GameConfig) -> bool {
-    progress >= config.float(&["waves", "lateAssault", "minProgress"], 0.55, 0.0, 1.0)
+    progress >= config.float(&["waves", "lateAssault", "minProgress"], 0.45, 0.0, 1.0)
 }
 
 fn is_giant(id: u32) -> bool {
@@ -544,11 +546,11 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
     });
     let armored_decay = config.float(&["waves", "lateAssault", "armoredWeightDecay"], 0.55, 0.0, 1.0);
     let assault_multiplier = if late_assault_enabled(progress, config) {
-        config.float(&["waves", "lateAssault", "heavyWeightMultiplier"], 2.0, 0.0, 100.0)
+        config.float(&["waves", "lateAssault", "heavyWeightMultiplier"], 2.4, 0.0, 100.0)
     } else {
         1.0
     };
-    let earlier_giants = progress >= config.float(&["waves", "lateAssault", "giantEarlyMinProgress"], 0.75, 0.0, 1.0);
+    let earlier_giants = progress >= config.float(&["waves", "lateAssault", "giantEarlyMinProgress"], 0.65, 0.0, 1.0);
     // Keep track of recipe origin even when hot config removes every piece of armor.
     base.map(|z| (z, false)).chain(armored.map(|z| (z, true)))
         .filter(|(z, _)| z.weight > 0).map(|(mut z, is_variant)| {
@@ -739,18 +741,18 @@ fn generate_stage_waves_with_snow(
         }
     }
     let heavy_ratio = if late_assault_enabled(progress, config) {
-        config.float(&["waves", "lateAssault", "flagHeavyBudgetRatio"], 0.45, 0.0, 1.0)
+        config.float(&["waves", "lateAssault", "flagHeavyBudgetRatio"], 0.55, 0.0, 1.0)
     } else {
         0.0
     };
-    const EARLY_WAVE_COUNT: u32 = 5;
-    let late_start = (total_waves / 2 + 1).max(EARLY_WAVE_COUNT + 1);
+    let early_wave_count = config.int(&["waves", "seatBuffer", "earlyWaveCount"], 4, 0, 60) as u32;
+    let late_start = (total_waves / 2 + 1).max(early_wave_count + 1);
     let late_span = total_waves.saturating_sub(late_start).max(1);
 
     for wave_index in 1..=total_waves {
         let is_flag_wave = wave_index % 10 == 0;
         let base_budget = (base_wave_budget(stage_cfg, wave_index) * diff_cfg.budget_multiplier).ceil();
-        let budget_multiplier = if wave_index <= EARLY_WAVE_COUNT {
+        let budget_multiplier = if wave_index <= early_wave_count {
             diff_cfg.early_budget_multiplier
         } else {
             let late_progress = wave_index.saturating_sub(late_start) as f32 / late_span as f32;
@@ -974,10 +976,16 @@ mod tests {
 
     #[test]
     fn difficulty_budget_multipliers_match_spec() {
-        assert_eq!(Difficulty::Fast.config().budget_multiplier, 0.6);
-        assert_eq!(Difficulty::Normal.config().budget_multiplier, 0.85);
-        assert_eq!(Difficulty::Hard.config().budget_multiplier, 1.0);
-        assert_eq!(Difficulty::Extreme.config().budget_multiplier, 1.35);
+        for (difficulty, budget, early, final_wave) in [
+            (Difficulty::Fast, 0.70, 0.65, 1.20),
+            (Difficulty::Normal, 0.95, 0.70, 1.35),
+            (Difficulty::Hard, 1.15, 0.75, 1.50),
+            (Difficulty::Extreme, 1.50, 0.80, 1.65),
+        ] {
+            let cfg = difficulty.config();
+            assert_eq!((cfg.budget_multiplier, cfg.early_budget_multiplier, cfg.final_budget_multiplier),
+                (budget, early, final_wave));
+        }
         assert_eq!(Difficulty::Fast.stage_plant_picks(true, 0), 5);
         assert_eq!(Difficulty::Fast.stage_plant_picks(false, 0), 5);
         assert_eq!(Difficulty::Fast.stage_plant_picks(false, 2), 5);
@@ -1065,7 +1073,7 @@ mod progression_tests {
     #[test]
     fn late_giants_enter_the_pool_earlier() {
         let stage = HARD_STAGES.last().unwrap();
-        for (progress, white, red) in [(0.74, 10, 15), (0.75, 6, 9)] {
+        for (progress, white, red) in [(0.64, 10, 15), (0.65, 6, 9)] {
             let candidates = stage_candidates(stage, stage.zombie_pool, Difficulty::Hard.config(), progress, &GameConfig::empty(), false);
             for (kind, expected_wave) in [(ZOMBIE_GARGANTUAR, white), (ZOMBIE_REDEYE_GARGANTUAR, red)] {
                 let (candidate, _) = candidates.iter().find(|(z, _)| z.id == kind).unwrap();

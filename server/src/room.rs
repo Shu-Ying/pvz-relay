@@ -250,11 +250,11 @@ impl ArmorState {
         }
         let relay_armor = self.enemy_hex.is_some_and(|hex| hex.lethal_buffed)
             || charm_armor.is_some_and(|armor| armor.relay_armor);
-        let helms = [0, config.int(&["armor", "helm", "1"], 370, 1, 8000) as u32,
-            config.int(&["armor", "helm", "2"], 1100, 1, 8000) as u32,
-            config.int(&["armor", "helm", "3"], 1400, 1, 8000) as u32];
-        let shields = [0, config.int(&["armor", "shield", "1"], 1100, 1, 8000) as u32,
-            config.int(&["armor", "shield", "2"], 150, 1, 8000) as u32];
+        let helms = [0, config.int(&["armor", "helm", "1"], 420, 1, 8000) as u32,
+            config.int(&["armor", "helm", "2"], 1300, 1, 8000) as u32,
+            config.int(&["armor", "helm", "3"], 1700, 1, 8000) as u32];
+        let shields = [0, config.int(&["armor", "shield", "1"], 1300, 1, 8000) as u32,
+            config.int(&["armor", "shield", "2"], 180, 1, 8000) as u32];
         if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
             let max_armor = |base: u32, carried: fn(EnemyHexCarry) -> u32| {
                 if base == 0 { 0 }
@@ -270,8 +270,8 @@ impl ArmorState {
         }
 
         let special_helm_limit = match (kind, self.helm_type) {
-            (ZOMBIE_WALLNUT_HEAD, 8) => Some(config.int(&["armor", "helm", "8"], 1100, 1, 8000) as u32),
-            (ZOMBIE_TALLNUT_HEAD, 9) => Some(config.int(&["armor", "helm", "9"], 2200, 1, 8000) as u32),
+            (ZOMBIE_WALLNUT_HEAD, 8) => Some(config.int(&["armor", "helm", "8"], 1300, 1, 8000) as u32),
+            (ZOMBIE_TALLNUT_HEAD, 9) => Some(config.int(&["armor", "helm", "9"], 2600, 1, 8000) as u32),
             (ZOMBIE_IMP, 2) if charm_armor.is_some() => Some((helms[2] * 5 + 2) / 4),
             _ => None,
         };

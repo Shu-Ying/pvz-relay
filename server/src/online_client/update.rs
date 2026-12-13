@@ -28,7 +28,7 @@ use super::{
 };
 
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DOWNLOAD_IDLE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_VERSION_HEADERS: usize = 16 * 1024;
 const MAX_VERSION_BODY: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -359,7 +359,7 @@ async fn stream_to_file(
     reader: &mut (impl AsyncBufRead + Unpin),
     length: Option<u64>,
     chunked: bool,
-    file: &mut fs::File,
+    file: &mut impl std::io::Write,
     hasher: &mut Context,
     downloaded: &AtomicU64,
 ) -> Result<(), Code> {
@@ -505,7 +505,8 @@ async fn download_and_verify(
         total.store(length.unwrap_or(0), Ordering::Relaxed);
         downloaded.store(0, Ordering::Relaxed);
 
-        let mut file = fs::File::create(&part).map_err(|_| "IO")?;
+        let output = fs::File::create(&part).map_err(|_| "IO")?;
+        let mut file = std::io::BufWriter::with_capacity(256 * 1024, output);
         let mut hasher = Context::new(&SHA256);
         stream_to_file(
             &mut reader,
@@ -565,12 +566,22 @@ impl UpdateDownload {
         let dl_downloaded = Arc::clone(&downloaded);
         let dl_total = Arc::clone(&total);
         let task = runtime()?.spawn(async move {
-            let reply = timeout(
-                DOWNLOAD_TIMEOUT,
-                download_and_verify(url, dest, expected_sha256, dl_downloaded, dl_total),
-            )
-            .await
-            .unwrap_or(Err(TIMEOUT));
+            let transfer = download_and_verify(
+                url, dest, expected_sha256, Arc::clone(&dl_downloaded), dl_total,
+            );
+            tokio::pin!(transfer);
+            // Keep the same request alive while even a slow connection makes progress.
+            let mut previous = 0;
+            let reply = loop {
+                if let Ok(result) = timeout(DOWNLOAD_IDLE_WINDOW, transfer.as_mut()).await {
+                    break result;
+                }
+                let current = dl_downloaded.load(Ordering::Relaxed);
+                if current == previous {
+                    break Err(TIMEOUT);
+                }
+                previous = current;
+            };
             let _ = sender.send(reply.unwrap_or_else(error_line));
         });
         Ok(Self {

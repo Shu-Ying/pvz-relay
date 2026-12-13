@@ -17,7 +17,7 @@
 
 ## 更新清单
 
-客户端从 `https://pvz.diuse.work/version.json` 获取更新。元信息站点发布更新清单。客户端从同站的 `/servers.json` 获取联机节点目录，部署与验收见 [官方节点目录](relay-cutover.md)。清单的 `latest_version` 是不带 `v` 的版本字符串，`min_protocol` 是整数，`changelog` 取自附注标签，`windows` 和 `android` 各含 `url` 和 `sha256`。完整包 URL 使用 CNB Release 的永久地址，双端下载器跟随 HTTPS 302 并校验最终文件的 SHA-256。
+客户端从 `https://pvz.diuse.work/version.json` 获取更新。元信息站点发布更新清单。客户端从同站的 `/servers.json` 获取联机节点目录，部署与验收见 [官方节点目录](relay-cutover.md)。清单的 `latest_version` 是不带 `v` 的版本字符串，`min_protocol` 是整数，`changelog` 取自附注标签，`windows` 和 `android` 各含 `url` 和 `sha256`。完整包 URL 使用 CNB Release 的永久地址，Windows 客户端核对 CNB 仓库、版本标签和 ZIP 文件名后交给浏览器下载，用户可对照清单手动核验 SHA-256。Android 客户端跟随 HTTPS 302 并在安装前校验 SHA-256，每 60 秒检查一次下载进度，整段时间未收到文件数据时超时。
 
 ## 发布标签
 

@@ -82,6 +82,9 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
     let burst = settings.spectate.map_or(0, |limits| limits.max_frame_bytes() + spectate::FRAME_HEADER)
         .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });
     let global = Arc::new(Mutex::new(spectate_budget::GlobalBudget::new(settings.frame_budget_rate, burst, Instant::now())));
+    global.lock().unwrap().configure(&settings, Instant::now());
+    let mut reload = interval(Duration::from_secs(5));
+    reload.tick().await;
     let spectate = settings.spectate.map(|limits| spectate::Service::with_budget(limits, global.clone())).map(Arc::new);
     let settings = Arc::new(settings);
     let mut next_connection = 0_u64;
@@ -89,8 +92,18 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
     sweep.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = reload.tick(), if !cfg!(test) => {
+                // Apply only pacing and frame budgets. Keep existing sockets and room settings.
+                match tokio::task::spawn_blocking(Settings::load).await {
+                    Ok(Ok(next)) if next.coop_pair_rate.is_some() == settings.coop_pair_rate.is_some() =>
+                        global.lock().unwrap().configure(&next, Instant::now()),
+                    Ok(Err(error)) => eprintln!("WARN keeping previous frame budgets: {error}"),
+                    _ => {}
+                }
+            }
             _ = sweep.tick() => {
                 let now = Instant::now();
+                global.lock().unwrap().sweep_pairs(now);
                 rooms.sweep(now);
                 // One filesystem poll for all subscribers. Wake them only on a
                 // new schedule, a countdown milestone or cancellation.

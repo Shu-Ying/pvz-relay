@@ -29,32 +29,41 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 ```json
 {
   "bind": "127.0.0.1:8766",
-  "max_rooms": 32,
+  "max_rooms": 30,
   "server_password": "replace-this-password",
   "empty_room_ttl_seconds": 30,
   "spectate_enabled": true,
   "spectate_per_viewer_bytes_per_sec": 0,
-  "spectate_global_bytes_per_sec": 0,
+  "spectate_global_bytes_per_sec": 12500000,
+  "spectate_soft_bytes_per_sec": 3000000,
   "spectate_publish_bytes_per_sec": 0,
   "spectate_publish_max_fps": 60,
   "coop_enabled": true,
-  "coop_pair_bytes_per_sec": 0
+  "coop_pair_bytes_per_sec": 500000,
+  "coop_60hz_max_pairs": 12,
+  "coop_30hz_max_pairs": 30
 }
 ```
 
-省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`32` 和 `30` 秒。`max_rooms` 接受 1–256，空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例开启观战，并列出各项默认限额。
+省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`30` 和 `30` 秒。每个公网服务进程最多容纳 30 个房间，普通房和合作房共同计数。可用 `max_rooms` 调低上限，旧配置中的 31–256 按 30 执行。达到上限时，新建房间返回 `SERVER_FULL`，仍可加入或恢复已有房间。待回收的房间仍计入上限，回收后释放名额。空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例按 200 Mbps 峰值、100 Mbps 持续画面预算配置，适用于 25～30 对合作。自托管默认字节率仍为 0。
 
 | 配置项 | 含义 |
 | --- | --- |
 | `version_file` | 项目主服填正式清单的绝对路径，与部署脚本的 `deploy.json` 一致。Linux 示例为 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站字节率，默认 0。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的观战和合作画面出站字节率，默认 0。 |
+| `spectate_soft_bytes_per_sec` | 普通观战额外共享的出站限额，默认 0。仅在全局额度非零时生效。示例限制到 24 Mbps，合作可用剩余额度，也可在观战空闲时使用整个全局额度。 |
+| `coop_60hz_max_pairs` / `coop_30hz_max_pairs` | 默认 12 / 30，均为正数且前者小于后者。按活跃合作对计数，同一房间可能有多对。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传字节率，默认 0。 |
 | `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 60。现有配置显式设为 30 时，改成 60 并重启服务后生效。 |
 | `coop_enabled` | 开启合作邀请和两条合作侧链，默认为 `true`。健康响应包含 `coop_enabled`、`coop_version` 和 `coop_capabilities`。 |
 | `coop_pair_bytes_per_sec` | 每对合作的公网画面出站字节率，默认 0。非零时以滚动 1 秒计费。 |
 
-字节率为 0 时不限速。填入非零字节率并重启服务即可重新限速。观战出站按每份副本计费，包含 18 字节应用头。开启合作时，非零的单对和全局字节率至少为 32,960 B/s，以容纳一个最大合作帧及其计费头。公网合作客户端最高采样约 60 FPS。服务端保留消息大小上限和慢连接的队列保护。
+字节率为 0 时不限速。服务每 5 秒重读同目录配置，热应用全局画面额度、普通观战共享限额、单对合作额度及两个分档阈值。请原子替换文件，并保持 `coop_enabled` 不变。解析失败保留上一组额度。其他字段仍需重启，包括普通观战的发布 FPS、单观众上限和房间数。旧服务拒绝未知字段，先升级程序再部署新字段，回退程序前先移除三个新增字段。已有节点需手动合并配置，保留原监听地址、口令和版本清单路径。
+
+全服和普通观战采用令牌桶，可短暂突发。全局限额只统计画面，控制、TLS、TCP/IP、重传和其他服务另占出口。30 对按每对 30 Hz、每帧含头 10,000 B 约 72 Mbps，叠加 24 Mbps 普通观战约 96 Mbps。若机房要求物理出口严格小于 100 Mbps，请再下调全局额度。单对 500,000 B/s 约为 4 Mbps，60 Hz 时每帧约 8,333 B，超过时仅保留待发最新帧。部署后对比 1P 的 `server_spacing_ms` 和 `spacing_ms`，前者反映服务器档位，后者还计入本地拥塞和选卡预览限制。
+
+观战出站按每份副本计费，包含 18 字节应用头。开启合作时，非零的单对和全局字节率至少为 32,960 B/s，以容纳一个最大合作帧及其计费头。公网合作客户端最高采样约 60 FPS。服务端保留消息大小上限和慢连接的队列保护。
 
 ```powershell
 .\pvz-relay-server.exe

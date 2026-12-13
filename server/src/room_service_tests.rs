@@ -994,7 +994,8 @@ fn seat_modifiers_follow_occupied_order_and_match_the_opening_wave_table() {
         snapshot.lines().find_map(|line| line.strip_prefix("WAVE 1 "))
             .unwrap().split(',').count()
     };
-    assert_eq!(first_wave_count(&front), 2 * first_wave_count(&anchor));
+    // Round each seat independently: 2 * 0.65 * (2.0 or 1.0).
+    assert_eq!((first_wave_count(&front), first_wave_count(&anchor)), (3, 1));
     let front_refresh = command(&mut room, 2, "WAVES 1", now);
     assert!(front.lines().filter(|line| line.starts_with("WAVE ")).eq(
         front_refresh.lines().filter(|line| line.starts_with("WAVE "))
@@ -1932,6 +1933,46 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
 }
 
 #[test]
+fn boss_background_config_survives_delivery() {
+    use crate::{boss_zomboss::BossState, game_config::GameConfig, stage::Difficulty};
+    let source = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    let cfg = GameConfig::parse(source.bytes()).unwrap();
+    let mut boss = BossState::new(&cfg, Difficulty::Normal, 1);
+    assert_eq!(cfg.value(&["boss_zomboss", "backgroundSpawner", "initialDelaySec"]).unwrap(), 20.0);
+    assert_eq!(boss.config.bg_interval_ms, [15000, 9500, 7500]);
+    assert_eq!(boss.config.surge_interval_ms, [42000, 32000]);
+    assert_eq!(cfg.int(&["boss_zomboss", "backgroundSpawner", "phases", "2", "pool", "5", "weight"], 0, 0, 100), 25);
+    let mut rng = rand::rng();
+    boss.tick(Duration::from_secs(20), 1, &mut rng);
+    assert_eq!((boss.bg_wave_seq, boss.bg_cooldown_ms), (1, 15000));
+    boss.phase = 2;
+    boss.tick(Duration::from_secs(15), 1, &mut rng);
+    assert_eq!((boss.bg_wave_seq, boss.bg_cooldown_ms), (2, 9500));
+}
+
+#[test]
+fn boss_background_warmup_then_phase_interval() {
+    use crate::{boss_zomboss::BossState, game_config::GameConfig, stage::Difficulty};
+    let mut rng = rand::rng();
+    for (fields, delay) in [("", 20000), (r#""initialDelaySec":2.25"#, 2250),
+                            (r#""initialDelaySec":-1"#, 0), (r#""initialDelaySec":0"#, 0)] {
+        let json = format!(r#"{{"boss_zomboss":{{"backgroundSpawner":{{{fields}}}}}}}"#);
+        let source = GameConfig::parse(json.as_bytes()).unwrap();
+        let cfg = GameConfig::parse(source.bytes()).unwrap();
+        let mut boss = BossState::new(&cfg, Difficulty::Normal, 1);
+        assert_eq!(boss.bg_cooldown_ms, delay);
+        if delay > 0 {
+            boss.tick(Duration::from_millis(delay - 1), 1, &mut rng);
+            assert_eq!(boss.bg_wave_seq, 0);
+        }
+        boss.tick(Duration::from_millis(1), 1, &mut rng);
+        assert_eq!(boss.bg_wave_seq, 1);
+        boss.tick(Duration::from_secs(15), 1, &mut rng);
+        assert_eq!(boss.bg_wave_seq, 2);
+    }
+}
+
+#[test]
 fn boss_zomboss_receipts_and_phase_transition_trigger_surge() {
     use crate::boss_zomboss::BossState;
     use crate::game_config::GameConfig;
@@ -1945,8 +1986,8 @@ fn boss_zomboss_receipts_and_phase_transition_trigger_surge() {
 
     let mut rng = rand::rng();
     boss.tick(Duration::from_secs(24), 2, &mut rng);
-    assert_eq!(boss.bg_wave_seq, 3);
-    assert_eq!(boss.bg_cooldown_ms, 6000);
+    assert_eq!(boss.bg_wave_seq, 1);
+    assert_eq!(boss.bg_cooldown_ms, 11000);
     // Separate bends cross the phase threshold without exceeding the shared cap.
     boss.action = crate::boss_zomboss::BossAction::HeadDown;
     boss.action_seq = 1;
@@ -1966,16 +2007,16 @@ fn boss_zomboss_receipts_and_phase_transition_trigger_surge() {
     assert_eq!(updated_fields.len(), 23);
     assert_eq!(&updated_fields[15..17], &["1", "2"]);
     assert_eq!(updated_fields[17].parse::<u32>().unwrap(), dmg);
-    assert_eq!(&updated_fields[18..], &["0", "0", "3", "0", "0"]);
-    assert_eq!(boss.bg_surge_cooldown_ms, 30000);
+    assert_eq!(&updated_fields[18..], &["0", "0", "1", "0", "0"]);
+    assert_eq!(boss.bg_surge_cooldown_ms, 42000);
     boss.hp = boss.max_hp / 3;
     boss.action_seq = 3;
     boss.head_down_action_seq = Some(3);
     boss.head_down_damage = 0;
     assert!(boss.apply_damage(1, 3, dmg, 3, &mut rng));
     assert_eq!(boss.phase, 3);
-    assert_eq!(boss.bg_surge_cooldown_ms, 22000);
-    assert_eq!(boss.phase_ends, [3, 3, 1]);
+    assert_eq!(boss.bg_surge_cooldown_ms, 32000);
+    assert_eq!(boss.phase_ends, [1, 1, 1]);
     let legacy = GameConfig::parse(br#"{"boss_zomboss":{"backgroundSpawner":{"surge":{"periodicIntervalSecInP2P3":27}}}}"#).unwrap();
     assert_eq!(BossState::new(&legacy, Difficulty::Normal, 1).config.surge_interval_ms, [27000, 27000]);
 }

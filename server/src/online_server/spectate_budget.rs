@@ -44,7 +44,39 @@ impl Bucket {
     }
 }
 
+// Only P2 sockets that actually receive fresh, paired frames vote on upload cadence.
+#[derive(Default)]
+struct PairLoad {
+    seen: BTreeMap<u64, Instant>,
+    tier: usize,
+    recovery: Option<Instant>,
+}
+
+impl PairLoad {
+    fn adjust(&mut self, limits: [usize; 2], now: Instant) {
+        let count = self.seen.len();
+        let required = limits.iter().filter(|&&limit| count > limit).count();
+        if required >= self.tier {
+            self.tier = required;
+            self.recovery = None;
+        } else if count <= limits[self.tier - 1].saturating_sub(2) {
+            let since = *self.recovery.get_or_insert(now);
+            if now.saturating_duration_since(since) >= Duration::from_secs(10) {
+                self.tier -= 1;
+                self.recovery = None;
+            }
+        } else {
+            self.recovery = None;
+        }
+    }
+}
+
 pub(super) struct GlobalBudget {
+    pairs: PairLoad,
+    limits: [usize; 2],
+    pub pair_rate: u64,
+    spectators: Bucket,
+    minimum_burst: usize,
     bucket: Bucket,
     waiting: BTreeSet<(bool, Instant, u64)>,
     active: BTreeMap<u64, (bool, Instant, Instant)>,
@@ -53,10 +85,45 @@ pub(super) struct GlobalBudget {
 impl GlobalBudget {
     pub fn new(rate: u64, burst: usize, now: Instant) -> Self {
         Self {
+            pairs: PairLoad::default(),
+            limits: [12, 30],
+            pair_rate: 0,
+            spectators: Bucket::new(0, burst, now),
+            minimum_burst: burst,
             bucket: Bucket::new(rate, burst, now),
             waiting: BTreeSet::new(),
             active: BTreeMap::new(),
         }
+    }
+
+    pub fn configure(&mut self, settings: &super::Settings, now: Instant) {
+        self.limits = settings.pair_thresholds;
+        self.pair_rate = settings.coop_pair_rate.unwrap_or(0);
+        let soft = if settings.frame_budget_rate == 0 { 0 } else { settings.spectator_soft_rate };
+        // Aligned 8 ms timers can deliver a whole 30 Hz cohort in a single wake.
+        // A one-frame burst for the entire server would strand most of its credit.
+        for (bucket, rate) in [(&mut self.bucket, settings.frame_budget_rate), (&mut self.spectators, soft)] {
+            let burst = self.minimum_burst.max((rate / 30).min(4_000_000) as usize);
+            if bucket.rate != rate || bucket.capacity != burst as u128 * NANOS_PER_SECOND {
+                *bucket = Bucket::new(rate, burst, now);
+            }
+        }
+        self.pairs.adjust(self.limits, now);
+    }
+
+    pub fn active_pair(&mut self, id: u64, now: Instant) {
+        if self.pairs.seen.insert(id, now).is_none() {
+            self.pairs.adjust(self.limits, now);
+        }
+    }
+
+    pub fn sweep_pairs(&mut self, now: Instant) {
+        self.pairs.seen.retain(|_, last| now.saturating_duration_since(*last) < Duration::from_secs(1));
+        self.pairs.adjust(self.limits, now);
+    }
+
+    pub fn spacing(&self) -> u16 {
+        [17, 33, 50][self.pairs.tier]
     }
 
     fn remove(&mut self, id: u64) {
@@ -66,6 +133,14 @@ impl GlobalBudget {
     }
 
     fn try_take(&mut self, id: u64, bytes: usize, now: Instant, spectator: bool) -> bool {
+        if self.bucket.rate == 0 {
+            self.remove(id);
+            return true;
+        }
+        if spectator && !self.spectators.allows(bytes, now) {
+            self.remove(id);
+            return false;
+        }
         while let Some(&(_, _, first)) = self.waiting.first() {
             if now.saturating_duration_since(self.active[&first].2) < Duration::from_millis(250) {
                 break;
@@ -83,6 +158,7 @@ impl GlobalBudget {
         {
             self.remove(id);
             self.bucket.take(bytes);
+            if spectator { self.spectators.take(bytes); }
             true
         } else {
             false
@@ -93,7 +169,7 @@ impl GlobalBudget {
 pub(super) struct ViewerBudget {
     id: u64,
     local: Bucket,
-    global: Option<Arc<Mutex<GlobalBudget>>>,
+    global: Arc<Mutex<GlobalBudget>>,
     queued: bool,
     spectator: bool,
 }
@@ -109,7 +185,7 @@ impl ViewerBudget {
         Self {
             id,
             local: Bucket::new(rate, burst, now),
-            global: (global.lock().unwrap().bucket.rate != 0).then_some(Arc::clone(&global)),
+            global,
             queued: false,
             spectator: true,
         }
@@ -126,9 +202,7 @@ impl ViewerBudget {
             self.clear_wait();
             return false;
         }
-        let allowed = self.global.as_ref().is_none_or(|global| {
-            global.lock().unwrap().try_take(self.id, bytes, now, self.spectator)
-        });
+        let allowed = self.global.lock().unwrap().try_take(self.id, bytes, now, self.spectator);
         self.queued = !allowed;
         if allowed {
             self.local.take(bytes);
@@ -138,9 +212,7 @@ impl ViewerBudget {
 
     pub fn clear_wait(&mut self) {
         if self.queued {
-            if let Some(global) = &self.global {
-                global.lock().unwrap().remove(self.id);
-            }
+            self.global.lock().unwrap().remove(self.id);
             self.queued = false;
         }
     }
@@ -149,12 +221,69 @@ impl ViewerBudget {
 impl Drop for ViewerBudget {
     fn drop(&mut self) {
         self.clear_wait();
+        if !self.spectator {
+            self.global.lock().unwrap().pairs.seen.remove(&self.id);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_cohort_fits_and_can_revert_to_unlimited() {
+        let settings = super::super::Settings::parse(include_bytes!("../../../deploy/pvz-relay-server.json")).unwrap();
+        let now = Instant::now();
+        let mut g = GlobalBudget::new(0, crate::coop::MAX_FRAME + 4, now);
+        g.configure(&settings, now);
+        assert_eq!(g.pair_rate, 500_000);
+        for tick in 0..300 {
+            let at = now + Duration::from_millis(33 * tick);
+            for id in 1..=30 {
+                g.active_pair(id, at);
+                assert!(g.try_take(id, 10_000, at, false));
+            }
+            // 30 pairs at 10 kB plus spectators at 90 kB per tick.
+            for id in 31..=33 {
+                assert!(g.try_take(id, 30_000, at, true));
+            }
+            assert!(!g.try_take(34, 30_000, at, true));
+        }
+        assert_eq!(g.spacing(), 33);
+        g.configure(&super::super::Settings::parse(b"{}").unwrap(), now);
+        assert_eq!(g.pair_rate, 0);
+        for _ in 0..100 { assert!(g.try_take(34, 30_000, now, true)); }
+    }
+
+    #[test]
+    fn pair_load_hysteresis_and_reservation() {
+        let now = Instant::now();
+        let mut g = GlobalBudget::new(1000, 100, now);
+        for id in 1..=12 { g.active_pair(id, now); }
+        assert_eq!(g.spacing(), 17);
+        g.active_pair(13, now);
+        assert_eq!(g.spacing(), 33);
+        for id in 14..=31 { g.active_pair(id, now); }
+        assert_eq!(g.spacing(), 50);
+        g.pairs.seen.retain(|&id, _| id <= 29);
+        g.pairs.adjust(g.limits, now);
+        assert!(g.pairs.recovery.is_none());
+        g.pairs.seen.remove(&29);
+        g.pairs.adjust(g.limits, now);
+        g.pairs.adjust(g.limits, now + Duration::from_secs(9));
+        assert_eq!(g.spacing(), 50);
+        g.pairs.adjust(g.limits, now + Duration::from_secs(10));
+        assert_eq!(g.spacing(), 33);
+        g.sweep_pairs(now + Duration::from_secs(11));
+        g.sweep_pairs(now + Duration::from_secs(21));
+        assert_eq!(g.spacing(), 17);
+        g.spectators.rate = 100;
+        assert!(g.try_take(1, 100, now, true));
+        let refill = now + Duration::from_millis(100);
+        assert!(!g.try_take(1, 100, refill, true));
+        assert!(g.try_take(2, 100, refill, false));
+    }
 
     #[test]
     fn waiting_viewers_across_rooms_take_turns_using_global_credit() {

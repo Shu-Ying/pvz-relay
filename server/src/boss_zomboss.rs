@@ -31,6 +31,7 @@ pub struct BossConfig {
     pub hijack_duration_ms: u64,
     pub hijack_pool: Vec<String>,
     pub bg_spawner_enabled: bool,
+    pub bg_initial_delay_ms: u64,
     pub bg_interval_ms: [u64; 3],
     pub surge_enabled: bool,
     pub surge_on_phase_change: bool,
@@ -71,9 +72,9 @@ impl BossConfig {
                 "acid_rain".into(),
             ];
         }
-        let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"], 7.5, 1.0, 60.0) * 1000.0).round() as u64;
-        let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "2", "intervalSec"], 6.0, 1.0, 60.0) * 1000.0).round() as u64;
-        let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "3", "intervalSec"], 4.5, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"], 15.0, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "2", "intervalSec"], 9.5, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "3", "intervalSec"], 7.5, 1.0, 60.0) * 1000.0).round() as u64;
         let interval = |key: &str, default: f32| {
             let legacy = config.float(
                 &["boss_zomboss", "backgroundSpawner", "surge", "periodicIntervalSecInP2P3"],
@@ -99,10 +100,12 @@ impl BossConfig {
             hijack_duration_ms: (config.float(&["boss_zomboss", "mutatorHijack", "durationSec"], 20.0, 1.0, 120.0) * 1000.0).round() as u64,
             hijack_pool,
             bg_spawner_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "enabled"], true),
+            bg_initial_delay_ms: (config.value(&["boss_zomboss", "backgroundSpawner", "initialDelaySec"])
+                .and_then(|value| value.as_f64()).unwrap_or(20.0).max(0.0) * 1000.0).round() as u64,
             bg_interval_ms: [bg_p1, bg_p2, bg_p3],
             surge_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "enabled"], true),
             surge_on_phase_change: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "triggerOnPhaseChange"], true),
-            surge_interval_ms: [interval("periodicIntervalSecInP2", 30.0), interval("periodicIntervalSecInP3", 22.0)],
+            surge_interval_ms: [interval("periodicIntervalSecInP2", 42.0), interval("periodicIntervalSecInP3", 32.0)],
             interrupt_threshold: config.int(&["boss_zomboss", "iceFireBallElementInterruptThreshold"], 100, 1, 1000) as u32,
         }
     }
@@ -145,7 +148,7 @@ impl BossState {
             * f64::from(boss_cfg.difficulty_mult))
         .round()
         .max(1000.0) as u32;
-        let bg_cooldown_ms = boss_cfg.bg_interval_ms[0];
+        let bg_cooldown_ms = boss_cfg.bg_initial_delay_ms;
         let bg_surge_cooldown_ms = boss_cfg.surge_interval_ms[0];
         Self {
             config: boss_cfg,
