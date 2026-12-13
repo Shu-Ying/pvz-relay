@@ -7,6 +7,18 @@ pub(crate) const OBSERVER_SEATS: usize = 2;
 pub(crate) const PARTNER_VIEWER_OFFSET: usize = PLAYER_SEATS + OBSERVER_SEATS;
 pub(crate) const VIEWER_SEATS: usize = PARTNER_VIEWER_OFFSET + PLAYER_SEATS;
 
+// Wire seats are one-based. Partner slots 7..=10 are aliases, never publishers.
+// Viewer indices and the returned publisher index are zero-based.
+pub(crate) fn spectate_source(viewer: usize, seat: usize) -> Result<Option<usize>, RoomError> {
+    let source = match seat {
+        0 => return Ok(None),
+        1..=PLAYER_SEATS => seat - 1,
+        n if n > PARTNER_VIEWER_OFFSET && n <= VIEWER_SEATS => n - PARTNER_VIEWER_OFFSET - 1,
+        _ => return Err("SEAT"),
+    };
+    Ok((viewer != source && viewer != PARTNER_VIEWER_OFFSET + source).then_some(source))
+}
+
 impl RoomState {
     pub(super) fn observer_matching(&self, predicate: impl Fn(&Member) -> bool) -> Option<usize> {
         self.observers

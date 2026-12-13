@@ -327,6 +327,8 @@
   "RELAY_SPECTATOR_WATCHING": "正在观看 {} 的草坪",
   "RELAY_SPECTATOR_GIVE_SUN": "赠送阳光",
   "RELAY_SPECTATOR_GIFT_CARD_HINT": "点植物卡即可赠送",
+  "RELAY_SPECTATOR_COOP_RETURN": "返回合作座位（Esc）",
+  "RELAY_SPECTATOR_COOP_UNAVAILABLE": "观战目标不可用，已返回合作座位。",
   "RELAY_MATCH_LOADING": "等待所有玩家加载草坪……",
   "RELAY_MATCH_PICK_CONFIRM": "确认选卡",
   "RELAY_MATCH_PICK_WAIT": "等待队友准备……",

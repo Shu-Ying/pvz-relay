@@ -16,6 +16,9 @@ use super::{
 };
 use crate::coop::{self, Channel, Role};
 
+const CONTROL_BURST: usize = 48;
+const CONTROL_WINDOW: Duration = Duration::from_millis(100);
+const MESSAGES_PER_SECOND: usize = 256;
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -49,7 +52,9 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let mut pacer = coop::FramePacer::default();
     let mut wake = interval(TICK);
     wake.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut ping = interval(Duration::from_secs(15));
+    // Both ends flush automatic Pongs. Keep idle frame sockets alive while
+    // the guest watches another lawn without creating upload pacing samples.
+    let mut ping = interval(Duration::from_secs(if channel == Channel::Frame { 2 } else { 15 }));
     ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut frame = None;
     let mut budget = (channel == Channel::Frame && session.role() == Role::P2).then(|| {
@@ -73,8 +78,11 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         tokio::select! {
             // TCP can deliver a whole backlog together after a stall. Apply backpressure
             // at the burst limit while still draining replies and processing heartbeats.
-            input = socket.next(), if channel != Channel::Control || burst < 48
-                || burst_window.elapsed() >= Duration::from_millis(100) => match input {
+            // Gate both windows before reading. Several full bursts after a TCP
+            // stall must not turn the next control message into a disconnect.
+            input = socket.next(), if channel != Channel::Control
+                || ((burst < CONTROL_BURST || burst_window.elapsed() >= CONTROL_WINDOW)
+                    && (messages < MESSAGES_PER_SECOND || ingress.elapsed() >= Duration::from_secs(1))) => match input {
                 Some(Ok(Message::Binary(bytes))) => {
                     let now = Instant::now();
                     if now.saturating_duration_since(ingress) >= Duration::from_secs(1) {
@@ -82,13 +90,13 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         messages = 0;
                         pings = 0;
                     }
-                    if now.saturating_duration_since(burst_window) >= Duration::from_millis(100) {
+                    if now.saturating_duration_since(burst_window) >= CONTROL_WINDOW {
                         burst_window = now;
                         burst = 0;
                     }
                     messages += 1;
                     burst += 1;
-                    if messages > 256 {
+                    if messages > MESSAGES_PER_SECOND {
                         return;
                     }
                     match channel {

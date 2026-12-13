@@ -587,25 +587,34 @@ async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
     let game = format!("ws://{address}/game");
     let mut host = Peer::authenticated(&game).await;
     let mut guest = Peer::authenticated(&game).await;
-    let created = host.request(create("host-coop")).await;
+    let mut other = Peer::authenticated(&game).await;
+    let mut settings = create("host-coop");
+    settings["capacity"] = json!(3);
+    let created = host.request(settings).await;
     let room = created["room_id"].as_str().unwrap();
     assert_eq!(guest.request(join(room, "guest-coop", "7077")).await["type"], "joined");
     for peer in [&mut host, &mut guest] {
         assert_eq!(peer.command("COOP_CAP 1 2").await, "COOP_CAPABLE 1 2\n");
     }
+    assert_eq!(other.request(join(room, "other-coop", "7077")).await["type"], "joined");
     let roster = host.command("SYNC").await;
     let id = |seat: usize| roster.lines().find_map(|line| {
         line.strip_prefix(&format!("MEMBER {seat} ")).and_then(|tail| tail.split_ascii_whitespace().next())
     }).unwrap();
     assert_eq!(host.command(&format!("COOP_INVITE 2 {}", id(2))).await, "OK\n");
     assert_eq!(guest.command(&format!("COOP_REPLY 1 {}", id(1))).await, "OK\n");
+    assert_eq!(other.command("READY 1").await, "OK\n");
     assert_eq!(host.command("START").await, "OK\n");
     assert_eq!(guest.command("LOAD 1").await, "ERR COOP_ROLE\n");
+    assert_eq!(other.command("LOAD 1").await, "OK\n");
     assert_eq!(host.command("LOAD 1").await, "OK\n");
     let choose = host.command("SYNC").await;
     let tier = choose.lines().find(|line| line.starts_with("AUGMENT ")).unwrap().split_ascii_whitespace().nth(4).unwrap();
     assert_eq!(host.command(&format!("AUGMENT 1 1 {tier} 1 0 3 -")).await, "OK\n");
     assert_eq!(host.command("PICK 1").await, "OK\n");
+
+    assert_eq!(other.command(&format!("AUGMENT 1 1 {tier} 1 0 3 -")).await, "OK\n");
+    assert_eq!(other.command("PICK 1").await, "OK\n");
 
     let (mut primary, p1_gen) = side(&mut host, address, room, "P1", false).await;
     let (mut partner, p2_gen) = side(&mut guest, address, room, "P2", false).await;
@@ -624,6 +633,34 @@ async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
     let (mut sender, _) = side(&mut host, address, room, "P1", true).await;
     assert_eq!(&binary(&mut sender).await[..], b"CP\x01\x11\x00");
     let (mut stalled_viewer, _) = side(&mut guest, address, room, "P2", true).await;
+    // The guest subscribes directly to seat three while both co-op lanes stay bound.
+    let spectate = format!("ws://{address}/spectate");
+    let mut publisher = Peer::connect(&spectate).await;
+    let mut viewer = Peer::connect(&spectate).await;
+    for (game, side) in [(&mut other, &mut publisher), (&mut guest, &mut viewer)] {
+        let ticket = game.request(json!({"type":"spectate_ticket", "match_id":1})).await;
+        assert_eq!(side.request(json!({"type":"bind", "ticket":ticket["ticket"]})).await["type"], "bound");
+        side.next_message().await;
+    }
+    let view = |seq, payload: &[u8]| control(Kind::PartnerStarTableSync, Phase::Playing, 4, p2_gen, seq).write(payload);
+    let away = view(1, b"viewing_away=1");
+    partner.0.send(Message::binary(away.clone())).await.unwrap();
+    assert_eq!(binary(&mut primary).await, away);
+    viewer.0.send(Message::text(r#"{"type":"watch","seat":3,"generation":1}"#)).await.unwrap();
+    publisher.next_message().await;
+    publisher.0.send(Message::binary(b"other lawn".to_vec())).await.unwrap();
+    let watched = binary(&mut viewer).await;
+    assert_eq!(watched[9], 3);
+    assert_eq!(&watched[18..], b"other lawn");
+    // Both idle frame sockets still receive and answer heartbeats.
+    for peer in [&mut sender, &mut stalled_viewer] {
+        assert!(matches!(peer.next_message().await, Message::Ping(_)));
+        peer.0.flush().await.unwrap();
+    }
+    viewer.0.send(Message::text(r#"{"type":"watch","seat":0,"generation":2}"#)).await.unwrap();
+    let home = view(2, b"viewing_away=0");
+    partner.0.send(Message::binary(home.clone())).await.unwrap();
+    assert_eq!(binary(&mut primary).await, home);
     let (burst_sent, burst_ready) = tokio::sync::oneshot::channel();
     let publisher = tokio::spawn(async move {
         let mut ready = Some(burst_sent);

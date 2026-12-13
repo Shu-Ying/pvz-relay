@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use super::net::{Endpoint, EndpointInput, endpoint_from_c, open_websocket, runtime};
 use crate::coop;
 
-const QUEUE_LIMIT: usize = 64;
+const MAX_QUEUED_INPUTS: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -24,7 +24,27 @@ struct Buffer {
     generation: u64,
     closed: bool,
     outgoing: VecDeque<Vec<u8>>,
+    input_deadlines: VecDeque<(u64, Instant)>,
     incoming: VecDeque<Vec<u8>>,
+}
+
+fn input_sequence(data: &[u8]) -> Option<u64> {
+    coop::Header::read(data)
+        .filter(|header| header.kind == coop::Kind::InputCmd)
+        .map(|header| header.cmd_seq)
+}
+
+impl Buffer {
+    // Keep the first deadline even after a write, so a retry cannot extend it.
+    fn expire_inputs(&mut self, now: Instant) {
+        while let Some(&(seq, deadline)) = self.input_deadlines.front() {
+            if deadline > now {
+                break;
+            }
+            self.input_deadlines.pop_front();
+            self.outgoing.retain(|data| input_sequence(data) != Some(seq));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -79,7 +99,7 @@ fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
         queue.clear();
     } else if !coop::prepare_control(queue, &data) {
         return true;
-    } else if queue.len() >= QUEUE_LIMIT {
+    } else if queue.len() >= coop::QUEUE_LIMIT {
         return false;
     }
     queue.push_back(data);
@@ -149,6 +169,9 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
             if frame && now < next_frame {
                 None
             } else {
+                if !frame {
+                    buffer.expire_inputs(now);
+                }
                 buffer.outgoing.pop_front()
             }
         };
@@ -303,11 +326,26 @@ pub unsafe extern "C" fn pvz_coop_send(peer: *const Peer, data: *const u8, len: 
     if buffer.closed || buffer.generation == 0 {
         return false;
     }
-    let accepted = enqueue(
-        &mut buffer.outgoing,
-        peer.frame,
-        unsafe { std::slice::from_raw_parts(data, len) }.to_vec(),
-    );
+    let data = unsafe { std::slice::from_raw_parts(data, len) };
+    // A blocked WS writer must not accumulate another window of expired clicks.
+    // Signal backpressure to C++ so its original deadline still applies.
+    let seq = if peer.frame { None } else { input_sequence(data) };
+    let now = Instant::now();
+    if seq.is_some() {
+        buffer.expire_inputs(now);
+        if buffer.outgoing.iter().any(|old| old.as_slice() == data) {
+            return true;
+        }
+        if buffer.outgoing.iter().filter(|old| input_sequence(old).is_some()).count() >= MAX_QUEUED_INPUTS {
+            return false;
+        }
+    }
+    let accepted = enqueue(&mut buffer.outgoing, peer.frame, data.to_vec());
+    if let Some(seq) = seq {
+        if accepted && !buffer.input_deadlines.iter().any(|&(id, _)| id == seq) {
+            buffer.input_deadlines.push_back((seq, now + Duration::from_secs(1)));
+        }
+    }
     drop(buffer);
     if accepted {
         peer.link.outgoing.notify_one();
@@ -333,4 +371,35 @@ pub unsafe extern "C" fn pvz_coop_poll(peer: *const Peer, out: *mut u8, len: usi
     let message = buffer.incoming.pop_front().unwrap();
     unsafe { std::ptr::copy_nonoverlapping(message.as_ptr(), out, message.len()) };
     message.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocked_writer_discards_only_expired_inputs() {
+        let packet = |kind, cmd_seq| {
+            coop::Header {
+                kind,
+                phase: coop::Phase::Playing,
+                match_id: 7,
+                board_epoch: 7,
+                round_revision: 1,
+                conn_gen: 1,
+                cmd_seq,
+            }
+            .write(&[3])
+        };
+        let now = Instant::now();
+        let old = packet(coop::Kind::InputCmd, 1);
+        let ack = packet(coop::Kind::InputAck, 1);
+        let fresh = packet(coop::Kind::InputCmd, 2);
+        let mut buffer = Buffer::default();
+        buffer.outgoing.extend([old, ack.clone(), fresh.clone()]);
+        buffer.input_deadlines.extend([(1, now), (2, now + Duration::from_secs(1))]);
+        buffer.expire_inputs(now);
+        assert_eq!(buffer.outgoing, [ack, fresh]);
+        assert_eq!(buffer.input_deadlines.len(), 1);
+    }
 }

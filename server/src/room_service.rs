@@ -28,7 +28,7 @@ mod tests;
 mod results;
 #[path = "room_service_observers.rs"]
 mod observers;
-pub(crate) use observers::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, VIEWER_SEATS};
+pub(crate) use observers::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, VIEWER_SEATS, spectate_source};
 #[path = "room_service_transport.rs"]
 mod transport;
 #[path = "room_service_v4.rs"]

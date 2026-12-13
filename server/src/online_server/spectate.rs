@@ -19,7 +19,7 @@ use tokio_tungstenite::{
 };
 
 use crate::spectate_wire::{MAX_FRAGMENT, MAX_FRAGMENTS};
-use crate::room_service::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, VIEWER_SEATS};
+use crate::room_service::{PLAYER_SEATS, VIEWER_SEATS, spectate_source};
 
 use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget};
 
@@ -270,14 +270,13 @@ impl Participant {
 
 impl Session {
     fn watch(&self, seat: u8, generation: u32) -> bool {
-        let target = match usize::from(seat) {
-            0 => None,
-            seat if seat <= PLAYER_SEATS && seat - 1 != self.ticket.seat
-                && PARTNER_VIEWER_OFFSET + seat - 1 != self.ticket.seat && generation != 0 => {
-                Some((seat - 1, generation))
-            }
-            _ => return false,
+        let Ok(source) = spectate_source(self.ticket.seat, usize::from(seat)) else {
+            return false;
         };
+        if source.is_some() && generation == 0 {
+            return false;
+        }
+        let target = source.map(|index| (index, generation));
         let mut room = self.ticket.hub.room.lock().unwrap();
         let Some(viewer) = room.participants[self.ticket.seat]
             .as_mut()
@@ -647,8 +646,10 @@ mod tests {
         let first = attach(2, 12);
         let second = attach(3, 13);
         let partner = attach(4, 14);
-        assert!(!partner.watch(2, 1));
-        assert!(partner.watch(1, 2));
+        assert!(partner.watch(2, 1)); // own seat cancels
+        assert!(!*first.demand.borrow());
+        assert!(!partner.watch(5, 1)); // observer
+        assert!(partner.watch(7, 2)); // seat one's partner maps to seat one
         assert!(first.watch(1, 4));
         assert!(second.watch(1, 9));
         assert!(*publisher.demand.borrow());
@@ -666,6 +667,8 @@ mod tests {
         assert!(first.watch(0, 4));
         drop(second);
         assert!(*publisher.demand.borrow());
+        assert!(partner.watch(8, 3)); // own partner slot also cancels
+        assert!(!*publisher.demand.borrow());
         drop(partner);
         assert!(!*publisher.demand.borrow());
     }

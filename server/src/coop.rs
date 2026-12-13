@@ -12,7 +12,7 @@ pub const MAX_FRAME: usize =
     crate::spectate_wire::MAX_FRAGMENT * crate::spectate_wire::MAX_FRAGMENTS;
 // Outside the 20-byte gameplay frame envelope. Old uploaders discard short replies.
 pub const PACING_PREFIX: &[u8; 3] = b"CP\x01";
-const QUEUE_LIMIT: usize = 64;
+pub(crate) const QUEUE_LIMIT: usize = 64;
 const TICKET_LIFETIME: Duration = Duration::from_secs(10);
 
 #[repr(u8)]
@@ -252,7 +252,8 @@ pub struct Session {
 }
 
 // A stalled reader needs the newest cursor and HUD, but every distinct action in order.
-// Return false for a retry already queued. Never merge the private and spectator HUDs.
+// False means safely absorbed (a retry or a disposable update with no space).
+// Never merge the private and spectator HUDs.
 pub(crate) fn prepare_control(queue: &mut VecDeque<Vec<u8>>, packet: &[u8]) -> bool {
     let Some(next) = Header::read(packet) else { return true };
     match next.kind {
@@ -272,6 +273,24 @@ pub(crate) fn prepare_control(queue: &mut VecDeque<Vec<u8>>, packet: &[u8]) -> b
             }
         }
         _ => {}
+    }
+    if queue.len() >= QUEUE_LIMIT {
+        // Keep distinct commands and receipts in FIFO order. A cursor must not
+        // displace a HUD. Both are periodically refreshed by their publishers.
+        let oldest = |kind| {
+            queue.iter().position(|old| {
+                Header::read(old).is_some_and(|header| header.kind == kind)
+            })
+        };
+        let mut victim = oldest(Kind::CursorSync);
+        if victim.is_none() && next.kind != Kind::CursorSync {
+            victim = oldest(Kind::DualHudState);
+        }
+        if let Some(index) = victim {
+            queue.remove(index);
+        } else if matches!(next.kind, Kind::CursorSync | Kind::DualHudState) {
+            return false;
+        }
     }
     true
 }
@@ -977,6 +996,39 @@ mod tests {
         assert_eq!(host.poll_control().unwrap(), pickup);
         assert_eq!(Header::read(&host.poll_control().unwrap()).unwrap().cmd_seq, 199);
         assert!(host.poll_control().is_none());
+    }
+
+    #[test]
+    fn saturated_control_sheds_snapshots_without_removing_host() {
+        let hub = Hub::default();
+        let now = Instant::now();
+        hub.update(7, roster(2), now);
+        let host = connect(&hub, 1, Role::P1, Channel::Control, 7, now);
+        let guest = connect(&hub, 2, Role::P2, Channel::Control, 7, now);
+        host.poll_control().unwrap();
+        host.poll_control().unwrap();
+        let cursor = header(&guest, 7, Kind::CursorSync, 100).write(&[0]);
+        assert!(guest.send_control(&cursor));
+        for seq in 1..=QUEUE_LIMIT as u64 {
+            assert!(guest.send_control(&header(&guest, 7, Kind::InputCmd, seq).write(&[3])));
+        }
+        assert!(guest.send_control(&cursor));
+        assert!(host.is_current());
+        for seq in 1..=QUEUE_LIMIT as u64 {
+            assert_eq!(Header::read(&host.poll_control().unwrap()).unwrap().cmd_seq, seq);
+        }
+        assert!(host.poll_control().is_none());
+
+        let hud = header(&host, 7, Kind::DualHudState, 1).write(&[0]);
+        let ack = header(&host, 7, Kind::InputAck, 1).write(&[0; 9]);
+        let mut queue = VecDeque::from(vec![ack.clone(); QUEUE_LIMIT]);
+        assert!(!prepare_control(&mut queue, &hud));
+        queue[0] = hud;
+        assert!(!prepare_control(&mut queue, &cursor));
+        let next = header(&host, 7, Kind::InputAck, 2).write(&[0; 9]);
+        assert!(prepare_control(&mut queue, &next));
+        assert_eq!(queue.len(), QUEUE_LIMIT - 1);
+        assert!(queue.iter().all(|item| item == &ack));
     }
 
     #[test]

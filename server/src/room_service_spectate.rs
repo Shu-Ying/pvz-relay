@@ -281,18 +281,12 @@ impl SpectateHub {
             .ok()
             .filter(|&value| value != 0)
             .ok_or("INVALID")?;
-        let target = if target == "0" {
-            None
-        } else {
-            let target = state.parse_seat(target)?;
-            if target == seat || seat == PARTNER_VIEWER_OFFSET + target {
-                return Err("SEAT");
-            }
-            state.members[target - 1].as_ref().map(|member| Target {
-                index: target - 1,
-                member: member.id,
-            })
-        };
+        let requested = target.parse::<usize>().map_err(|_| "SEAT")?;
+        let source = super::super::spectate_source(seat - 1, requested)?;
+        let target = source.and_then(|index| {
+            let member = state.members.get(index)?.as_ref()?;
+            Some(Target { index, member: member.id })
+        });
         let port = self
             .socket
             .as_ref()
@@ -615,4 +609,29 @@ impl SpectateHub {
         }
         progressed
     }
+}
+
+#[test]
+fn partner_udp_watch_uses_other_primary_and_cancels_on_own_seat() {
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    let mut hub = SpectateHub::new();
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let socket = UdpSocket::bind((ip, 0)).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    hub.command(&mut state, 3, ip, &["SPECTATE", "4", "1", "0", "1"], now).unwrap();
+    hub.command(&mut state, 2, ip, &["SPECTATE", "4", "1", "9", "1"], now).unwrap();
+    let mut heartbeat = vec![HEARTBEAT];
+    heartbeat.extend(hub.members[PARTNER_VIEWER_OFFSET].as_ref().unwrap().token);
+    hub.lan_sender(&heartbeat, socket.local_addr().unwrap(), now);
+    assert!(hub.demanded(2, now));
+    assert!(!hub.demanded(0, now));
+    hub.publish(2, vec![b"other lawn".to_vec()], now);
+    assert!(hub.send_fragments(&state, now));
+    let mut packet = [0; MAX_DATAGRAM];
+    let received = socket.recv(&mut packet).unwrap();
+    assert_eq!(packet[..2], [DOWNLOAD, 3]);
+    assert_eq!(&packet[DOWNLOAD_HEADER..received], b"other lawn");
+    hub.command(&mut state, 2, ip, &["SPECTATE", "4", "1", "1", "2"], now).unwrap();
+    assert!(!hub.demanded(2, now));
+    assert!(hub.members[PARTNER_VIEWER_OFFSET].as_ref().unwrap().target.is_none());
 }

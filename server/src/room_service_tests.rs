@@ -2275,6 +2275,22 @@ fn observer_slots_are_separate_and_an_accepted_request_uses_the_players_seat() {
     assert!(!command(&mut room, 4, "SYNC", now).contains("WATCH_SELF"));
 }
 
+pub(super) fn two_coop_lawns() -> (RoomState, Instant) {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    for id in 2..=4 {
+        join(&mut room, id, &format!("key-{id}"), &format!("player-{id}"), "-", now).unwrap();
+    }
+    for id in 1..=4 {
+        assert_eq!(command(&mut room, id, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    for (host, guest) in [(1, 2), (3, 4)] {
+        assert_eq!(command(&mut room, host, &format!("COOP_INVITE {guest} {guest}"), now), "OK\n");
+        assert_eq!(command(&mut room, guest, &format!("COOP_REPLY 1 {host}"), now), "OK\n");
+    }
+    start(&mut room, now, &[3]);
+    (room, now)
+}
+
 #[test]
 fn coop_partner_receives_finish_status_without_combat_authority() {
     for defeated in [false, true] {
