@@ -42,6 +42,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                 [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )?;
             v = json!({
+                "plant_names": names::EXTENSION_PLANTS.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
                 "db_since": date, "schema_version": 1, "server_version": version(),
                 "current_config_hash": hash, "total_matches_all_time": count, "cached_at": now,
                 "collected_fields": [

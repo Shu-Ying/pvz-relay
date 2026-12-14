@@ -2,6 +2,84 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rand::Rng;
+use serde::Deserialize;
+
+// HeadDown uses the otherwise unused column. Legacy ball actions have column 0.
+const BEND_ONLY: u8 = 1;
+const RISE_MS: u64 = 2000;
+const PHASE_HITSTOP_MS: u64 = 500;
+const SPIT_MS: u64 = 3500;
+// Two-second spit track, contact at 42%.
+const CONTACT_MS: u64 = SPIT_MS - 840;
+const SPIT_END_MS: u64 = SPIT_MS - 2000;
+
+fn initial_delay() -> f64 {
+    20.0
+}
+fn initial_ball_delay() -> f64 {
+    45.0
+}
+fn alternate() -> bool {
+    true
+}
+fn millis(seconds: f64) -> u64 {
+    (seconds.max(0.0) * 1000.0).ceil() as u64
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Background {
+    #[serde(default = "initial_delay")]
+    initial_delay_sec: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Actions {
+    #[serde(default = "initial_ball_delay")]
+    initial_ice_fire_ball_delay_sec: f64,
+    #[serde(default = "alternate")]
+    prevent_consecutive_same_ball: bool,
+    #[serde(default)]
+    phases: BTreeMap<String, PhaseOverrides>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PhaseOverrides {
+    allow_rv_throw: Option<bool>,
+    min_bend_cooldown_sec: Option<f64>,
+    min_ice_fire_ball_cooldown_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PhaseActions {
+    allow_rv: bool,
+    bend_ms: u64,
+    ball_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Timing {
+    #[serde(default = "default_actions")]
+    actions: Actions,
+    #[serde(default = "default_background")]
+    background_spawner: Background,
+}
+
+fn default_actions() -> Actions {
+    Actions {
+        initial_ice_fire_ball_delay_sec: initial_ball_delay(),
+        prevent_consecutive_same_ball: alternate(),
+        phases: BTreeMap::new(),
+    }
+}
+fn default_background() -> Background {
+    Background {
+        initial_delay_sec: initial_delay(),
+    }
+}
 
 use crate::game_config::GameConfig;
 use crate::stage::Difficulty;
@@ -24,8 +102,11 @@ pub struct BossConfig {
     pub base_hp: u32,
     pub player_scale: [f32; 4],
     pub difficulty_mult: f32,
-    pub p2_threshold: f32,
-    pub p3_threshold: f32,
+    phase_actions: [PhaseActions; 3],
+    initial_ball_ms: u64,
+    alternate: bool,
+    pub p2_threshold: f64,
+    pub p3_threshold: f64,
     pub max_damage_percent_per_bend: u32,
     pub hijack_enabled: bool,
     pub hijack_duration_ms: u64,
@@ -41,6 +122,29 @@ pub struct BossConfig {
 
 impl BossConfig {
     pub fn from_config(config: &GameConfig, difficulty: Difficulty) -> Self {
+        let timing = config
+            .value(&["boss_zomboss"])
+            .and_then(|value| Timing::deserialize(value).ok())
+            .unwrap_or_else(|| Timing {
+                actions: default_actions(),
+                background_spawner: default_background(),
+            });
+        let mut actions = timing.actions;
+        let phase_actions = std::array::from_fn(|i| {
+            let phase = actions.phases.remove(&(i + 1).to_string()).unwrap_or_default();
+            PhaseActions {
+                allow_rv: phase.allow_rv_throw.unwrap_or(i != 0),
+                bend_ms: millis(phase.min_bend_cooldown_sec.unwrap_or([26., 20., 15.][i])),
+                ball_ms: millis(phase.min_ice_fire_ball_cooldown_sec.unwrap_or([55., 38., 26.][i])),
+            }
+        });
+        let threshold = |key: &str, default, min, max| {
+            config
+                .value(&["boss_zomboss", "phaseThresholds", key])
+                .and_then(|v| v.as_f64())
+                .filter(|n| (min..=max).contains(n))
+                .unwrap_or(default)
+        };
         let diff_key = difficulty.config_key();
         let default_diff_mult = match difficulty {
             Difficulty::Fast => 0.75,
@@ -49,7 +153,10 @@ impl BossConfig {
             Difficulty::Extreme => 1.8,
         };
         let mut player_scale = [1.0, 1.5, 2.0, 2.5];
-        if let Some(arr) = config.value(&["boss_zomboss", "playerHealthScale"]).and_then(|v| v.as_array()) {
+        if let Some(arr) = config
+            .value(&["boss_zomboss", "playerHealthScale"])
+            .and_then(|v| v.as_array())
+        {
             for (i, slot) in player_scale.iter_mut().enumerate() {
                 if let Some(val) = arr.get(i).and_then(|v| v.as_f64()) {
                     *slot = (val as f32).clamp(0.25, 10.0);
@@ -61,24 +168,49 @@ impl BossConfig {
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|v| v.as_str().filter(|s| crate::stage_mutator::valid_id(s)).map(str::to_string))
+                    .filter_map(|v| {
+                        v.as_str()
+                            .filter(|s| crate::stage_mutator::valid_id(s))
+                            .map(str::to_string)
+                    })
                     .collect()
             })
             .unwrap_or_default();
         if hijack_pool.is_empty() {
-            hijack_pool = vec![
-                "lightning_night".into(),
-                "blind_box".into(),
-                "acid_rain".into(),
-            ];
+            hijack_pool = vec!["lightning_night".into(), "blind_box".into(), "acid_rain".into()];
         }
-        let bg_p1 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"], 15.0, 1.0, 60.0) * 1000.0).round() as u64;
-        let bg_p2 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "2", "intervalSec"], 9.5, 1.0, 60.0) * 1000.0).round() as u64;
-        let bg_p3 = (config.float(&["boss_zomboss", "backgroundSpawner", "phases", "3", "intervalSec"], 7.5, 1.0, 60.0) * 1000.0).round() as u64;
+        let bg_p1 = (config.float(
+            &["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"],
+            15.0,
+            1.0,
+            60.0,
+        ) * 1000.0)
+            .round() as u64;
+        let bg_p2 = (config.float(
+            &["boss_zomboss", "backgroundSpawner", "phases", "2", "intervalSec"],
+            9.5,
+            1.0,
+            60.0,
+        ) * 1000.0)
+            .round() as u64;
+        let bg_p3 = (config.float(
+            &["boss_zomboss", "backgroundSpawner", "phases", "3", "intervalSec"],
+            6.5,
+            1.0,
+            60.0,
+        ) * 1000.0)
+            .round() as u64;
         let interval = |key: &str, default: f32| {
             let legacy = config.float(
-                &["boss_zomboss", "backgroundSpawner", "surge", "periodicIntervalSecInP2P3"],
-                default, 5.0, 120.0,
+                &[
+                    "boss_zomboss",
+                    "backgroundSpawner",
+                    "surge",
+                    "periodicIntervalSecInP2P3",
+                ],
+                default,
+                5.0,
+                120.0,
             );
             let seconds = config.float(&["boss_zomboss", "backgroundSpawner", "surge", key], legacy, 5.0, 120.0);
             (seconds * 1000.0).round() as u64
@@ -93,20 +225,31 @@ impl BossConfig {
                 0.1,
                 20.0,
             ),
-            p2_threshold: config.float(&["boss_zomboss", "phaseThresholds", "p2"], 0.65, 0.05, 0.99),
-            p3_threshold: config.float(&["boss_zomboss", "phaseThresholds", "p3"], 0.30, 0.01, 0.95),
-            max_damage_percent_per_bend: config.int(&["boss_zomboss", "maxDamagePercentPerBend"], 25, 1, 100) as u32,
+            phase_actions,
+            initial_ball_ms: millis(actions.initial_ice_fire_ball_delay_sec),
+            alternate: actions.prevent_consecutive_same_ball,
+            p2_threshold: threshold("p2", 0.80, 0.05, 0.99),
+            p3_threshold: threshold("p3", 0.25, 0.01, 0.95),
+            max_damage_percent_per_bend: config.int(&["boss_zomboss", "maxDamagePercentPerBend"], 20, 1, 100) as u32,
             hijack_enabled: config.boolean(&["boss_zomboss", "mutatorHijack", "enabled"], true),
-            hijack_duration_ms: (config.float(&["boss_zomboss", "mutatorHijack", "durationSec"], 20.0, 1.0, 120.0) * 1000.0).round() as u64,
+            hijack_duration_ms: (config.float(&["boss_zomboss", "mutatorHijack", "durationSec"], 20.0, 1.0, 120.0)
+                * 1000.0)
+                .round() as u64,
             hijack_pool,
             bg_spawner_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "enabled"], true),
-            bg_initial_delay_ms: (config.value(&["boss_zomboss", "backgroundSpawner", "initialDelaySec"])
-                .and_then(|value| value.as_f64()).unwrap_or(20.0).max(0.0) * 1000.0).round() as u64,
+            bg_initial_delay_ms: millis(timing.background_spawner.initial_delay_sec),
             bg_interval_ms: [bg_p1, bg_p2, bg_p3],
             surge_enabled: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "enabled"], true),
-            surge_on_phase_change: config.boolean(&["boss_zomboss", "backgroundSpawner", "surge", "triggerOnPhaseChange"], true),
-            surge_interval_ms: [interval("periodicIntervalSecInP2", 42.0), interval("periodicIntervalSecInP3", 32.0)],
-            interrupt_threshold: config.int(&["boss_zomboss", "iceFireBallElementInterruptThreshold"], 100, 1, 1000) as u32,
+            surge_on_phase_change: config.boolean(
+                &["boss_zomboss", "backgroundSpawner", "surge", "triggerOnPhaseChange"],
+                true,
+            ),
+            surge_interval_ms: [
+                interval("periodicIntervalSecInP2", 42.0),
+                interval("periodicIntervalSecInP3", 28.0),
+            ],
+            interrupt_threshold: config.int(&["boss_zomboss", "iceFireBallElementInterruptThreshold"], 100, 1, 1000)
+                as u32,
         }
     }
 }
@@ -124,6 +267,12 @@ pub struct BossState {
     pub action_is_fire: bool,
     pub action_remaining_ms: u64,
     pub action_cooldown_ms: u64,
+    elapsed_ms: u64,
+    tick_remainder: Duration,
+    risen_at: Option<u64>,
+    ball_end: Option<u64>,
+    last_ball: Option<(u64, bool)>,
+    countered: bool,
     pub head_down_damage: u32,
     pub head_down_action_seq: Option<u64>,
     pub hijack_mutator: String,
@@ -143,11 +292,10 @@ impl BossState {
     pub fn new(config: &GameConfig, difficulty: Difficulty, active_players: usize) -> Self {
         let boss_cfg = BossConfig::from_config(config, difficulty);
         let idx = active_players.clamp(1, 4) - 1;
-        let max_hp = ((boss_cfg.base_hp as f64)
-            * f64::from(boss_cfg.player_scale[idx])
-            * f64::from(boss_cfg.difficulty_mult))
-        .round()
-        .max(1000.0) as u32;
+        let max_hp =
+            ((boss_cfg.base_hp as f64) * f64::from(boss_cfg.player_scale[idx]) * f64::from(boss_cfg.difficulty_mult))
+                .round()
+                .max(1000.0) as u32;
         let bg_cooldown_ms = boss_cfg.bg_initial_delay_ms;
         let bg_surge_cooldown_ms = boss_cfg.surge_interval_ms[0];
         Self {
@@ -162,6 +310,12 @@ impl BossState {
             action_is_fire: false,
             action_remaining_ms: 0,
             action_cooldown_ms: 2500,
+            elapsed_ms: 0,
+            tick_remainder: Duration::ZERO,
+            risen_at: None,
+            ball_end: None,
+            last_ball: None,
+            countered: false,
             head_down_damage: 0,
             head_down_action_seq: None,
             hijack_mutator: "-".into(),
@@ -190,14 +344,7 @@ impl BossState {
         self.hijack_remaining_ms = self.config.hijack_duration_ms;
     }
 
-    pub fn apply_damage(
-        &mut self,
-        seat: usize,
-        seq: u64,
-        amount: u32,
-        action_seq: u64,
-        rng: &mut impl Rng,
-    ) -> bool {
+    pub fn apply_damage(&mut self, seat: usize, seq: u64, amount: u32, action_seq: u64, rng: &mut impl Rng) -> bool {
         let (last_seq, _) = self.damage_receipts.get(&seat).copied().unwrap_or_default();
         if seq <= last_seq {
             return false;
@@ -211,30 +358,36 @@ impl BossState {
             return true;
         }
         let cap = ((u64::from(self.max_hp) * u64::from(self.config.max_damage_percent_per_bend)) / 100).max(1) as u32;
-        let effective = amount.min(cap.saturating_sub(self.head_down_damage)).min(self.hp);
-        if effective == 0 {
-            return true;
-        }
+        let threshold = match self.phase {
+            1 => self.config.p2_threshold,
+            2 => self.config.p3_threshold,
+            _ => 0.0,
+        };
+        let floor = (f64::from(self.max_hp) * threshold).ceil() as u32;
+        let effective = amount
+            .min(cap.saturating_sub(self.head_down_damage))
+            .min(self.hp.saturating_sub(floor));
         self.damage_receipts.insert(seat, (seq, effective));
         self.head_down_damage += effective;
         self.hp -= effective;
+        let prev_phase = self.phase;
         if self.hp == 0 {
             self.killing_hit = Some((seat, seq, effective));
-        } else if self.action == BossAction::HeadDown && self.head_down_damage >= cap {
-            self.end_bend();
-        }
-        let prev_phase = self.phase;
-        let ratio = self.hp as f32 / self.max_hp as f32;
-        if self.phase == 1 && ratio <= self.config.p2_threshold {
+        } else if self.phase == 1 && self.hp <= floor {
             self.phase_ends[0] = self.bg_wave_seq;
             self.phase = 2;
             self.trigger_hijack(rng);
-        }
-        if self.phase <= 2 && ratio <= self.config.p3_threshold {
+        } else if self.phase == 2 && self.hp <= floor {
             self.phase_ends[1] = self.bg_wave_seq;
             self.phase_ends[2] = self.bg_surge_seq;
             self.phase = 3;
             self.trigger_hijack(rng);
+        }
+        if self.phase != prev_phase || self.head_down_damage >= cap {
+            self.head_down_action_seq = None;
+            if self.action == BossAction::HeadDown {
+                self.end_bend(self.phase != prev_phase);
+            }
         }
         if self.hp == 0 {
             self.action = BossAction::Death;
@@ -251,15 +404,34 @@ impl BossState {
         true
     }
 
-    fn end_bend(&mut self) {
+    fn end_bend(&mut self, phase_change: bool) {
+        if self.action_col == 0 && self.action_remaining_ms > SPIT_END_MS {
+            // Early termination of a charge or spit also consumes its cooldown.
+            self.ball_end = Some(self.elapsed_ms);
+        }
+        // Idle carries the remaining recovery time, including the phase-change hitstop.
+        let recovery = RISE_MS + if phase_change { PHASE_HITSTOP_MS } else { 0 };
+        self.risen_at = Some(self.elapsed_ms.saturating_add(recovery));
         self.action = BossAction::Idle;
-        self.action_remaining_ms = 0;
-        self.action_cooldown_ms = if self.phase >= 3 { 1800 } else { 2800 };
+        self.action_remaining_ms = recovery;
+        self.action_cooldown_ms = recovery.max(if self.phase >= 3 { 1800 } else { 2800 });
     }
 
     pub fn interrupt_head(&mut self, seat: usize, action_seq: u64, total: u32) -> bool {
-        if self.phase < 2 || self.action != BossAction::HeadDown || self.action_seq != action_seq
-            || self.action_remaining_ms <= 3500 || self.is_dead()
+        // Zero reports a rolling ball counter. Ignore retries and older projectiles.
+        if total == 0 {
+            if self.countered || self.last_ball.map(|b| b.0) != Some(action_seq) {
+                return false;
+            }
+            self.countered = true;
+            self.ball_end = Some(self.elapsed_ms);
+            return true;
+        }
+        if self.action_col != 0
+            || self.action != BossAction::HeadDown
+            || self.action_seq != action_seq
+            || self.action_remaining_ms <= SPIT_MS
+            || self.is_dead()
         {
             return false;
         }
@@ -268,15 +440,19 @@ impl BossState {
         if self.interrupt_totals.values().sum::<u32>() < self.config.interrupt_threshold {
             return false;
         }
-        self.end_bend();
+        self.end_bend(false);
         true
     }
 
     pub fn tick(&mut self, elapsed: Duration, _active_players: usize, rng: &mut impl Rng) {
+        // Preserve fractional milliseconds across room ticks.
+        let elapsed = elapsed.saturating_add(self.tick_remainder);
         let ms = elapsed.as_millis() as u64;
+        self.tick_remainder = elapsed.saturating_sub(Duration::from_millis(ms));
         if ms == 0 || self.is_dead() {
             return;
         }
+        self.elapsed_ms = self.elapsed_ms.saturating_add(ms);
         if self.hijack_remaining_ms > 0 {
             self.hijack_remaining_ms = self.hijack_remaining_ms.saturating_sub(ms);
             if self.hijack_remaining_ms == 0 {
@@ -305,7 +481,25 @@ impl BossState {
             }
         }
         if self.action != BossAction::Idle {
-            self.action_remaining_ms = self.action_remaining_ms.saturating_sub(ms);
+            let before = self.action_remaining_ms;
+            self.action_remaining_ms = before.saturating_sub(ms);
+            if self.action == BossAction::HeadDown {
+                let remaining = self.action_remaining_ms;
+                if self.action_col == 0 {
+                    if before > CONTACT_MS && remaining <= CONTACT_MS {
+                        self.last_ball = Some((self.action_seq, self.action_is_fire));
+                        self.countered = false;
+                    }
+                    if before > SPIT_END_MS && remaining <= SPIT_END_MS {
+                        let end = self.elapsed_ms - (ms - (before - SPIT_END_MS));
+                        self.ball_end = Some(end.max(self.ball_end.unwrap_or(0)));
+                    }
+                }
+                if remaining == 0 || (self.action_col == BEND_ONLY && remaining <= SPIT_MS) {
+                    self.end_bend(false);
+                }
+                return;
+            }
             if self.action_remaining_ms == 0 {
                 self.action = BossAction::Idle;
                 self.action_cooldown_ms = match self.phase {
@@ -316,6 +510,7 @@ impl BossState {
             }
             return;
         }
+        self.action_remaining_ms = self.action_remaining_ms.saturating_sub(ms);
         if self.action_cooldown_ms > ms {
             self.action_cooldown_ms -= ms;
             return;
@@ -359,6 +554,16 @@ impl BossState {
             BossAction::RvDrop
         };
 
+        let rules = self.config.phase_actions[usize::from(self.phase - 1)];
+        let bend_ready = self
+            .risen_at
+            .is_none_or(|at| self.elapsed_ms >= at.saturating_add(rules.bend_ms));
+        let next = match next {
+            BossAction::HeadDown if !bend_ready => BossAction::Spawn,
+            BossAction::RvDrop if !rules.allow_rv => BossAction::Bungee,
+            BossAction::Stomp if self.phase == 1 && rules.allow_rv && roll >= 90 => BossAction::RvDrop,
+            other => other,
+        };
         self.action = next;
         match next {
             BossAction::HeadDown => {
@@ -366,8 +571,16 @@ impl BossState {
                 self.head_down_damage = 0;
                 self.head_down_action_seq = Some(self.action_seq);
                 self.action_row = rng.random_range(0..5);
-                self.action_col = 0;
-                self.action_is_fire = rng.random_bool(0.5);
+                let ball = self.elapsed_ms >= self.config.initial_ball_ms
+                    && self
+                        .ball_end
+                        .is_none_or(|at| self.elapsed_ms >= at.saturating_add(rules.ball_ms));
+                self.action_col = if ball { 0 } else { BEND_ONLY };
+                self.action_is_fire = ball
+                    && match self.last_ball {
+                        Some((_, fire)) if self.config.alternate => !fire,
+                        _ => rng.random_bool(0.5),
+                    };
                 self.action_remaining_ms = 12000;
             }
             BossAction::Spawn => {
@@ -418,5 +631,149 @@ impl BossState {
             self.bg_wave_seq,
             self.bg_surge_seq,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn legacy_and_partial_actions() {
+        let legacy = BossConfig::from_config(
+            &GameConfig::parse(br#"{"boss_zomboss":{}}"#).unwrap(),
+            Difficulty::Normal,
+        );
+        assert_eq!((legacy.bg_initial_delay_ms, legacy.initial_ball_ms), (20000, 45000));
+        assert!(legacy.alternate);
+        assert_eq!(
+            legacy.phase_actions.map(|p| (p.allow_rv, p.bend_ms, p.ball_ms)),
+            [(false, 26000, 55000), (true, 20000, 38000), (true, 15000, 26000)]
+        );
+        let cfg = GameConfig::parse(
+            br#"{"boss_zomboss":{"actions":{"initialIceFireBallDelaySec":-3,
+            "preventConsecutiveSameBall":false,"phases":{"1":{"allowRvThrow":true,"minBendCooldownSec":-2,
+            "minIceFireBallCooldownSec":-1}}}}}"#,
+        )
+        .unwrap();
+        let custom = BossConfig::from_config(&cfg, Difficulty::Normal);
+        let p = custom.phase_actions[0];
+        assert_eq!(
+            (
+                custom.initial_ball_ms,
+                custom.alternate,
+                p.allow_rv,
+                p.bend_ms,
+                p.ball_ms
+            ),
+            (0, false, true, 0, 0)
+        );
+    }
+
+    #[test]
+    fn phase_floors_execute_and_final_bends() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Normal, 1);
+        b.max_hp = 10001;
+        for (seq, phase, hp, target) in [
+            (1, 1, 8101, 8001),
+            (2, 2, 2601, 2501),
+            (3, 3, 2501, 501),
+            (4, 3, 501, 0),
+        ] {
+            b.phase = phase;
+            b.hp = hp;
+            b.action_seq = seq;
+            b.action = BossAction::HeadDown;
+            b.head_down_action_seq = Some(seq);
+            b.head_down_damage = 0;
+            let amount = if phase < 3 { b.max_hp * 3 / 100 } else { u32::MAX };
+            b.apply_damage(1, seq, amount, seq, &mut rng);
+            assert_eq!(
+                (b.hp, b.phase, b.head_down_damage),
+                (target, (phase + 1).min(3), hp - target)
+            );
+            assert_eq!(
+                b.action,
+                if target == 0 {
+                    BossAction::Death
+                } else {
+                    BossAction::Idle
+                }
+            );
+            b.apply_damage(2, seq, u32::MAX, seq, &mut rng);
+            assert_eq!(b.hp, target);
+        }
+        assert_eq!(b.bg_surge_seq, 2);
+    }
+
+    #[test]
+    fn independent_bends_and_alternating_balls() {
+        let mut rng = StdRng::seed_from_u64(77);
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Normal, 1);
+        let mut colors = Vec::new();
+        let mut plain = 0;
+        for _ in 0..6000 {
+            let prev = b.action_seq;
+            b.tick(Duration::from_millis(100), 1, &mut rng);
+            assert_ne!(b.action, BossAction::RvDrop);
+            if prev == b.action_seq || b.action != BossAction::HeadDown {
+                continue;
+            }
+            if let Some(at) = b.risen_at {
+                assert!(b.elapsed_ms >= at + 26000);
+            }
+            if b.action_col == BEND_ONLY {
+                plain += 1;
+                assert!(!b.interrupt_head(1, b.action_seq, 100));
+            } else {
+                assert!(b.elapsed_ms >= 45000);
+                if let Some(end) = b.ball_end {
+                    assert!(b.elapsed_ms >= end + 55000);
+                }
+                assert_ne!(colors.last(), Some(&b.action_is_fire));
+                colors.push(b.action_is_fire);
+            }
+        }
+        assert!(plain > 0 && colors.len() >= 3);
+    }
+
+    #[test]
+    fn rise_includes_hitstop_and_counter_restarts_ball_clock_once() {
+        let mut rng = StdRng::seed_from_u64(2);
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Normal, 1);
+        b.action = BossAction::HeadDown;
+        b.action_seq = 1;
+        b.head_down_action_seq = Some(1);
+        b.action_remaining_ms = SPIT_MS;
+        b.tick(Duration::from_millis(839), 1, &mut rng);
+        assert_eq!(b.last_ball, None);
+        b.tick(Duration::from_millis(1161), 1, &mut rng);
+        assert_eq!(b.last_ball, Some((1, false)));
+        assert_eq!(b.ball_end, Some(2000));
+        b.apply_damage(1, 1, u32::MAX, 1, &mut rng);
+        assert_eq!(b.risen_at, Some(4500));
+        assert_eq!(b.hp, 144000);
+        b.tick(Duration::from_millis(2400), 1, &mut rng);
+        assert_eq!(b.action_remaining_ms, 100);
+        assert!(b.interrupt_head(1, 1, 0));
+        b.tick(Duration::from_millis(100), 1, &mut rng);
+        assert!(!b.interrupt_head(2, 1, 0));
+        assert_eq!(b.ball_end, Some(4400));
+    }
+
+    #[test]
+    fn interrupted_charge_does_not_change_color_history() {
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Normal, 1);
+        b.action = BossAction::HeadDown;
+        b.action_seq = 2;
+        b.action_remaining_ms = 9000;
+        b.last_ball = Some((1, true));
+        b.elapsed_ms = 60000;
+        assert!(b.interrupt_head(1, 2, 100));
+        assert_eq!(b.last_ball, Some((1, true)));
+        assert_eq!(b.risen_at, Some(62000));
+        assert_eq!(b.ball_end, Some(60000));
     }
 }

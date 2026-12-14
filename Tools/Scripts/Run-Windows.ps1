@@ -94,9 +94,9 @@ if ($Upstream) {
             Copy-Item -LiteralPath $relayExe -Destination $runtimeRelay -Force
         }
     }
-    $bushSourceDir = Join-Path $root 'client\assets\widescreen_bush'
+    $bushSourceDir = Join-Path $root 'assets\widescreen_bush'
     if (-not (Test-Path -LiteralPath $bushSourceDir -PathType Container)) {
-        $bushSourceDir = Join-Path $root 'assets\widescreen_bush'
+        $bushSourceDir = Join-Path $root 'client\assets\widescreen_bush'
     }
     $runtimeBushDir = Join-Path $runtime 'assets\widescreen_bush'
     New-Item -ItemType Directory -Path $runtimeBushDir -Force | Out-Null
@@ -105,7 +105,7 @@ if ($Upstream) {
         'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
         'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
         'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
-        'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+        'nb4_1.png', 'nb4_2.png', 'nb4_3.png', 'nleaf.png'
     )
     foreach ($name in $requiredBushAssets) {
         $src = Join-Path $bushSourceDir $name
@@ -113,6 +113,19 @@ if ($Upstream) {
             throw "Missing widescreen bush asset: $src"
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeBushDir $name) -Force
+    }
+    $modSourceDir = Join-Path $root 'assets\mod_assets\images'
+    if (-not (Test-Path -LiteralPath $modSourceDir -PathType Container)) {
+        $modSourceDir = Join-Path $root 'client\assets\mod_assets\images'
+    }
+    $runtimeModDir = Join-Path $runtime 'mod_assets\images'
+    New-Item -ItemType Directory -Path $runtimeModDir -Force | Out-Null
+    foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
+        $src = Join-Path $modSourceDir $name
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            throw "Missing mod asset: $src"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeModDir $name) -Force
     }
 }
 

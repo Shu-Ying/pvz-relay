@@ -35,8 +35,8 @@ if not exist "%resources%\properties\." (
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Scripts\Update-ChineseAssets.ps1" -ResourceDir "%resources%"
 if errorlevel 1 goto failure
 
-set "bushSrc=%root%client\assets\widescreen_bush"
-if not exist "%bushSrc%\." set "bushSrc=%root%assets\widescreen_bush"
+set "bushSrc=%root%assets\widescreen_bush"
+if not exist "%bushSrc%\." set "bushSrc=%root%client\assets\widescreen_bush"
 set "bushDst=%buildDir%\assets\widescreen_bush"
 if not exist "%bushDst%\." mkdir "%bushDst%"
 if not exist "%bushDst%\." (
@@ -48,7 +48,7 @@ for %%F in (
     bush_base.png b3_1.png b3_2.png b3_3.png b3_4.png b3_5.png b3_6.png b3_7.png
     b4_1.png b4_2.png b4_3.png leaf.png
     nbush_base.png nb3_1.png nb3_2.png nb3_3.png nb3_4.png nb3_5.png nb3_6.png nb3_7.png
-    nb4_1.png nb4_2.png nleaf.png
+    nb4_1.png nb4_2.png nb4_3.png nleaf.png
 ) do (
     if exist "%bushSrc%\%%F" (
         if /I not "%bushSrc%"=="%bushDst%" (
@@ -61,6 +61,30 @@ for %%F in (
     )
     if not exist "%bushDst%\%%F" (
         echo Missing widescreen bush asset: "%bushDst%\%%F"
+        goto failure
+    )
+)
+
+set "modSrc=%root%assets\mod_assets\images"
+if not exist "%modSrc%\." set "modSrc=%root%client\assets\mod_assets\images"
+set "modDst=%buildDir%\mod_assets\images"
+if not exist "%modDst%\." mkdir "%modDst%"
+if not exist "%modDst%\." (
+    echo Could not create the mod image directory "%modDst%".
+    goto failure
+)
+for %%F in (driftwood.png driftwood_splinters.png) do (
+    if exist "%modSrc%\%%F" (
+        if /I not "%modSrc%"=="%modDst%" (
+            copy /Y "%modSrc%\%%F" "%modDst%\%%F" >nul
+            if errorlevel 1 (
+                echo Could not copy mod image "%%F" to "%modDst%".
+                goto failure
+            )
+        )
+    )
+    if not exist "%modDst%\%%F" (
+        echo Missing mod image: "%modDst%\%%F"
         goto failure
     )
 )

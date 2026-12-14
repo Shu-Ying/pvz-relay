@@ -122,6 +122,8 @@
     "50": 4000,
     "51": 300,
     "52": 300,
+    "53": 300,
+    "75": 300,
     "golden_sunflower": 500
   },
   "zombie_health": {
@@ -186,7 +188,39 @@
     "shell_health": 75,
     "sunEggChancePercent": 4
   },
+  "bloomerang": {
+    "cost": 175,
+    "cooldown_ticks": 750,
+    "interval_ticks": 285,
+    "damage": 20,
+    "pass_hits": 3,
+    "turn_x": 800,
+    "draft_weight": 100
+  },
+  "iceberg_lettuce": {
+    "cost": 0,
+    "cooldown_ticks": 2000,
+    "mist_ticks": 150,
+    "pulse_ticks": 15,
+    "buildup_percent": 10,
+    "chill_ticks": 400,
+    "radius_px": 90,
+    "blast_radius_px": 75,
+    "burst_frame": 17,
+    "windup_fps": 48,
+    "draft_weight": 100
+  },
   "plant_stars": {
+    "iceberg_lettuce": {
+      "1": { "threshold": 80, "cooldownReducePercent": 15 },
+      "2": { "threshold": 320, "cooldownReducePercent": 15, "icebergOuterPercent": 5 },
+      "3": { "threshold": 1200, "cooldownReducePercent": 15, "icebergOuterPercent": 5, "icebergBuildupBonusPercent": 40, "icebergBlastDamage": 80 }
+    },
+    "bloomerang": {
+      "1": { "threshold": 1000, "ratePercent": 12 },
+      "2": { "threshold": 5000, "ratePercent": 12, "extraPassHits": 1 },
+      "3": { "threshold": 25000, "ratePercent": 12, "extraPassHits": 1, "returnDamagePercent": 50 }
+    },
     "spikerock": {
       "1": {
         "threshold": 1500,
@@ -2280,13 +2314,34 @@
       "extreme": 1.8
     },
     "phaseThresholds": {
-      "p2": 0.65,
-      "p3": 0.30
+      "p2": 0.80,
+      "p3": 0.25
     },
     "elementBuildupMultiplier": 0.5,
-    "maxDamagePercentPerBend": 25,
+    "maxDamagePercentPerBend": 20,
     "executeFallbackDamagePercent": 3.0,
     "iceFireBallElementInterruptThreshold": 100,
+    "actions": {
+      "initialIceFireBallDelaySec": 45.0,
+      "preventConsecutiveSameBall": true,
+      "phases": {
+        "1": {
+          "allowRvThrow": false,
+          "minBendCooldownSec": 26.0,
+          "minIceFireBallCooldownSec": 55.0
+        },
+        "2": {
+          "allowRvThrow": true,
+          "minBendCooldownSec": 20.0,
+          "minIceFireBallCooldownSec": 38.0
+        },
+        "3": {
+          "allowRvThrow": true,
+          "minBendCooldownSec": 15.0,
+          "minIceFireBallCooldownSec": 26.0
+        }
+      }
+    },
     "backgroundSpawner": {
       "enabled": true,
       "scaleWithDifficultyWaveMultiplier": true,
@@ -2355,8 +2410,8 @@
           ]
         },
         "3": {
-          "intervalSec": 7.5,
-          "baseBudget": 38.0,
+          "intervalSec": 6.5,
+          "baseBudget": 42.0,
           "pool": [
             {
               "type": 32,
@@ -2388,7 +2443,7 @@
         "enabled": true,
         "triggerOnPhaseChange": true,
         "periodicIntervalSecInP2": 42.0,
-        "periodicIntervalSecInP3": 32.0,
+        "periodicIntervalSecInP3": 28.0,
         "budgetMultiplier": 1.7,
         "minGargantuars": 1,
         "minJackInTheBox": 2,

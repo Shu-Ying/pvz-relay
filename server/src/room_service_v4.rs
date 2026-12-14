@@ -13,22 +13,23 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return Some(Vec::new());
         }
         let seeds: Vec<u8> = text.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
-        (seeds.len() <= limit && seeds.iter().all(|seed| *seed <= 49)).then_some(seeds)
+        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75))).then_some(seeds)
     }
     let capacity: usize = slots.parse().ok()?;
-    if !(1..=11).contains(&capacity) || pool.len() > 147 || picked.len() > capacity * 6 - 1 {
+    if !(1..=11).contains(&capacity) || pool.len() > 153 || picked.len() > capacity * 6 - 1 {
         return None;
     }
-    let plants = seed_list(pool, 49)?;
+    let plants = seed_list(pool, 51)?;
     let cards = seed_list(picked, capacity * 2)?;
-    let mut owned = [false; 49];
+    let mut owned = [false; 76];
     for plant in plants {
+        if plant == 49 { return None; }
         let flag = owned.get_mut(plant as usize)?;
         if std::mem::replace(flag, true) {
             return None;
         }
     }
-    let mut selected = [false; 49];
+    let mut selected = [false; 76];
     if cards.len() % 2 != 0 {
         return None;
     }

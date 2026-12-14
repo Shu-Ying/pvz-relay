@@ -104,20 +104,28 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item -LiteralPath (Join-Path $prototypeDir 'pvz-relay-prototype.exe') -Destination $outputDir -Force
 $modImages = Join-Path $outputDir 'mod_assets\images'
 New-Item -ItemType Directory -Path $modImages -Force | Out-Null
+$modSrcDir = Join-Path $root 'assets\mod_assets\images'
+if (-not (Test-Path -LiteralPath $modSrcDir -PathType Container)) {
+    $modSrcDir = Join-Path $root 'client\assets\mod_assets\images'
+}
 foreach ($name in @('driftwood.png', 'driftwood_splinters.png')) {
-    Copy-Item -LiteralPath (Join-Path $root "client\assets\mod_assets\images\$name") -Destination $modImages -Force
+    Copy-Item -LiteralPath (Join-Path $modSrcDir $name) -Destination $modImages -Force
 }
 $bushImages = Join-Path $outputDir 'assets\widescreen_bush'
 New-Item -ItemType Directory -Path $bushImages -Force | Out-Null
+$bushSrcDir = Join-Path $root 'assets\widescreen_bush'
+if (-not (Test-Path -LiteralPath $bushSrcDir -PathType Container)) {
+    $bushSrcDir = Join-Path $root 'client\assets\widescreen_bush'
+}
 $requiredBushAssets = @(
     'bush_cover.png', 'bush_cover_night.png',
     'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
     'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
     'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
-    'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+    'nb4_1.png', 'nb4_2.png', 'nb4_3.png', 'nleaf.png'
 )
 foreach ($name in $requiredBushAssets) {
-    $src = Join-Path $root "client\assets\widescreen_bush\$name"
+    $src = Join-Path $bushSrcDir $name
     if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
         throw "Missing widescreen bush asset: $src"
     }

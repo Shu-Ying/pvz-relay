@@ -123,7 +123,7 @@ jobs:
             'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
             'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
             'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
-            'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+            'nb4_1.png', 'nb4_2.png', 'nb4_3.png', 'nleaf.png'
           )
           foreach ($bush in $requiredBushAssets) {
             $bushPath = Join-Path $stage.FullName "assets/widescreen_bush/$bush"
@@ -213,7 +213,7 @@ jobs:
             bush_base.png b3_1.png b3_2.png b3_3.png b3_4.png b3_5.png b3_6.png b3_7.png \
             b4_1.png b4_2.png b4_3.png leaf.png \
             nbush_base.png nb3_1.png nb3_2.png nb3_3.png nb3_4.png nb3_5.png nb3_6.png nb3_7.png \
-            nb4_1.png nb4_2.png nleaf.png; do
+            nb4_1.png nb4_2.png nb4_3.png nleaf.png; do
             if ! grep -Fxq "assets/widescreen_bush/$bush" <<< "$entries"; then
               echo "The Android bare APK is missing widescreen bush asset: assets/widescreen_bush/$bush" >&2
               exit 1

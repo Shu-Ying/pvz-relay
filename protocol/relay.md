@@ -16,9 +16,9 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 30 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 30 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 30 room_id key`。验证成功后替换旧连接，保留原座位。 |
+| 房主 | `HOST 32 room_id host_secret key identity avatar name_hex`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 32 room_id key identity avatar name_hex password_hex`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 32 room_id key`。验证成功后替换旧连接，保留原座位。 |
 
 握手成功先发送 `GAMECFG sha256 json_length`，随后的 `GAMECFG_DATA hex` 每行最多携带 480 字节原始 JSON，最后发送 `JOINED room_id`。各端校验房主在建房时提交的快照。握手失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -34,7 +34,7 @@
 | `LOAD match_id`、`PICK match_id` | 分别确认草坪加载和战前准备。全员加载后先选植物再选海克斯。`PICK` 要求当关海克斯轮次已结束。全员在线并完成战前准备后开始战斗。 |
 | `UNPICK match_id` | 在选卡阶段撤销发送者的战前准备，可安全重复发送。客户端在房间快照确认撤销后恢复配卡编辑。 |
 | `AUGMENT match_id round quality revision refreshes status selected [candidate_ids...] [quality:reward_id...]` | 上报当前成员第 `round` 轮（`round >= 1`）的海克斯状态。每轮上报从 `revision=1` 递增。同一上报可安全补送。 |
-| `LOADOUT_PREVIEW match_id slots pool picked` | 在选卡阶段上报发送者的植物配卡预览。`slots` 是卡槽数，`pool` 是逗号分隔的可选植物 ID，`picked` 依卡槽顺序记录逗号分隔的植物 ID 和模仿者目标 ID，每张卡两个值。无模仿者目标用 `49`，空列表用 `-`。 |
+| `LOADOUT_PREVIEW match_id slots pool picked` | 在选卡阶段上报发送者的植物配卡预览。`slots` 是卡槽数，`pool` 是逗号分隔的可选植物 ID，`picked` 依卡槽顺序记录逗号分隔的植物 ID 和模仿者目标 ID，每张卡两个值。可选 ID 为 0–48、53（回旋镖射手）和 75（冰山莴苣），模仿者仅能复制 0–47。无模仿者目标用 `49`，空列表用 `-`。 |
 | `WAVES match_id` | 按需拉取当前关卡的波次表，返回多行 `WAVE wave_index z1,z2,...`（空波为 `-`）并以 `OK` 结尾。 |
 | `CANCEL match_id` | 房主在加载或选卡时取消本局并返回等待室。 |
 | `LEAVE`、`CLOSE` | 成员退出收到 `LEFT`，房主解散收到 `CLOSED`。其他成员下次发命令收到 `ERR CLOSED`。 |
@@ -103,7 +103,7 @@
 
 `acid_rain` 表示酸雨。服务端下发变体 ID 后，每块草坪按各自的战斗计时进行预警及降雨。僵尸的中毒槽和中毒状态随既有 `ELEMENT` 字段接力，酸蚀的本地计时由所在草坪维护。
 
-房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [SLOTS type1 gauge_bp1 age1 type2 gauge_bp2 age2] [REACTIONS shock_stun shock_vuln shock_cd superconduct_cd overload_cd electrocorrode_cd frost_poison_cd pyro_cd pyro_ticks pyro_carry pyro_source pyro_owner [shock_internal_cd]] [WARD ice fire poison shock] [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]] [CHARM 1 relay_direction charm_owner_seat special_phase body_max hypno_health_percent hypno_damage_percent [helm_max extra_max shield_max relay_armor]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 3 表示雪橇队员已下车，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 30，公网协议版本为 25。可选尾部 `CHARM` 段用于转化（魅惑）态单位的双向跨座位接力：`relay_direction` 中 `0` 表示下游（`seat + 1`）、`1` 表示上游（`seat - 1`，跳过断线/离场空位，1 号位安全离场不判负），`charm_owner_seat` 为触发转化的原座位号（非转化态为 `-1`），`special_phase` 为矿工等单位的地表行走阶段（`1` 表带镐地表行走、`2` 表无镐地表行走，跨座位后不重新掘地）。下车后的雪橇队员以单个步行单位到达。被转化的雪人可以向上游接力。魅惑接力同时保留本体生命上限、催眠时记录的生命和伤害加成，以及防具上限。`relay_armor` 为 `1` 时保留致命接力提供的铁桶。转化态单位在兜底位向左离场时不触发小推车与判负，也不计入清场阻塞或敌方海克斯。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
+房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [SLOTS type1 gauge_bp1 age1 type2 gauge_bp2 age2] [REACTIONS shock_stun shock_vuln shock_cd superconduct_cd overload_cd electrocorrode_cd frost_poison_cd pyro_cd pyro_ticks pyro_carry pyro_source pyro_owner [shock_internal_cd]] [WARD ice fire poison shock] [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]] [CHARM 1 relay_direction charm_owner_seat special_phase body_max hypno_health_percent hypno_damage_percent [helm_max extra_max shield_max relay_armor]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 3 表示雪橇队员已下车，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 32，公网协议版本为 27。可选尾部 `CHARM` 段用于转化（魅惑）态单位的双向跨座位接力：`relay_direction` 中 `0` 表示下游（`seat + 1`）、`1` 表示上游（`seat - 1`，跳过断线/离场空位，1 号位安全离场不判负），`charm_owner_seat` 为触发转化的原座位号（非转化态为 `-1`），`special_phase` 为矿工等单位的地表行走阶段（`1` 表带镐地表行走、`2` 表无镐地表行走，跨座位后不重新掘地）。下车后的雪橇队员以单个步行单位到达。被转化的雪人可以向上游接力。魅惑接力同时保留本体生命上限、催眠时记录的生命和伤害加成，以及防具上限。`relay_armor` 为 `1` 时保留致命接力提供的铁桶。转化态单位在兜底位向左离场时不触发小推车与判负，也不计入清场阻塞或敌方海克斯。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
 
 - `SLOTS` 在任一元素槽有蓄积时传递两个槽位。槽位类型 0–4 依次表示无、冰、火、毒、雷。槽值以万分点表示，取值 1–9999。`age` 是距上次有效涨槽经过的游戏刻，跨草坪后按接收端时钟继续计算衰减。空槽的三个字段均为 0。
 - `BLINDBOX 1 shell_hp sun_egg real_kind real_helm real_extra_helm real_shield real_body_max` 携带壳的剩余生命值和真身信息。`real_body_max` 为正数时，真身破壳后沿用该本体生命上限。为 `0` 时，由破壳所在座位按关卡人数和敌方海克斯计算。真身的防具和其余海克斯状态在破壳时初始化。
@@ -138,13 +138,14 @@
 | `M match_id ICEDAMAGE epoch owner_seat cast_seq cumulative` | 以上游施放标识上报原施放者在本草坪造成的远程寒冰菇伤害。 |
 | `M match_id DAMAGEDONE epoch cumulative` | 失败后提交本地最终伤害并确认统计收尾。 |
 | `M match_id BOSS_DMG seq amount action_seq` | 每座位按序发送，一次只等待一个批次。未确认时重发原序号和原内容。伤害归属最近一次低头，抬头后的持续伤害和在途伤害共用该次剩余额度。下一次低头开始后，旧批次只确认，不扣血。 |
-| `M match_id BOSS_INT action_seq total` | 本座位在本次低头期间累计的反属性打断点数。服务端按座位取最大值再求和。仅在第 2、3 阶段、动作编号匹配且剩余时间大于 3500 毫秒时受理。 |
+| `M match_id BOSS_INT action_seq total` | 本座位在本次低头期间累计的反属性打断点数。服务端按座位取最大值再求和。仅在吐球蓄力、动作编号匹配且剩余时间大于 3500 毫秒时受理正值。总量 0 表示对应编号的滚动球被反制，服务端只对最近吐出的球受理一次，用于重计吐球冷却。 |
 
 僵王关卡在 `SYNC` 中额外下发以下 22 个字段，客户端与房间服务需配套更新。
 
 `BOSS match_id active max_hp hp phase action action_seq action_row action_col is_fire action_remaining_ms hijack_mutator hijack_remaining_ms bg_wave_seq bg_surge_seq ack applied kill_seq kill_offset p1_waves p2_waves p2_surges`
 
 - `active` 与 `is_fire` 为 `0/1`，`phase` 为 `1..=3`，`action` 为 `0..=6`（空闲、低头、放怪、踩踏、蹦极、扔房车、死亡），无阶段变体劫持时 `hijack_mutator` 为 `-`。
+- 低头时，`action_col=0` 沿用吐球动作，`action_col=1` 仅低头，剩余时间到 3500 毫秒即结束，不生成球。起身复用空闲动作和 `action_remaining_ms`，持续 2000 毫秒，转阶段另加 500 毫秒停顿。消息字段数量和顺序保持不变。
 - `ack` 和 `applied` 是本座位最近确认的伤害批次及实际扣血量。只有击杀座位收到非零的 `kill_seq` 和 `kill_offset`，表示致命批次和该批次内扣完剩余生命所需的累计伤害。服务端直接发放一次经验，客户端按命中顺序定位植物，普通 `KILL` 不再给僵王发经验。
 - `p1_waves`、`p2_waves`、`p2_surges` 分别记录第一、第二阶段结束时累计的普通波次序号和第二阶段结束时累计的狂潮序号。未结束的阶段填 0。客户端按序号补齐遗漏波次，死亡后停止补波并等待本地清场完成再发 `CLEAR`。
 

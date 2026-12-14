@@ -298,6 +298,8 @@
   "RELAY_ROOM_COOP_INPUT_REJECTED": "当前无法执行，请重试。",
   "RELAY_ROOM_COOP_VOTE_TITLE": "合作海克斯投票",
   "RELAY_ROOM_COOP_CHOOSE_TITLE": "合作选卡",
+  "RELAY_ROOM_COOP_CHOOSE_CLASSIC": "经典",
+  "RELAY_ROOM_COOP_CHOOSE_EXT": "扩展",
   "RELAY_ROOM_COOP_ERR_EXPIRED": "操作已过期。",
   "RELAY_ROOM_COOP_ERR_COOLDOWN": "黄油雨正在冷却。",
   "RELAY_ROOM_COOP_ERR_NO_TARGET": "该格没有僵尸目标。",
@@ -795,6 +797,12 @@
   "ALMANAC_STAR_TWINSUNFLOWER_ONE": "卡槽冷却缩短 15%",
   "ALMANAC_STAR_TWINSUNFLOWER_TWO": "产阳速度 +12%",
   "ALMANAC_STAR_TWINSUNFLOWER_THREE": "每第 3 轮将其中一颗阳光升级为 50 点，当轮共 75 点。",
+  "ALMANAC_STAR_ICEBERG_LETTUCE_ONE": "速冻续航：冷却时间缩短 15%",
+  "ALMANAC_STAR_ICEBERG_LETTUCE_TWO": "寒雾扩散：范围扩大到周围九格，外圈每跳增加 5% 冰槽并减速 4 秒",
+  "ALMANAC_STAR_ICEBERG_LETTUCE_THREE": "深寒过载：叠冰量增加 40%，雾中叠满冰槽或触发冰系反应时造成 80 点范围冰伤",
+  "ALMANAC_STAR_BLOOMERANG_ONE": "攻击速度 +12%",
+  "ALMANAC_STAR_BLOOMERANG_TWO": "去程和回程各可多命中 1 个目标",
+  "ALMANAC_STAR_BLOOMERANG_THREE": "回程伤害 +50%",
   "ALMANAC_MAGNETSHROOM_DESCRIPTION": "吸走僵尸的金属防具和道具。\n{SHORTLINE}\n{KEYWORD}活动时间：{STAT}白天和夜晚",
   "ALMANAC_COFFEE_DESCRIPTION": "种在合法友方植物上，为其提神 15 秒，攻速与产阳速度 +30%。白天和夜晚均可使用。",
   "ALMANAC_SEASHROOM_DESCRIPTION": "海蘑菇发射近距离孢子。\n{SHORTLINE}\n{KEYWORD}种植位置：{STAT}仅限水路\n{KEYWORD}活动时间：{STAT}白天和夜晚",
@@ -885,5 +893,9 @@
   "OPTIONS_SHARPEN_SAVE_ERROR": "无法保存画面锐化设置。请检查存档目录的写入权限。",
   "OPTIONS_DISPLAY_MODE_BORDERLESS": "显示模式：窗口化全屏",
   "OPTIONS_DISPLAY_MODE_EXCLUSIVE": "显示模式：独占全屏",
-  "OPTIONS_DISPLAY_MODE_WINDOWED": "显示模式：窗口"
+  "OPTIONS_DISPLAY_MODE_WINDOWED": "显示模式：窗口",
+  "ICEBERG_LETTUCE": "冰山莴苣",
+  "ICEBERG_LETTUCE_TOOLTIP": "接触僵尸后释放 1.5 秒寒雾，无视正面护盾。同格每 0.15 秒增加 10% 冰槽并减速 4 秒。",
+  "BLOOMERANG": "回旋镖射手",
+  "BLOOMERANG_TOOLTIP": "回旋花可以迂回攻击行内的最多单个目标，每次两下！\n回旋花十分喜爱与他的朋友树袋熊一同散步，以及在澳洲荒野上收听鲍勃·芭乐的新专辑。"
 }

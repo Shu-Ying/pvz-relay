@@ -44,7 +44,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 | ---: | --- | --- |
 | 1 | PhaseSync | 无，阶段和修订号位于头部 |
 | 2 | PauseSync | `stateVersion:u64` 与 3 B 暂停状态 |
-| 3 | PartnerStarTableSync | 2P → 1P。49 个按植物编号排列的 `u8` 星级，未解锁和无星级植物为 0。开局、重绑及之后每 2 秒发送。支持金币结算、已选海克斯列表和手套状态的客户端分别另发正文为 `room-coins`、`held-augments` 和 `super-glove` 的消息 |
+| 3 | PartnerStarTableSync | 2P → 1P。76 个按植物编号排列的 `u8` 星级，未解锁和无星级植物为 0。开局、重绑及之后每 2 秒发送。支持金币结算、已选海克斯列表和手套状态的客户端分别另发正文为 `room-coins`、`held-augments` 和 `super-glove` 的消息 |
 | 4 | InputCmd | `action:u8` 与下表所列参数 |
 | 5 | InputAck | `result:u8 + stateVersion:u64`，头部带原 `cmdSeq` |
 | 6 | DualHudState | 详见下文。状态变化时限频发送，重绑和切换阶段后重发。`cmdSeq=1` 只发给 2P，`cmdSeq=2` 只发给观战端，`cmdSeq=0` 同时发给两者 |
@@ -120,7 +120,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 1. `stateVersion:u64 + p1Sun:u16 + p2Sun:u16 + butterCooldownTicks:u16 + voteRemainingMs:u32 + voteRevision:u32 + p1Vote:u8 + p2Vote:u8`。未投票为 255。
 2. `optionCount:u8`，接每项 `len:u8 + perkId:bytes[len]`，最多 3 项，每个 ID 最长 64 B。
 3. `slotCount:u8`，最多 11 格。每格为 `slotId:u16 + owner:u8 + displayOrder:u8 + seed:u8 + imitater:u8 + charges:u8 + maxCharges:u8 + price:u16 + cooldownTicks:u16 + cooldownTotalTicks:u16 + slotMachineTicks:u16 + flags:u8 + slotVersion:u32`。空卡、无模仿目标为 255。标志位 0 可买且就绪、1 正在冷却、2 使用老虎机、3 为强制卡、4–5 为星级、6 为天选、7 为老虎机大奖。
-4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池最多 49 个植物编号。
+4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池最多 51 个植物编号，使用 0–48、53 和 75。星级表保留 49–52 和 54–74 的占位。
 5. 可选尾部 `extensions:u8`。按位 0、位 2、位 3、位 4、位 1 的顺序写入存在的字段。位 5 不占额外字节，仅在 2P 声明支持已选海克斯和手套状态时通过私有 HUD 标记 1P 超能手套当前可用。位 0 携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。位 2 携带 `bonusSlotIndex:u8`，指向「万能口袋」追加的槽位。位 3 携带三个按候选顺序排列的 `u16` 刷新价格，0 表示该位置没有可用替换。位 4 携带 `count:u8` 和对应数量的 `definition:u16 + quality:u8 + level:u16`，来自 1P 实际持有的海克斯。位 1 携带 `plantRound:u8 + plantRounds:u8` 和剩余 1–3 个候选植物编号。这时投票索引对应植物。合作端应使用同版本客户端。
 
 海克斯和植物奖励每轮共用一份候选，双方各投一票，20 秒内可改票。同票立即结算，截止后单票胜出，异票随机二选一，零票随机。刷新候选会更新修订号并清空双方投票。战斗卡组由双方分别选卡并确认。

@@ -141,7 +141,7 @@ impl ElementReactions {
             .all(|(&value, max)| value <= max)
             && self.shock_cd_ticks <= 6000
             && self.pyro_accumulator <= 99
-            && (-1..49).contains(&self.pyro_source)
+            && matches!(self.pyro_source, -1..=48 | 53 | 75)
             && (self.pyro_owner == -1 || (1..=4).contains(&self.pyro_owner))
             && (self.has_pyro_dot()
                 || (self.pyro_accumulator == 0 && self.pyro_source == -1 && self.pyro_owner == -1))
@@ -366,7 +366,7 @@ impl ElementState {
             || self.gauge_bp > 10_000
             || self.decay_ticks > 200
             || self.poison_extended_ticks > MAX_POISON_EXTENSION
-            || !(-1..49).contains(&self.trigger_plant)
+            || !matches!(self.trigger_plant, -1..=48 | 53 | 75)
             || self.owner != -1
                 && (self.owner < 1
                     || self.owner > 4
@@ -975,9 +975,9 @@ impl Room {
     }
 
     pub fn gift_card(&mut self, id: GiftId, to: SeatId, card: GiftCard) -> Result<SunDrop, Error> {
-        // Relay seed chooser offers the 48 plants and Imitater.
+        // IDs 49 through 52 are special seeds and cannot be gifted.
         if !(50..=MAX_SUN).contains(&card.cost)
-            || !matches!((card.seed, card.imitater), (0..=47, -1) | (48, 0..=47))
+            || !matches!((card.seed, card.imitater), (0..=47 | 53 | 75, -1) | (48, 0..=47))
             || card.slot_damage > 1000
             || card.chosen.is_some_and(|bonus| bonus > 1000)
             || card.rebate > card.cost - 50

@@ -212,7 +212,11 @@ if ($runnerBuild) {
         Copy-Item -LiteralPath $repoModAssets -Destination $windowsModAssets -Recurse
     }
     $images = New-Item -ItemType Directory -Path (Join-Path $windowsModAssets 'images') -Force
-    Copy-Item -Path (Join-Path $root 'client/assets/mod_assets/images/*.png') -Destination $images.FullName
+    $modSrcDir = Join-Path $root 'assets/mod_assets/images'
+    if (-not (Test-Path -LiteralPath $modSrcDir -PathType Container)) {
+        $modSrcDir = Join-Path $root 'client/assets/mod_assets/images'
+    }
+    Copy-Item -Path (Join-Path $modSrcDir '*.png') -Destination $images.FullName
     $locales = New-Item -ItemType Directory -Path (Join-Path $windowsModAssets 'locales') -Force
     $locale = Join-Path $locales.FullName 'zh-CN.json'
     if (-not (Test-Path -LiteralPath $locale -PathType Leaf)) {
@@ -220,7 +224,11 @@ if ($runnerBuild) {
     }
     $windowsBushAssets = Join-Path $release 'assets'
     $bushDest = New-Item -ItemType Directory -Path (Join-Path $windowsBushAssets 'widescreen_bush') -Force
-    Copy-Item -Path (Join-Path $root 'client/assets/widescreen_bush/*.png') -Destination $bushDest.FullName -Force
+    $bushSrcDir = Join-Path $root 'assets/widescreen_bush'
+    if (-not (Test-Path -LiteralPath $bushSrcDir -PathType Container)) {
+        $bushSrcDir = Join-Path $root 'client/assets/widescreen_bush'
+    }
+    Copy-Item -Path (Join-Path $bushSrcDir '*.png') -Destination $bushDest.FullName -Force
 }
 
 function Assert-ModImages($archive, $prefix) {
@@ -236,7 +244,7 @@ function Assert-ModImages($archive, $prefix) {
         'bush_base.png', 'b3_1.png', 'b3_2.png', 'b3_3.png', 'b3_4.png', 'b3_5.png', 'b3_6.png', 'b3_7.png',
         'b4_1.png', 'b4_2.png', 'b4_3.png', 'leaf.png',
         'nbush_base.png', 'nb3_1.png', 'nb3_2.png', 'nb3_3.png', 'nb3_4.png', 'nb3_5.png', 'nb3_6.png', 'nb3_7.png',
-        'nb4_1.png', 'nb4_2.png', 'nleaf.png'
+        'nb4_1.png', 'nb4_2.png', 'nb4_3.png', 'nleaf.png'
     )
     foreach ($name in $bushAssets) {
         $path = "assets/widescreen_bush/$name"

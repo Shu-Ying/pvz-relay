@@ -46,7 +46,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "30";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "32";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -928,6 +928,8 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
+                let iceberg_enabled = self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
+                let bloom_enabled = self.game_config.int(&["bloomerang", "draft_weight"], 100, 0, 10000) > 0;
                 let member = self.member_mut(seat);
                 let round = round.parse::<u8>().map_err(|_| "INVALID")?;
                 if round == 0 && seeds.is_empty() {
@@ -941,7 +943,7 @@ impl RoomState {
                     let mut preview = Vec::with_capacity(seeds.len());
                     for seed in seeds {
                         let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
-                        if seed > 48 || preview.contains(&seed) {
+                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled)) || preview.contains(&seed) {
                             return Err("INVALID");
                         }
                         preview.push(seed);

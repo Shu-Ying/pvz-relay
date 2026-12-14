@@ -9,6 +9,8 @@
 AGENTS.md
 /docs/lan-relay-handoff.md
 __pycache__/
+*.py[cod]
+*$py.class
 /main.pak
 hd.pak
 hd_override/
@@ -34,3 +36,26 @@ relay-official-servers-cache.*.tmp
 
 # Anonymous match statistics (SQLite and WAL sidecars)
 **/data/stats.db*
+
+ext_plants.pak
+ext_plants/
+*.wav
+*.wem
+*.ogg
+*.reanim
+**/parts_1x/
+**/parts_2x/
+**/bloomerang/**/*.png
+/pack_staging/
+
+# Local script build artifacts
+Tools/Scripts/*.exe
+Tools/Scripts/*.obj
+Tools/Scripts/*.pdb
+Tools/Scripts/*.ilk
+
+# Personal migration and runner deployment scripts
+/Tools/Pack-Migration.bat
+/Tools/Restore-Migration.bat
+/Tools/Scripts/Migrate-Workspace.py
+/Tools/Scripts/Invoke-RunnerRelease.ps1

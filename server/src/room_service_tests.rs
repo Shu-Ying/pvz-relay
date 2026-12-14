@@ -1369,6 +1369,27 @@ fn room_service_delivers_accepted_sun_before_victory() {
 }
 
 #[test]
+fn extension_seed_does_not_reuse_special_or_empty_slots() {
+    use super::v4;
+    assert!(v4::validate_loadout_preview("6", "0,53", "53,49").is_some());
+    assert!(v4::validate_loadout_preview("6", "0,53,75", "53,49,75,49").is_some());
+    let full_pool = (0..=48).chain([53, 75]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+    assert!(v4::validate_loadout_preview("6", &full_pool, "75,49").is_some());
+    assert!(v4::validate_loadout_preview("6", "0,48,75", "48,75").is_none());
+    for id in [49, 50, 51, 52, 54, 74, 76, 255] {
+        assert!(v4::validate_loadout_preview("6", &id.to_string(), &format!("{id},49")).is_none());
+    }
+    assert!(v4::validate_loadout_preview("6", "0,53", "53,53").is_none());
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    assert_eq!(command(&mut room, 1, "M 1 CARDREADY", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CARDREADY", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 53 -1 175", now), "GIFTED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 53 -1\n"));
+}
+
+#[test]
 fn room_service_delivers_cards_once_to_compatible_recipients() {
     let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
@@ -1908,7 +1929,9 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     assert!(boss.apply_damage(2, 2, 1000, 5, &mut rng));
     assert!(boss.apply_damage(2, 3, 1000, 7, &mut rng));
     assert_eq!(boss.head_down_damage, 0);
-    assert!(!boss.interrupt_head(1, 6, 100)); // Phase one
+    boss.action_col = 1;
+    assert!(!boss.interrupt_head(1, 6, 100)); // Plain bend
+    boss.action_col = 0;
     boss.phase = 2;
     assert!(!boss.interrupt_head(1, 5, 100));
     boss.action_remaining_ms = 3500;
@@ -1939,8 +1962,8 @@ fn boss_background_config_survives_delivery() {
     let cfg = GameConfig::parse(source.bytes()).unwrap();
     let mut boss = BossState::new(&cfg, Difficulty::Normal, 1);
     assert_eq!(cfg.value(&["boss_zomboss", "backgroundSpawner", "initialDelaySec"]).unwrap(), 20.0);
-    assert_eq!(boss.config.bg_interval_ms, [15000, 9500, 7500]);
-    assert_eq!(boss.config.surge_interval_ms, [42000, 32000]);
+    assert_eq!(boss.config.bg_interval_ms, [15000, 9500, 6500]);
+    assert_eq!(boss.config.surge_interval_ms, [42000, 28000]);
     assert_eq!(cfg.int(&["boss_zomboss", "backgroundSpawner", "phases", "2", "pool", "5", "weight"], 0, 0, 100), 25);
     let mut rng = rand::rng();
     boss.tick(Duration::from_secs(20), 1, &mut rng);
@@ -1994,8 +2017,8 @@ fn boss_zomboss_receipts_and_phase_transition_trigger_surge() {
     boss.head_down_action_seq = Some(1);
     let dmg = boss.max_hp / 5;
     assert!(boss.apply_damage(1, 1, dmg, 1, &mut rng));
-    assert_eq!(boss.phase, 1);
-    assert_eq!(boss.bg_surge_seq, 0);
+    assert_eq!(boss.phase, 2);
+    assert_eq!(boss.bg_surge_seq, 1);
     boss.action_seq = 2;
     boss.head_down_action_seq = Some(2);
     boss.head_down_damage = 0;
@@ -2015,7 +2038,7 @@ fn boss_zomboss_receipts_and_phase_transition_trigger_surge() {
     boss.head_down_damage = 0;
     assert!(boss.apply_damage(1, 3, dmg, 3, &mut rng));
     assert_eq!(boss.phase, 3);
-    assert_eq!(boss.bg_surge_cooldown_ms, 32000);
+    assert_eq!(boss.bg_surge_cooldown_ms, 28000);
     assert_eq!(boss.phase_ends, [1, 1, 1]);
     let legacy = GameConfig::parse(br#"{"boss_zomboss":{"backgroundSpawner":{"surge":{"periodicIntervalSecInP2P3":27}}}}"#).unwrap();
     assert_eq!(BossState::new(&legacy, Difficulty::Normal, 1).config.surge_interval_ms, [27000, 27000]);
