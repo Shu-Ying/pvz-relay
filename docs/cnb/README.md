@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | GitHub Actions Secrets | `CNB_TRIGGER_TOKEN` | 可触发 `pvz-relay/pvz-releases` 构建的 CNB 访问令牌，权限 `repo-cnb-trigger:rw`。GitHub Release 写入使用工作流自带的 `GITHUB_TOKEN`。 |
 | CNB `env.yml` | `ASSETS_TOKEN` | 可读取私有 `pvz-assets` Git 和 LFS 的令牌。 |
-| CNB `env.yml` | `ASSETS_REF` | `pvz-assets/main` 可达的完整 40 位提交 SHA。保持每个发布标签使用的资源提交一致。 |
+| CNB `env.yml` | `ASSETS_EXT_PLANTS_SHA256` | 可选。留空时自动跟随素材更新。填写后，扩展包必须与该哈希一致。 |
 | CNB `env.yml` | `P12_BASE64` | 现有正式 `pvz-relay-release.p12` 文件的单行 Base64。 |
 | CNB `env.yml` | `P12_STORE_PASS`、`P12_KEY_ALIAS` | PKCS12 密码与签名别名。私钥条目须能用同一密码读取。 |
 | CNB `env.yml` | `EXPECTED_SIGNER_SHA256` | 已发布正式 APK 的签名证书 SHA-256。用 `apksigner verify --print-certs <已发布 APK>` 读取。 |
@@ -128,7 +128,7 @@ systemctl status pvz-update.timer pvz-update.path --no-pager
 
 流水线使用基于 Ubuntu 24.04 的 [Eclipse Temurin 21 JDK Noble 镜像](https://github.com/adoptium/containers/blob/main/21/jdk/ubuntu/noble/Dockerfile)。安装工具前设置 `DEBIAN_FRONTEND=noninteractive` 和 `TZ=Etc/UTC`，先单独安装 `tzdata`。CNB 挂载的 `/etc/localtime` 可能导致安装脚本替换文件时返回 `Device or resource busy`。若安装失败，流水线会删除 `/etc/localtime.dpkg-new`，将当前临时容器的 `tzdata.postinst` 替换为直接返回成功的脚本，再运行 `dpkg --configure -a`。随后用 `apt-mark hold tzdata` 锁定版本，再安装其余依赖。该兜底适用于一次性构建容器，任何 `tzdata` 安装失败都会触发。
 
-1. **发布端**将 `ASSETS_REF` 更新为同时包含两个 PAK 的 `pvz-assets/main` 提交 SHA。流水线按 `main.pak,hd.pak,font.ttf,properties/**` 拉取 LFS 内容，并逐个核对两个 PAK 与提交中 LFS 指针的 SHA-256。缺失、空文件或仍为指针时停止发布。高清资源更新随新版本发布，无需单独的资源标签。
+1. **发布端**将素材推送到 `pvz-assets/main`。每次合包都会获取该分支的最新提交，在日志中输出完整 SHA，并用同一提交拉取 `main.pak,ext_plants.pak,hd.pak,font.ttf,properties/**`。三个 PAK 都必须通过 LFS 指针 SHA-256 校验。即使重试同一发布标签，也会重新获取最新素材。
 2. **流水线**检查 ZIP 完整性，核对 Windows 和签名后 APK 内两个 PAK 的路径、唯一性及 SHA-256，并输出各完整包的字节数。上传时按实际文件大小申请地址，发布后回下载逐字节比对。重试不会覆盖已有附件，已发布旧包的标签请换用新版本。
 3. **Windows 验证端**解压 `pvz-relay-windows-x64-full.zip`，确认根目录的 `pvz-portable.exe`、`main.pak`、`hd.pak` 同级，启动后检查日志中的 `[HD]` 索引。
 4. **Android 验证端**全新安装 `pvz-relay-android-arm64-v8a-full.apk` 并启动。APK 内的 `assets/pvz-game-resources.zip` 及其内部文件均用 `zip -0` 存储。GitHub 构建通过 [Gradle 初始化脚本](../../Tools/Scripts/Release-BareAndroid.init.gradle) 启用内嵌资源模式。首次启动或覆盖升级后客户端自动解压到应用私有目录，并通过 `-resdir` 加载，默认启用高清贴图，无需手动导入。升级时保留已有的 `hd_textures=false` 设置。见[高清贴图说明](../hd-textures.md)。

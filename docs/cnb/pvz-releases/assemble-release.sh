@@ -3,10 +3,10 @@ set -euo pipefail
 umask 022
 export TZ=Etc/UTC LC_ALL=C.UTF-8
 
-: "${RELEASE_TAG:?}" "${SOURCE_SHA:?}" "${ASSETS_REF:?}" "${ASSETS_TOKEN:?}"
+: "${RELEASE_TAG:?}" "${SOURCE_SHA:?}" "${ASSETS_TOKEN:?}"
 : "${P12_BASE64:?}" "${P12_STORE_PASS:?}" "${P12_KEY_ALIAS:?}" "${EXPECTED_SIGNER_SHA256:?}"
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
-[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$ASSETS_REF" =~ ^[0-9a-f]{40}$ ]]
+[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
 version=${RELEASE_TAG#v}
 signer=$(tr -d ':[:space:]' <<< "$EXPECTED_SIGNER_SHA256" | tr 'A-F' 'a-f')
 [[ "$signer" =~ ^[0-9a-f]{64}$ ]]
@@ -54,7 +54,7 @@ fi
 jq -n --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --argjson protocol "$protocol" \
   '{tag:$tag, source_sha:$sha, protocol:$protocol}' > out/debian/release.json
 
-# Disable smudging until the pinned revision is checked out.
+# Fetch main once per run and download only the required LFS objects.
 git init -q "$work/assets"
 git -C "$work/assets" lfs install --local
 git -C "$work/assets" remote add origin https://cnb.cool/pvz-relay/pvz-assets
@@ -63,9 +63,10 @@ git_assets() {
     -c credential.helper= \
     -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=cnb\npassword=%s\n" "$ASSETS_TOKEN"; fi; }; f' "$@"
 }
-git_assets fetch origin main
-git -C "$work/assets" merge-base --is-ancestor "$ASSETS_REF" FETCH_HEAD
-git_assets checkout --detach "$ASSETS_REF"
+git_assets fetch --depth=1 --no-tags origin refs/heads/main
+assets_sha=$(git -C "$work/assets" rev-parse --verify 'FETCH_HEAD^{commit}')
+echo "pvz-assets/main: $assets_sha"
+git_assets checkout --detach "$assets_sha"
 git_assets lfs pull --include='main.pak,ext_plants.pak,hd.pak,font.ttf,properties/**' --exclude='' origin
 unset ASSETS_TOKEN
 ext="$work/assets/ext_plants.pak"
@@ -82,7 +83,7 @@ for pak in main.pak hd.pak ext_plants.pak; do
   expected=$(git -C "$work/assets" show "HEAD:$pak" | sed -n 's/^oid sha256://p')
   if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! -s "$work/assets/$pak" ]] ||
      ! printf '%s  %s\n' "$expected" "$work/assets/$pak" | sha256sum --check; then
-    echo "Missing or invalid LFS object for $pak at $ASSETS_REF" >&2
+    echo "Missing or invalid LFS object for $pak at $assets_sha" >&2
     exit 1
   fi
 done
