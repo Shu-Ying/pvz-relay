@@ -231,5 +231,16 @@ int main(int argc, char** argv)
 		assert(!audio.Accept(99, 2));
 		assert(audio.ResetIfEpochChanged(101));
 		assert(audio.Accept(101, 1));
+
+		SwipeCollectLimiter limiter;
+		assert(limiter.TryAcquire(101, 1000));
+		assert(!limiter.TryAcquire(101, 1020)); // throttled & deduped
+		assert(!limiter.TryAcquire(102, 1020)); // throttled (<50ms)
+		assert(limiter.TryAcquire(102, 1060));  // distinct coin after 50ms
+		assert(!limiter.TryAcquire(101, 1300)); // still within 400ms TTL
+		assert(limiter.TryAcquire(101, 1450));  // re-allowed after 400ms TTL
+		limiter.Reset();
+		assert(limiter.ActiveCount() == 0);
+		assert(limiter.TryAcquire(101, 1460));
 	}
 }

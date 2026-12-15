@@ -1,5 +1,6 @@
 {
   "SHORTCUTS_TITLE": "快捷键",
+  "SHORTCUTS_BUTTON": "快捷键",
   "SHORTCUTS_PRIMARY": "主键",
   "SHORTCUTS_ALTERNATE": "备用键",
   "SHORTCUTS_SLOT": "卡槽 {}",
@@ -904,5 +905,14 @@
   "ICEBERG_LETTUCE": "冰山莴苣",
   "ICEBERG_LETTUCE_TOOLTIP": "接触僵尸后释放 1.5 秒寒雾，无视正面护盾。同格每 0.15 秒增加 10% 冰槽并减速 4 秒。",
   "BLOOMERANG": "回旋镖射手",
-  "BLOOMERANG_TOOLTIP": "回旋花可以迂回攻击行内的最多单个目标，每次两下！\n回旋花十分喜爱与他的朋友树袋熊一同散步，以及在澳洲荒野上收听鲍勃·芭乐的新专辑。"
+  "BLOOMERANG_TOOLTIP": "回旋花可以迂回攻击行内的最多单个目标，每次两下！\n回旋花十分喜爱与他的朋友树袋熊一同散步，以及在澳洲荒野上收听鲍勃·芭乐的新专辑。",
+  "MORE_SETTINGS_TITLE": "更多设置",
+  "MORE_SETTINGS_HEALTH_BARS": "植物与僵尸血量",
+  "MORE_SETTINGS_ELEMENT_TOOLTIP": "元素槽与悬停详情",
+  "MORE_SETTINGS_SWIPE_COLLECT": "滑动收集阳光与钱币",
+  "MORE_SETTINGS_REDUCE_EFFECTS": "高波次特效精简",
+  "MORE_SETTINGS_COOP_CURSOR": "合作显示队友光标",
+  "MORE_SETTINGS_INGAME_CHAT": "显示局内聊天",
+  "MORE_SETTINGS_ON": "开",
+  "MORE_SETTINGS_OFF": "关"
 }
