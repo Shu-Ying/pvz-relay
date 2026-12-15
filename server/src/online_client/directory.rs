@@ -22,6 +22,8 @@ use super::{
     update::{read_body_limited, read_http_head},
 };
 
+#[path="emojis.rs"]
+mod emojis;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_NODES: usize = 32;
 static LAST_GOOD: Mutex<Option<Vec<Endpoint>>> = Mutex::new(None);

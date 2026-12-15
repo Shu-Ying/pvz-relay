@@ -1,0 +1,47 @@
+name: 聊天表情包投稿
+description: 提交新的局内静态/动态表情包（审核通过后自动热更新上线）
+title: "[表情投稿] "
+labels: ["emoji-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        支持 **PNG / JPG / WebP / GIF**（原图 ≤ 5 MB，动图 ≤ 4 秒）。
+        审核通过后系统会自动缩放为 `128×128`（动图自动抽帧压为最多 16 帧横向雪碧图）并热更新至全服。
+
+  - type: input
+    id: emoji_id
+    attributes:
+      label: 表情英文 ID
+      description: 仅允许小写字母、数字和下划线（1~32 字符），例如：peashooter_ok
+      placeholder: peashooter_ok
+    validations:
+      required: true
+
+  - type: input
+    id: label
+    attributes:
+      label: 中文名称
+      description: 显示在表情面板和降级提示中，建议 2~6 个字
+      placeholder: 没问题
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 表情分类
+      options:
+        - tactical
+        - emotion
+    validations:
+      required: true
+
+  - type: textarea
+    id: image
+    attributes:
+      label: 上传表情图片
+      description: 直接将一张 PNG / JPG / WebP / GIF 图片拖拽到下方输入框（仅取第一张）
+      placeholder: 在此粘贴或拖入图片...
+    validations:
+      required: true

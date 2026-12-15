@@ -54,10 +54,10 @@ jobs:
           name=pvz-relay-server-linux-x64
           test "$(od -An -tx1 -N4 "$binary" | tr -d ' ')" = 7f454c46
           install -Dm755 "$binary" "dist/$name"
-          cp server/game_config.json dist/
+          cp server/game_config.json deploy/chat-words.txt dist/
           cd dist
-          sha256sum "$name" game_config.json > SHA256SUMS
-          tar -czf "$name.tar.gz" "$name" game_config.json SHA256SUMS
+          sha256sum "$name" game_config.json chat-words.txt > SHA256SUMS
+          tar -czf "$name.tar.gz" "$name" game_config.json chat-words.txt SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
           name: linux-server-release

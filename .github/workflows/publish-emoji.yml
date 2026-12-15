@@ -1,0 +1,59 @@
+name: Publish Approved Chat Emoji
+
+on:
+  issues:
+    types: [labeled]
+
+jobs:
+  publish:
+    if: >
+      github.event.label.name == 'emoji-approved' &&
+      github.event.sender.login == github.repository_owner &&
+      !contains(github.event.issue.labels.*.name, 'emoji-published')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pillow requests
+
+      - name: Sanitize and push emoji to pvz.diuse.work
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          EMOJI_UPLOAD_URL: https://pvz.diuse.work/internal/pvz/emoji
+          EMOJI_UPLOAD_TOKEN: ${{ secrets.PVZ_EMOJI_UPLOAD_TOKEN }}
+        run: python Tools/Scripts/publish_emoji_from_issue.py
+
+      - name: Mark published and close issue
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['emoji-published']
+            });
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: '表情包已自动清洗并热更新上线，重启游戏即可使用！'
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              state: 'closed'
+            });

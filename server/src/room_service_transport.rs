@@ -43,6 +43,10 @@ pub fn serve(secret: &str, log_location: &Path) -> io::Result<()> {
             "invalid host secret",
         ));
     }
+    let config = std::env::current_exe()?.with_file_name("pvz-relay-server.json");
+    if config.try_exists()? {
+        super::chat::configure(&std::fs::read(&config)?, config.parent().unwrap())?;
+    }
     let service = Arc::new(Service {
         room: Mutex::new(None),
         next_connection: AtomicU64::new(1),

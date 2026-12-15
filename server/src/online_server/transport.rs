@@ -518,6 +518,7 @@ fn dispatch(
             identity,
             avatar,
             player_name_hex,
+            extensions,
         } => {
             let settings = RoomSettings::hosted(
                 capacity,
@@ -527,6 +528,7 @@ fn dispatch(
             )?;
             let token = format!("{:032x}", rand::random::<u128>());
             let profile = MemberProfile {
+                extensions,
                 key: &token,
                 identity: &identity,
                 avatar: &avatar.to_string(),
@@ -543,6 +545,7 @@ fn dispatch(
             identity,
             avatar,
             player_name_hex,
+            extensions,
         } => {
             let token = match resume_token {
                 Some(token)
@@ -554,6 +557,7 @@ fn dispatch(
                 None => format!("{:032x}", rand::random::<u128>()),
             };
             let profile = MemberProfile {
+                extensions,
                 key: &token,
                 identity: &identity,
                 avatar: &avatar.to_string(),
@@ -566,13 +570,14 @@ fn dispatch(
             (room_id, token, member)
         }
         Request::Resume {
+            extensions,
             room_id,
             resume_token,
         } => {
             let member = rooms.attach(
                 &room_id,
                 connection,
-                RoomAdmission::Resume { key: &resume_token },
+                RoomAdmission::Resume { key: &resume_token, extensions },
                 now,
             )?;
             (room_id, resume_token, member)

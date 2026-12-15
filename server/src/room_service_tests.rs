@@ -523,7 +523,7 @@ fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
     assert_eq!(
         room.admit(
             3,
-            super::RoomAdmission::Resume { key: "guest-key" },
+            super::RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" },
             reconnect
         ),
         Ok(())
@@ -564,7 +564,7 @@ fn defeat_animation_survives_a_legacy_member_and_reconnect_before_sync() {
     command(&mut room, 1, "SYNC", now);
     command(&mut room, 2, "SYNC RESULTS ANIM", now);
     room.disconnect(2, now);
-    room.admit(3, super::RoomAdmission::Resume { key: "guest-key" }, now)
+    room.admit(3, super::RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, now)
         .unwrap();
     assert_eq!(
         command(&mut room, 3, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
@@ -578,7 +578,7 @@ fn defeat_animation_survives_a_legacy_member_and_reconnect_before_sync() {
     assert_eq!(command(&mut room, 3, "M 1 DAMAGEDONE 1 10", now), "OK\n");
     let mid = now + Duration::from_millis(5500);
     room.disconnect(3, mid);
-    room.admit(4, super::RoomAdmission::Resume { key: "guest-key" }, mid)
+    room.admit(4, super::RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, mid)
         .unwrap();
     for connection in [1, 4] {
         let snapshot = command(&mut room, connection, "SYNC RESULTS ANIM", mid);
@@ -1382,11 +1382,53 @@ fn extension_seed_does_not_reuse_special_or_empty_slots() {
     assert!(v4::validate_loadout_preview("6", "0,53", "53,53").is_none());
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    room.member_mut(1).extensions = [1, 0];
+    room.member_mut(2).extensions = [1, 0];
     start(&mut room, now, &[2]);
     assert_eq!(command(&mut room, 1, "M 1 CARDREADY", now), "OK\n");
     assert_eq!(command(&mut room, 2, "M 1 CARDREADY", now), "OK\n");
     assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 53 -1 175", now), "GIFTED 1\n");
     assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 53 -1\n"));
+}
+
+#[test]
+fn extensions_are_frozen_per_run_and_checked_on_admission() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.member_mut(1).extensions = [123, 456];
+    room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=123,789"], now).unwrap();
+    assert_eq!(room.shared_extensions(), [123, 0]);
+    start(&mut room, now, &[2]);
+    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 123 0\n"));
+    assert_eq!(command(&mut room, 1, "M 1 CARDREADY", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CARDREADY", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 75 -1 0", now), "REJECT 1\n");
+    assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,456"], now), Err("EXTENSIONS"));
+    room.disconnect(2, now);
+    assert_eq!(room.handshake_v4(4, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "ext=0,0"], now), Err("EXTENSIONS"));
+    room.handshake_v4(5, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "ext=123,456"], now).unwrap();
+    assert!(command(&mut room, 5, "SYNC", now).contains("EXTENSIONS 123 0\n"));
+}
+
+#[test]
+fn missing_partner_pack_excludes_extensions_from_coop() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.member_mut(1).extensions = [123, 456];
+    join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+    assert_eq!(room.shared_extensions(), [0; 2]);
+    for actor in [1, 2] {
+        assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+    assert_eq!(room.shared_extensions(), [0; 2]);
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0\n"));
+    assert_eq!(command(&mut room, 1, "LOADOUT_PREVIEW 1 6 0,53 53,49", now), "ERR INVALID\n");
 }
 
 #[test]
@@ -2454,4 +2496,68 @@ fn stats_leave_timeout_and_full_queue_do_not_change_gameplay() {
             assert_eq!(rx.try_recv().unwrap().result, reason);
         }
     }
+}
+
+#[test]
+fn chat_coop_and_resume() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+    join(&mut room, 3, "guest-key", "guest-id", "-", now).unwrap();
+    for c in [1, 2, 3] {
+        command(&mut room, c, "CHAT SYNC", now);
+    }
+    for c in [1, 2] {
+        command(&mut room, c, "COOP_CAP 1 2", now);
+    }
+    command(&mut room, 1, "COOP_INVITE 2 2", now);
+    command(&mut room, 2, "COOP_REPLY 1 1", now);
+    command(&mut room, 2, "CHAT emoji wave", now);
+    command(&mut room, 1, "CHAT text 6869", now);
+    for c in [1, 2, 3] {
+        let reply = command(&mut room, c, "SYNC", now);
+        assert!(reply.contains("1-2P emoji wave") && reply.contains("1-1P text 6869"));
+        assert!(!command(&mut room, c, "SYNC", now).contains("CHAT_MSG"));
+    }
+    room.disconnect(3, now);
+    room.handshake_v4(4, false, "host-secret",
+        &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key"], now).unwrap();
+    assert_eq!(command(&mut room, 4, "CHAT SYNC", now).matches("CHAT_MSG").count(), 2);
+}
+
+#[test]
+fn chat_limits_and_history() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    let mut send = |s, t| room.chat_command(1, &["CHAT", "text", s], now + Duration::from_secs(t)).unwrap();
+    assert!(send("61", 0).starts_with("CHAT_OK"));
+    assert!(send("62", 1).contains("TEXT 2000"));
+    assert!(send("61", 9).contains("DUPLICATE 1000"));
+    assert!(send("61", 10).starts_with("CHAT_OK"));
+    assert!(room.chat_command(1, &["CHAT", "emoji", "x"], now + Duration::from_secs(10)).unwrap().starts_with("CHAT_OK"));
+    assert!(room.chat_command(1, &["CHAT", "emoji", "y"], now + Duration::from_secs(11)).unwrap().contains("EMOJI 4000"));
+    for i in 0..9 {
+        let cmd = format!("{:02x}", 98+i);
+        assert!(room.chat_command(1, &["CHAT", "text", &cmd], now + Duration::from_secs(13+3*i)).unwrap().starts_with("CHAT_OK"));
+    }
+    assert!(room.chat_command(1, &["CHAT", "emoji", "x"], now + Duration::from_secs(41)).unwrap().contains("WINDOW"));
+    for i in 0..50 {
+        assert!(room.chat_command(1, &["CHAT", "emoji", "x"], now + Duration::from_secs(120+5*i)).unwrap().starts_with("CHAT_OK"));
+    }
+    assert_eq!(room.chat_history.len(), 50);
+    assert!(room.chat_command(1, &["CHAT","SYNC"], now).unwrap().contains("CHAT_MSG 13 "));
+}
+
+#[test]
+fn chat_masks_and_mutes_without_broadcasting_blocked_messages() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    assert!(command(&mut room, 1, "CHAT text 462e5520434b", now).starts_with("CHAT_OK"));
+    for _ in 0..2 {
+        assert_eq!(command(&mut room, 1, "CHAT text e4bba3e5bc80e58f91e7a5a8", now),
+            "CHAT_REJECTED BLOCKED 0\n");
+    }
+    assert_eq!(command(&mut room, 1, "CHAT text e4bba3e5bc80e58f91e7a5a8", now),
+        "CHAT_REJECTED MUTED 60000\n");
+    assert!(command(&mut room, 1, "CHAT emoji a", now).contains("MUTED"));
+    let history = command(&mut room, 1, "CHAT SYNC", now);
+    assert_eq!(history.matches("CHAT_MSG").count(), 1);
+    assert!(history.contains("text 2a2a2a "));
 }

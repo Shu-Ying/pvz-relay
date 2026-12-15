@@ -13,6 +13,8 @@ const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct FileSettings {
+    chat_words: Option<PathBuf>,
+    chat_threshold: u32,
     bind: SocketAddr,
     max_rooms: usize,
     server_password: Option<String>,
@@ -33,6 +35,8 @@ struct FileSettings {
 impl Default for FileSettings {
     fn default() -> Self {
         Self {
+            chat_words: None,
+            chat_threshold: 3,
             bind: ([127, 0, 0, 1], 8765).into(),
             max_rooms: MAX_HOSTED_ROOMS,
             server_password: None,
@@ -70,7 +74,11 @@ impl Settings {
         let exe = env::current_exe()?;
         let path = exe.with_file_name(FILE_NAME);
         fs::read(&path)
-            .and_then(|contents| Self::parse(&contents))
+            .and_then(|contents| {
+                let config = Self::parse(&contents)?;
+                crate::room_service::chat::configure(&contents, exe.parent().unwrap())?;
+                Ok(config)
+            })
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     }
 
@@ -83,6 +91,9 @@ impl Settings {
                 error.column()
             ))
         })?;
+        if settings.chat_threshold == 0 || settings.chat_words.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+            return Err(invalid("invalid chat settings"));
+        }
         if settings.bind.port() == 0 {
             return Err(invalid("bind port must be nonzero"));
         }

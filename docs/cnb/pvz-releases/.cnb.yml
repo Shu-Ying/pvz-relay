@@ -30,6 +30,7 @@ main:
         - name: Assemble and verify complete packages
           imports:
             - https://cnb.cool/pvz-relay/pvz-secrets/-/blob/main/env.yml
+          # ASSETS_REF pins all packs. Optional ASSETS_EXT_PLANTS_SHA256 comes from env.yml.
           script: bash assemble-release.sh
         - name: Create or update the CNB Release record
           type: git:release

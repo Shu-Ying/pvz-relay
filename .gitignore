@@ -59,3 +59,5 @@ Tools/Scripts/*.ilk
 /Tools/Restore-Migration.bat
 /Tools/Scripts/Migrate-Workspace.py
 /Tools/Scripts/Invoke-RunnerRelease.ps1
+
+assets/chat_emojis/

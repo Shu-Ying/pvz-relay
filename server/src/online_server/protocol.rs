@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::room_service::{HostedListing, RoomError};
 
-pub(super) const VERSION: u32 = 27;
+pub(super) const VERSION: u32 = 28;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -13,6 +13,8 @@ pub(super) enum Request {
     },
     List,
     Create {
+        #[serde(default)]
+        extensions: [u64; 2],
         capacity: usize,
         difficulty: u8,
         name_hex: String,
@@ -22,6 +24,8 @@ pub(super) enum Request {
         player_name_hex: String,
     },
     Join {
+        #[serde(default)]
+        extensions: [u64; 2],
         room_id: String,
         #[serde(default)]
         watch: bool,
@@ -32,6 +36,8 @@ pub(super) enum Request {
         player_name_hex: String,
     },
     Resume {
+        #[serde(default)]
+        extensions: [u64; 2],
         room_id: String,
         resume_token: String,
     },

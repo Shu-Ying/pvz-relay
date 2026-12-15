@@ -8,12 +8,14 @@ fn admitted_members_use_the_same_room_commands_without_a_listener() {
     let settings = RoomSettings::parse(&["2", "1", "27015", "526f6f6d", "7077"]).unwrap();
     let mut room = RoomState::new("shared-room".into(), settings, now);
     let host = MemberProfile {
+        extensions: [0; 2],
         key: "host-key",
         identity: "host-id",
         avatar: "0",
         name_hex: "486f7374",
     };
     let guest = MemberProfile {
+        extensions: [0; 2],
         key: "guest-key",
         identity: "guest-id",
         avatar: "1",
@@ -44,7 +46,7 @@ fn admitted_members_use_the_same_room_commands_without_a_listener() {
     assert_eq!(room.command(2, &["START"], now), "ERR NOT_HOST\n");
     assert_eq!(room.command(2, &["READY", "1"], now), "OK\n");
     room.disconnect(2, now);
-    room.admit(3, RoomAdmission::Resume { key: guest.key }, now)
+    room.admit(3, RoomAdmission::Resume { extensions: [0; 2], key: guest.key }, now)
         .unwrap();
     room.disconnect(2, now);
     assert_eq!(room.command(3, &["PING"], now), "PONG\n");

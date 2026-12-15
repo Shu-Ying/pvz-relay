@@ -36,7 +36,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 27;
+pub(super) const VERSION: u32 = 28;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
@@ -62,6 +62,7 @@ pub(super) enum Request<'a> {
     },
     List,
     Create {
+        extensions: [u64; 2],
         capacity: usize,
         difficulty: u8,
         name_hex: &'a str,
@@ -71,6 +72,7 @@ pub(super) enum Request<'a> {
         player_name_hex: &'a str,
     },
     Join {
+        extensions: [u64; 2],
         room_id: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         watch: Option<bool>,
@@ -82,6 +84,7 @@ pub(super) enum Request<'a> {
         player_name_hex: &'a str,
     },
     Resume {
+        extensions: [u64; 2],
         room_id: &'a str,
         resume_token: &'a str,
     },
@@ -515,12 +518,16 @@ pub(super) fn valid_token(token: &str) -> bool {
 }
 
 pub(super) async fn get_json(endpoint: &Url) -> Result<BufReader<Socket>, Code> {
+    get_resource(endpoint, "application/json").await
+}
+
+pub(super) async fn get_resource(endpoint: &Url, accept: &str) -> Result<BufReader<Socket>, Code> {
     let mut socket = timeout(Duration::from_secs(3), connect(endpoint))
         .await
         .map_err(|_| TIMEOUT)??;
     let authority = &endpoint[Position::BeforeHost..Position::AfterPort];
     let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {authority}\r\nAccept: {accept}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         endpoint.path()
     );
     socket

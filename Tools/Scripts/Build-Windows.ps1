@@ -133,9 +133,16 @@ foreach ($name in $requiredBushAssets) {
 }
 
 if ($Configuration -eq 'Release') {
+    if (-not $UsePreparedResources) {
+        $plantPack = Join-Path $root 'local\zh-CN\ext_plants.pak'
+        if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
+            Copy-Item -LiteralPath $plantPack -Destination $outputDir -Force
+        }
+    }
     Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force
 }
 if ($Configuration -eq 'Release' -and !$ClientOnly) {
+    Copy-Item -LiteralPath (Join-Path $root 'deploy\chat-words.txt') -Destination $outputDir -Force
     $previousRustFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
     $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
     try {

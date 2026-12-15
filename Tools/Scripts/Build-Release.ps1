@@ -49,15 +49,26 @@ if ($bundleHdTextures) {
     $hdGradleOption = @('-PpvzIncludeHdTextures=true')
 }
 
+$plantFile = $null
+$plantPack = Join-Path $resourceDir 'ext_plants.pak'
+if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
+    $plantFile = Get-Item -LiteralPath $plantPack
+    if ($plantFile.Length -eq 0) { throw "Empty plant pack: $plantPack" }
+    $windowsResources += $plantPack
+}
+
 $release = if ($runnerBuild) { $StagingDirectory } else { Join-Path $root 'release' }
 $resourcesName = "zh-CN-$version.zip"
 $resourcesZip = Join-Path $release $resourcesName
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Assert-BundledResources($archive, $packageName) {
+function Assert-BundledResources($archive, $packageName, [switch]$WindowsPackage) {
     $entries = [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::Ordinal)
     foreach ($entry in $archive.Entries) {
         $entries[$entry.FullName.Replace('\', '/')] = $entry.Length
+    }
+    if ($WindowsPackage -and $plantFile -and $entries['ext_plants.pak'] -ne $plantFile.Length) {
+        throw "$packageName is missing or has an incomplete ext_plants.pak"
     }
     foreach ($file in $resourceFiles) {
         $relativePath = $file.FullName.Substring($resourceDir.Length + 1).Replace('\', '/')
@@ -74,7 +85,7 @@ if (-not $WindowsOnly -and -not $runnerBuild) {
         Compress-Archive -LiteralPath $windowsResources -DestinationPath $temporaryResourcesZip
         $resourcesArchive = [IO.Compression.ZipFile]::OpenRead($temporaryResourcesZip)
         try {
-            Assert-BundledResources $resourcesArchive $resourcesName
+            Assert-BundledResources $resourcesArchive $resourcesName -WindowsPackage
         } finally {
             $resourcesArchive.Dispose()
         }
@@ -160,6 +171,7 @@ if (-not $WindowsOnly) {
                 '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz')
         }
         & $gradle ':app:assembleRelease' '--max-workers=2' '--no-daemon' '--no-configuration-cache' `
+            '--init-script' (Join-Path $PSScriptRoot 'Bundle-AndroidAssets.init.gradle') `
             '-PusePrebuiltLibs=false' "-PpvzGameResources=$resourceDir" @hdGradleOption @runnerGradleOptions
         if ($LASTEXITCODE -ne 0) {
             throw "Android build failed with exit code $LASTEXITCODE."
@@ -172,14 +184,15 @@ if (-not $WindowsOnly) {
 }
 
 $server = Join-Path $windows 'pvz-relay-server.exe'
+$chatWords = Join-Path $windows 'chat-words.txt'
 $windowsFiles = @(
     (Join-Path $windows 'pvz-portable.exe')
     (Join-Path $windows 'pvz-relay-prototype.exe')
     (Join-Path $windows 'game_config.json')
 )
-foreach ($file in ($windowsFiles + @($server))) {
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-        throw "Expected build output is missing: $file"
+foreach ($file in ($windowsFiles + @($server, $chatWords))) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+        throw "Expected build output is missing or empty: $file"
     }
 }
 
@@ -256,7 +269,7 @@ function Assert-ModImages($archive, $prefix) {
 }
 
 if (-not $WindowsOnly) {
-    $apk = Join-Path $android 'app\build\outputs\apk\release\app-release.apk'
+    $apk = & (Join-Path $PSScriptRoot 'Get-ReleaseApk.ps1') -Android $android -ResourceDir $resourceDir
     [xml]$appStrings = Get-Content -LiteralPath (Join-Path $android 'app\src\main\res\values\strings.xml') -Raw -Encoding UTF8
     $appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
     $androidName = "$appName.apk"
@@ -301,7 +314,7 @@ try {
     }
     $windowsPackage = [IO.Compression.ZipFile]::OpenRead($temporaryZip)
     try {
-        Assert-BundledResources $windowsPackage $windowsName
+        Assert-BundledResources $windowsPackage $windowsName -WindowsPackage
         Assert-ModImages $windowsPackage ''
     } finally {
         $windowsPackage.Dispose()
@@ -310,6 +323,7 @@ try {
     if (-not $WindowsOnly) {
         Copy-Item -LiteralPath $apk -Destination (Join-Path $release $androidName) -Force
     }
+    Copy-Item -LiteralPath $chatWords -Destination $release -Force
     Copy-Item -LiteralPath $server -Destination (Join-Path $release $serverName) -Force
     if ($buildLinuxServer) {
         Copy-Item -LiteralPath $linuxServer -Destination (Join-Path $release $linuxServerName) -Force

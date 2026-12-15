@@ -12,6 +12,8 @@ use crate::stage::{
 };
 #[path = "room_service_enemy_hex.rs"]
 mod enemy_hex;
+#[path = "room_chat.rs"]
+pub(crate) mod chat;
 
 use crate::stage_mutator::{StageMutatorEntry, StageMutators, valid_id};
 
@@ -46,7 +48,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "32";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "33";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -186,7 +188,31 @@ impl PlayerProgress {
     }
 }
 
+// Wire order is fixed by seed ID (53, 75). Zero means unavailable.
+type Extensions = [u64; 2];
+
+pub(crate) fn split_extensions<'a, 'b>(parts: &'a [&'b str]) -> Result<(Extensions, &'a [&'b str]), RoomError> {
+    let Some((field, rest)) = parts.split_last() else { return Ok(([0; 2], parts)) };
+    let Some(text) = field.strip_prefix("ext=") else { return Ok(([0; 2], parts)) };
+    let (a, b) = text.split_once(',').ok_or("INVALID")?;
+    let versions = [a.parse().map_err(|_| "INVALID")?, b.parse().map_err(|_| "INVALID")?];
+    Ok((versions, rest))
+}
+
+fn supports_extensions(local: Extensions, required: Extensions) -> bool {
+    required.iter().zip(local).all(|(&want, have)| want == 0 || want == have)
+}
+
+fn allowed_seed(extensions: Extensions, seed: u8) -> bool {
+    match seed {
+        53 => extensions[0] != 0,
+        75 => extensions[1] != 0,
+        _ => seed <= 49,
+    }
+}
+
 struct Member {
+    extensions: Extensions,
     partner: Option<Box<Member>>,
     observer_origin: Option<usize>,
     // Batches use the match number in the high 32 bits. Pairing retires all earlier matches.
@@ -275,6 +301,7 @@ struct SeatStage {
 }
 
 struct RunState {
+    extensions: Extensions,
     stages: Vec<StageConfig>,
     active_enemy_hexes: Vec<&'static str>,
     enemy_hex_vote: Option<enemy_hex::EnemyHexVote>,
@@ -347,6 +374,7 @@ impl Member {
 
 #[derive(Clone, Copy)]
 pub struct MemberProfile<'a> {
+    pub extensions: [u64; 2],
     pub key: &'a str,
     pub identity: &'a str,
     pub avatar: &'a str,
@@ -361,6 +389,7 @@ pub enum RoomAdmission<'a> {
     },
     Watch { profile: MemberProfile<'a>, password_hex: &'a str },
     Resume {
+        extensions: [u64; 2],
         key: &'a str,
     },
 }
@@ -379,6 +408,8 @@ pub(crate) struct HostedListing {
 }
 
 pub struct RoomState {
+    chat_history: std::collections::VecDeque<chat::ChatMessage>,
+    chat: chat::Channel,
     pub game_config: std::sync::Arc<crate::game_config::GameConfig>,
     id: String,
     host_deadline: Instant,
@@ -476,6 +507,8 @@ impl RoomState {
             .take(settings.capacity)
             .collect();
         let mut room = Self {
+            chat_history: Default::default(),
+            chat: Default::default(),
             id,
             lightning_night: LightningNightSettings::from_config(&game_config),
             game_config,
@@ -616,7 +649,25 @@ impl RoomState {
     ) -> Result<(), RoomError> {
         self.tick(now);
         self.ensure_open()?;
+        let extensions = match &admission {
+            RoomAdmission::Host(p) | RoomAdmission::Join { profile: p, .. }
+            | RoomAdmission::Watch { profile: p, .. } => p.extensions,
+            RoomAdmission::Resume { extensions, .. } => *extensions,
+        };
+        if self.run.as_ref().is_some_and(|run| !supports_extensions(extensions, run.extensions)) {
+            return Err("EXTENSIONS");
+        }
         let result = self.attach_member(connection, admission, now);
+        if result.is_ok() {
+            // Rejoining in the lobby may change the next run's intersection.
+            if let Some(seat) = self.connection_seat(connection) {
+                self.member_mut(seat).extensions = extensions;
+            } else if let Some(seat) = self.partner_connection_seat(connection) {
+                self.member_mut(seat).partner.as_mut().unwrap().extensions = extensions;
+            } else if let Some(index) = self.observer_connection(connection) {
+                self.observers[index].as_mut().unwrap().extensions = extensions;
+            }
+        }
         self.update_coop(now);
         result
     }
@@ -695,7 +746,7 @@ impl RoomState {
                 *vacant = Some(prepare_member(profile, false, connection, now)?);
             }
             RoomAdmission::Watch { profile, password_hex } => self.admit_observer(connection, profile, password_hex, now)?,
-            RoomAdmission::Resume { key } => {
+            RoomAdmission::Resume { key, .. } => {
                 if self.kicked_keys.contains_key(key) {
                     return Err("KICKED");
                 }
@@ -758,6 +809,7 @@ impl RoomState {
             return Err("VERSION");
         }
         let host = member.host;
+        let extensions = self.run.as_ref().map_or([0; 2], |run| run.extensions);
         match command {
             RoomCommand::Ping => return Ok("PONG\n".into()),
             RoomCommand::Sync(results, defeat_scene) => {
@@ -928,8 +980,8 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
-                let iceberg_enabled = self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
-                let bloom_enabled = self.game_config.int(&["bloomerang", "draft_weight"], 100, 0, 10000) > 0;
+                let iceberg_enabled = extensions[1] != 0 && self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
+                let bloom_enabled = extensions[0] != 0 && self.game_config.int(&["bloomerang", "draft_weight"], 100, 0, 10000) > 0;
                 let member = self.member_mut(seat);
                 let round = round.parse::<u8>().map_err(|_| "INVALID")?;
                 if round == 0 && seeds.is_empty() {
@@ -957,6 +1009,9 @@ impl RoomState {
                     return Err("STARTED");
                 }
                 let preview = v4::validate_loadout_preview(slots, pool, picked).ok_or("INVALID")?;
+                if pool.split(',').filter_map(|s| s.parse::<u8>().ok()).any(|s| !allowed_seed(extensions, s)) {
+                    return Err("INVALID");
+                }
                 let member = self.member_mut(seat);
                 member.plant_preview = None;
                 member.loadout_preview = Some(preview);
@@ -1320,7 +1375,7 @@ impl RoomState {
                             chosen: Some(chosen.parse().map_err(|_| "INVALID")?),
                             rebate: rebate.parse().map_err(|_| "INVALID")?,
                         };
-                        let response = if combat_room.gift_card(id, to.parse().map_err(|_| "INVALID")?, card).is_ok() { "GIFTED" } else { "REJECT" };
+                        let response = if allowed_seed(extensions, card.seed) && combat_room.gift_card(id, to.parse().map_err(|_| "INVALID")?, card).is_ok() { "GIFTED" } else { "REJECT" };
                         format!("{response} {}\n", id.sequence)
                     }
                     ["GIFTCARD", sequence, to, seed, imitater, cost]
@@ -1349,7 +1404,7 @@ impl RoomState {
                             rebate: 0,
                         };
                         let id = GiftId { seat, sequence };
-                        if combat_room.gift_card(id, to, card).is_ok() {
+                        if allowed_seed(extensions, card.seed) && combat_room.gift_card(id, to, card).is_ok() {
                             format!("GIFTED {sequence}\n")
                         } else {
                             format!("REJECT {sequence}\n")
@@ -1423,6 +1478,20 @@ impl RoomState {
         Ok(())
     }
 
+    fn shared_extensions(&self) -> Extensions {
+        let mut players = self.members.iter().flatten().flat_map(|m| {
+            std::iter::once(m).chain(m.partner.as_deref().filter(|p| !p.coop_departed))
+        });
+        let Some(first) = players.next() else { return [0; 2] };
+        let mut common = first.extensions;
+        for player in players {
+            for (version, other) in common.iter_mut().zip(player.extensions) {
+                if *version != other { *version = 0; }
+            }
+        }
+        common
+    }
+
     fn start(&mut self, now: Instant) -> Result<(), RoomError> {
         if self.members.iter().flatten().any(|member| {
             member.partner.as_ref().is_some_and(|partner| {
@@ -1471,6 +1540,7 @@ impl RoomState {
             )));
         }
         self.run = Some(RunState {
+            extensions: self.shared_extensions(),
             stages,
             active_enemy_hexes: Vec::new(),
             enemy_hex_vote: None,
@@ -2236,7 +2306,9 @@ impl RoomState {
     pub(crate) fn spectate_attendance(&self) -> Option<(u64, [Option<u64>; VIEWER_SEATS])> {
         (self.phase == Phase::Playing).then(|| {
             let players = std::array::from_fn(|index| {
-                self.viewer_member(index).and_then(|member| member.connection)
+                self.viewer_member(index)
+                    .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(m.extensions, r.extensions)))
+                    .and_then(|member| member.connection)
             });
             (self.match_id, players)
         })
@@ -2283,6 +2355,7 @@ impl RoomState {
     }
 
     pub fn disconnect(&mut self, connection: u64, now: Instant) {
+        self.chat.detach(connection);
         self.kicked_connections.remove(&connection);
         if let Some(seat) = self.connection_seat(connection) {
             self.mark_offline(seat, now);
@@ -2656,6 +2729,7 @@ fn prepare_member(
     now: Instant,
 ) -> Result<Member, RoomError> {
     let MemberProfile {
+        extensions,
         key,
         identity,
         avatar,
@@ -2667,6 +2741,7 @@ fn prepare_member(
     let avatar = parse_avatar(avatar)?;
     validate_hex(name_hex, MAX_NAME_BYTES, false)?;
     Ok(Member {
+        extensions,
         partner: None,
         observer_origin: None,
         last_coin_transfer: 0,

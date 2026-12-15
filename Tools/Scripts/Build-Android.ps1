@@ -59,7 +59,8 @@ if ($rustTargets -notcontains 'aarch64-linux-android') {
     throw 'Install the Rust target with: rustup target add aarch64-linux-android'
 }
 
-$gradleArgs = @(':app:assembleRelease', '--max-workers=2', '--no-daemon', '--no-configuration-cache',
+$gradleArgs = @(':app:assembleRelease', '--init-script', (Join-Path $PSScriptRoot 'Bundle-AndroidAssets.init.gradle'),
+    '--max-workers=2', '--no-daemon', '--no-configuration-cache',
     '-PusePrebuiltLibs=false', "-PpvzGameResources=$resourceDir")
 if ($IncludeHdTextures) {
     $gradleArgs += '-PpvzIncludeHdTextures=true'
@@ -80,16 +81,7 @@ try {
     Pop-Location
 }
 
-$apkDir = Join-Path $android 'app\build\outputs\apk\release'
-$metadata = Get-Content -LiteralPath (Join-Path $apkDir 'output-metadata.json') -Raw | ConvertFrom-Json
-$expectedId = 'io.github.shuying.pvzrelay'
-if ($metadata.applicationId -ne $expectedId -or @($metadata.elements).Count -ne 1) {
-    throw "Expected one APK for $expectedId in $apkDir."
-}
-$apk = Join-Path $apkDir $metadata.elements[0].outputFile
-if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) {
-    throw "Expected APK is missing: $apk"
-}
+$apk = & (Join-Path $PSScriptRoot 'Get-ReleaseApk.ps1') -Android $android -ResourceDir $resourceDir
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $package = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
@@ -106,4 +98,4 @@ New-Item -Path $releaseDir -ItemType Directory -Force | Out-Null
 $appName = $appStrings.SelectSingleNode('/resources/string[@name="app_name"]').InnerText
 $outputApk = Join-Path $releaseDir "$appName.apk"
 Copy-Item -LiteralPath $apk -Destination $outputApk -Force
-Write-Host "Android APK ($expectedId): $outputApk"
+Write-Host "Android APK: $outputApk"

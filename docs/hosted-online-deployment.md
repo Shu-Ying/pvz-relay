@@ -69,7 +69,7 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 .\pvz-relay-server.exe
 ```
 
-切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=26`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=28`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
 ## Debian 12 systemd 部署
 
@@ -167,13 +167,15 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 | `type` | 字段和响应 |
 | --- | --- |
-| `hello` | `protocol_version: 26`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
+| `hello` | `protocol_version: 28`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
 | `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
 | `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
 | `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
 | `resume` | `room_id`、`resume_token`。成功返回 `joined` 和房间锁定的 `config_hash`，保留原席位及凭证，旧连接被关闭。每条新连接先完成 `hello`。 |
 | `command` | `line` 为一条不带换行的对局命令，例如 `SYNC`、`READY 1` 或 `LEAVE`。返回 `command` 和 `text`。命令错误沿用 `ERR code`。公网 `ROOM` 行从 [局域网对局顺序](../protocol/relay.md) 中去掉 `port` 字段，`CONFIG` 为 `CONFIG capacity difficulty name_hex password_hex`。公网通过 `LEAVE` 离开房间。 |
 | `spectate_ticket` | `match_id` 必须是成员当前正在玩的对局。成功返回 `spectate_ticket` 和字符串 `ticket`。关闭观战时返回 `SPECTATE_DISABLED`。 |
+
+`create`、`join`（含观战）和 `resume` 均携带 `extensions`，按植物编号 53、75 传入两个无符号 64 位整数。省略时按 `[0,0]` 处理。开局交集、观战和重连校验与[局域网握手](../protocol/relay.md)一致。
 
 `*_hex` 是 UTF-8 的小写十六进制编码。房间口令省略或设为 `-` 表示无口令。`identity` 是安装标识，使用 1–128 个 ASCII 字母、数字、连字符或下划线，`avatar` 为 0–4。JSON 层失败返回 `{"type":"error","code":"..."}`，例如 `SERVER_PASSWORD`、`VERSION`、`SERVER_FULL`、`FULL` 或 `SESSION`。恢复凭证仅用于原服务器和房间，应避免复制到日志或邀请文本。
 
@@ -196,9 +198,9 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
 
 ```json
-{"type":"hello","protocol_version":26,"server_password":"replace-this-password"}
-{"type":"create","capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
-{"type":"join","room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
+{"type":"hello","protocol_version":28,"server_password":"replace-this-password"}
+{"type":"create","extensions":[0,0],"capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
+{"type":"join","extensions":[0,0],"room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
 {"type":"command","line":"SYNC"}
 ```
 

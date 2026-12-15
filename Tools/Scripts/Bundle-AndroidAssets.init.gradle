@@ -1,0 +1,25 @@
+// Keep optional plant data outside pvz-game-resources.zip, as expected by GameLaunchActivity.
+abstract class RelayPlantAssets extends Sync {
+    @OutputDirectory
+    abstract DirectoryProperty getAssetsDirectory()
+}
+
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        def components = project.extensions.getByName('androidComponents')
+        components.finalizeDsl { android ->
+            android.androidResources.ignoreAssetsPatterns.add('chat_emojis')
+        }
+        def resources = project.providers.gradleProperty('pvzGameResources').orNull
+        if (!resources) return
+        def pack = new File(resources, 'ext_plants.pak')
+        if (!pack.isFile()) return
+        components.onVariants(components.selector().all()) { variant ->
+            def plants = project.tasks.register("bundle${variant.name.capitalize()}RelayPlants", RelayPlantAssets) {
+                from(pack)
+                into(assetsDirectory)
+            }
+            variant.sources.assets.addGeneratedSourceDirectory(plants) { it.assetsDirectory }
+        }
+    }
+}

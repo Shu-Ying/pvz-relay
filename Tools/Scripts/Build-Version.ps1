@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$Version)
 
 $ErrorActionPreference = 'Stop'
@@ -31,14 +31,17 @@ $scratchParent = Join-Path $root 'build'
 $scratch = Join-Path $scratchParent "version-$runId"
 $outputParent = Join-Path $root "release\version-builds\$Version"
 $output = Join-Path $outputParent $runId
-$previousPath = $env:Path
+$previousFontPython = $env:PVZ_RELAY_FONT_PYTHON
 $previousAndroidVcpkg = $env:ANDROID_VCPKG_ROOT
 $previousLinuxTools = $env:PVZ_RELAY_LINUX_TOOLS
 $previousSigningProperties = $env:PVZ_RELAY_SIGNING_PROPERTIES
 
 New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
-    Copy-SourceFiles $root $scratch @('Tools', 'config', 'server', 'LICENSE', 'COPYING')
+    Copy-SourceFiles $root $scratch @(
+        'Tools', 'config', 'server', 'LICENSE', 'COPYING',
+        'deploy/chat-words.txt', 'assets/mod_assets', 'assets/widescreen_bush'
+    )
     $stagedClient = Join-Path $scratch 'client'
     Copy-SourceFiles $client $stagedClient @('.')
     # CMake queries the original commit metadata through this read-only Git pointer.
@@ -57,9 +60,9 @@ try {
             Copy-Item -LiteralPath $migratedFont -Destination (Join-Path $stagedLocal.FullName 'zh-CN-font.ttf')
         }
     }
-    $fontTools = Join-Path $local 'font-tools\Scripts'
-    if (Test-Path -LiteralPath (Join-Path $fontTools 'python.exe') -PathType Leaf) {
-        $env:Path = "$fontTools;$previousPath"
+    # The temporary source tree shares the original interpreter only for font generation.
+    if (-not $previousFontPython) {
+        $env:PVZ_RELAY_FONT_PYTHON = Join-Path $local 'font-tools\Scripts\python.exe'
     }
 
     $android = Join-Path $client 'android'
@@ -86,7 +89,7 @@ try {
     Move-Item -LiteralPath $packages -Destination $output
     Write-Host "Version $Version output: $output"
 } finally {
-    $env:Path = $previousPath
+    $env:PVZ_RELAY_FONT_PYTHON = $previousFontPython
     $env:ANDROID_VCPKG_ROOT = $previousAndroidVcpkg
     $env:PVZ_RELAY_LINUX_TOOLS = $previousLinuxTools
     $env:PVZ_RELAY_SIGNING_PROPERTIES = $previousSigningProperties

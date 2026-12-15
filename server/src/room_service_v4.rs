@@ -196,12 +196,14 @@ impl RoomState {
         if *requested != self.id && (!matches!(*mode, "JOIN" | "WATCH") || *requested != "-") {
             return Err("NOT_FOUND");
         }
+        let (extensions, rest) = super::split_extensions(rest)?;
         let admission = match (*mode, rest) {
             ("HOST", [secret, key, identity, avatar, name_hex]) => {
                 if !local || *secret != host_secret {
                     return Err("NOT_HOST");
                 }
                 RoomAdmission::Host(MemberProfile {
+                    extensions,
                     key,
                     identity,
                     avatar,
@@ -210,6 +212,7 @@ impl RoomState {
             }
             ("JOIN", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Join {
                 profile: MemberProfile {
+                    extensions,
                     key,
                     identity,
                     avatar,
@@ -218,10 +221,10 @@ impl RoomState {
                 password_hex,
             },
             ("WATCH", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Watch {
-                profile: MemberProfile { key, identity, avatar, name_hex },
+                profile: MemberProfile { extensions, key, identity, avatar, name_hex },
                 password_hex,
             },
-            ("RESUME", [key]) => RoomAdmission::Resume { key },
+            ("RESUME", [key]) => RoomAdmission::Resume { key, extensions },
             _ => return Err("COMMAND"),
         };
         self.admit(connection, admission, now)
@@ -261,7 +264,9 @@ impl RoomState {
         if let Some(seat) = side {
             self.member_mut(seat).partner.as_mut().unwrap().last_traffic = now;
         }
-        let reply = if self.phase != Phase::Closed && let ["COOP_COINS_SAVED", batch] = parts {
+        let reply = if self.phase != Phase::Closed && parts.first() == Some(&"CHAT") {
+            self.chat_command(connection, parts, now)
+        } else if self.phase != Phase::Closed && let ["COOP_COINS_SAVED", batch] = parts {
             let viewer = if let Some(seat) = side {
                 self.member_mut(seat).partner.as_deref_mut()
             } else if let Some(index) = self.observer_connection(connection) {
@@ -294,7 +299,11 @@ impl RoomState {
             self.try_command(connection, RoomCommand::parse(parts), now)
         };
         self.update_coop(now);
-        reply.unwrap_or_else(error_reply)
+        let mut reply = reply.unwrap_or_else(error_reply);
+        if parts.first() == Some(&"SYNC") && !reply.starts_with("ERR ") && self.chat_identity(connection).is_some() {
+            self.append_chat(connection, &mut reply);
+        }
+        reply
     }
 
     pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str], _now: Instant) -> Result<(), RoomError> {
@@ -457,6 +466,13 @@ impl RoomState {
             let primary = self.member(seat);
             if is_partner { primary.partner.as_deref().expect("attached partner") } else { primary }
         });
+        if let Some(run) = &self.run {
+            if !super::supports_extensions(viewer.extensions, run.extensions) {
+                return error_reply("EXTENSIONS");
+            }
+            let [a, b] = run.extensions;
+            writeln!(reply, "EXTENSIONS {a} {b}").expect("string writer");
+        }
         if let Some(index) = observer_index {
             writeln!(reply, "WATCH_SELF {}", index + 1).expect("string writer");
         }

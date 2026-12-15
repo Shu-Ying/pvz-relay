@@ -41,9 +41,16 @@ for asset in "$win_bare" "$apk_bare" "$server"; do
   test -s "$work/$asset"
 done
 mkdir -p out/debian
-tar -xzf "$work/$server" -C out/debian pvz-relay-server-linux-x64 game_config.json SHA256SUMS
+server_files=(pvz-relay-server-linux-x64 game_config.json SHA256SUMS)
+if [[ -f "$work/source/deploy/chat-words.txt" ]]; then
+  server_files+=(chat-words.txt)
+fi
+tar -xzf "$work/$server" -C out/debian "${server_files[@]}"
 (cd out/debian && sha256sum --strict -c SHA256SUMS)
 cmp out/debian/game_config.json "$work/source/server/game_config.json"
+if [[ -f "$work/source/deploy/chat-words.txt" ]]; then
+  cmp out/debian/chat-words.txt "$work/source/deploy/chat-words.txt"
+fi
 jq -n --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --argjson protocol "$protocol" \
   '{tag:$tag, source_sha:$sha, protocol:$protocol}' > out/debian/release.json
 
@@ -59,9 +66,19 @@ git_assets() {
 git_assets fetch origin main
 git -C "$work/assets" merge-base --is-ancestor "$ASSETS_REF" FETCH_HEAD
 git_assets checkout --detach "$ASSETS_REF"
-git_assets lfs pull --include='main.pak,hd.pak,font.ttf,properties/**' --exclude='' origin
+git_assets lfs pull --include='main.pak,ext_plants.pak,hd.pak,font.ttf,properties/**' --exclude='' origin
 unset ASSETS_TOKEN
-for pak in main.pak hd.pak; do
+ext="$work/assets/ext_plants.pak"
+[[ -f "$ext" && -s "$ext" ]] || { echo "Missing or empty ext_plants.pak" >&2; exit 1; }
+# Little-endian BAC04AC0 XOR F7.
+[[ $(od -An -N4 -tx1 "$ext" | tr -d '[:space:]') == 37bd374d ]] ||
+  { echo "Invalid ext_plants.pak header" >&2; exit 1; }
+ext_sha=$(sha256sum < "$ext" | cut -d' ' -f1)
+if [[ -n ${ASSETS_EXT_PLANTS_SHA256:-} && ${ASSETS_EXT_PLANTS_SHA256,,} != "$ext_sha" ]]; then
+  echo "ext_plants.pak SHA-256 mismatch" >&2
+  exit 1
+fi
+for pak in main.pak hd.pak ext_plants.pak; do
   expected=$(git -C "$work/assets" show "HEAD:$pak" | sed -n 's/^oid sha256://p')
   if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! -s "$work/assets/$pak" ]] ||
      ! printf '%s  %s\n' "$expected" "$work/assets/$pak" | sha256sum --check; then
@@ -79,6 +96,7 @@ unzip -q "$work/$win_bare" -d "$work/windows"
 test -s "$work/windows/pvz-portable.exe"
 test -s "$work/windows/pvz-relay-prototype.exe"
 cp -R "$work/resources/"{main.pak,hd.pak,properties,data} "$work/windows/"
+cp "$ext" "$work/windows/ext_plants.pak"
 cp "$work/assets/font.ttf" "$work/windows/font.ttf"
 (cd "$work/windows" && find . -type f -exec touch -d "@$epoch" {} + &&
   find . -type f | sort | zip -X -1 -q "$public/$win_full" -@)
@@ -87,18 +105,20 @@ bundle=assets/pvz-game-resources.zip
 mkdir -p "$work/apk/assets"
 (cd "$work/resources" && find main.pak hd.pak properties data -type f -exec touch -d "@$epoch" {} + &&
   find main.pak hd.pak properties data -type f | sort | zip -X -0 -q "$work/apk/$bundle" -@)
-touch -d "@$epoch" "$work/apk/$bundle"
+ext_entry=assets/ext_plants.pak
+cp "$ext" "$work/apk/$ext_entry"
+touch -d "@$epoch" "$work/apk/$bundle" "$work/apk/$ext_entry"
 cp "$work/$apk_bare" "$work/apk/pvz.apk"
 zipinfo -1 "$work/apk/pvz.apk" > "$work/apk-entries"
-if grep -Fxq "$bundle" "$work/apk-entries"; then
-  echo "The GitHub APK already contains $bundle" >&2
+if grep -Fxq -e "$bundle" -e "$ext_entry" "$work/apk-entries"; then
+  echo "The GitHub APK already contains $bundle or $ext_entry" >&2
   exit 1
 fi
 mapfile -t signatures < <(grep -Ei '^META-INF/([^/]+\.(SF|RSA|DSA|EC)|MANIFEST\.MF)$' "$work/apk-entries")
 (
   cd "$work/apk"
   if (( ${#signatures[@]} )); then zip -q -d -nw pvz.apk "${signatures[@]}"; fi
-  zip -q -X -0 -u pvz.apk "$bundle"
+  zip -q -X -0 -u pvz.apk "$bundle" "$ext_entry"
 )
 
 tools_archive=commandlinetools-linux-15859902_latest.zip
@@ -127,6 +147,11 @@ unset P12_STORE_PASS
 grep -F "package: name='io.github.shuying.pvzrelay'" "$work/badging" | grep -F "versionName='$version'"
 grep -Fx "native-code: 'arm64-v8a'" "$work/badging"
 unzip -tq "$public/$win_full"
+unzip -l "$public/$apk_full" "$ext_entry"
+unzip -v "$public/$apk_full" "$ext_entry" |
+  awk -v path="$ext_entry" '$NF == path { n++; ok = ($1 > 0 && $2 == "Stored" && $4 == "0%") } END { exit !(n == 1 && ok) }'
+[[ $(unzip -p "$public/$apk_full" "$ext_entry" | sha256sum | cut -d' ' -f1) == "$ext_sha" ]]
+[[ $(unzip -p "$public/$win_full" ext_plants.pak | sha256sum | cut -d' ' -f1) == "$ext_sha" ]]
 unzip -p "$public/$apk_full" "$bundle" > "$work/verified-resources.zip"
 unzip -tq "$work/verified-resources.zip"
 python3 - "$public/$win_full" "$public/$apk_full" "$work/verified-resources.zip" "$work/assets" <<'PY'

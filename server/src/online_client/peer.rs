@@ -307,7 +307,8 @@ pub unsafe extern "C" fn pvz_online_peer_cancel_and_check_create(peer: *const Pe
 
 fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>, Option<&str>), Code> {
     let parts: Vec<_> = line.split_ascii_whitespace().collect();
-    match parts.as_slice() {
+    let (extensions, parts) = crate::room_service::split_extensions(&parts)?;
+    match parts {
         [
             "CREATE",
             capacity,
@@ -319,6 +320,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             player_name_hex,
         ] => Ok((
             Request::Create {
+                extensions,
                 capacity: capacity.parse().map_err(|_| "CAPACITY")?,
                 difficulty: difficulty.parse().map_err(|_| "INVALID")?,
                 name_hex,
@@ -340,6 +342,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             password,
         ] => Ok((
             Request::Join {
+                extensions,
                 room_id,
                 watch: (*mode == "WATCH").then_some(true),
                 resume_token: (join_resume_token && *resume_token != "-").then_some(*resume_token),
@@ -352,6 +355,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
         )),
         ["RESUME", crate::room_service::ROOM_HANDSHAKE_VERSION, room_id, resume_token] => Ok((
             Request::Resume {
+                extensions,
                 room_id,
                 resume_token,
             },
@@ -641,7 +645,7 @@ mod tests {
         let name = "41".repeat(192);
         let password = "70".repeat(128);
         let identity = "i".repeat(128);
-        let line = format!("CREATE 4 2 {name} {password} {identity} 4 {name}\n");
+        let line = format!("CREATE 4 2 {name} {password} {identity} 4 {name} ext=123,456\n");
         assert!(line.len() > MAX_COMMAND);
 
         let connection = Connection::default();
@@ -658,7 +662,7 @@ mod tests {
         assert_eq!(
             request,
             serde_json::json!({
-                "type": "create", "capacity": 4, "difficulty": 2, "name_hex": name,
+                "type": "create", "extensions": [123, 456], "capacity": 4, "difficulty": 2, "name_hex": name,
                 "room_password_hex": password, "identity": identity, "avatar": 4,
                 "player_name_hex": name
             })
