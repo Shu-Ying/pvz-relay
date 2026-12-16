@@ -1430,12 +1430,16 @@ impl RoomState {
                         }
                         "OK\n".into()
                     }
-                    ["BOSS_INT", action_seq, total] => {
+                    [kind @ ("BOSS_INT" | "BOSS_RAW"), action_seq, total] => {
                         let total: u32 = total.parse().map_err(|_| "INVALID")?;
                         let action_seq: u64 = action_seq.parse().map_err(|_| "INVALID")?;
                         if self.phase == Phase::Playing {
                             if let Some(boss) = self.run.as_mut().and_then(|run| run.boss.as_mut()) {
-                                boss.interrupt_head(seat, action_seq, total);
+                                if *kind == "BOSS_RAW" {
+                                    boss.interrupt_raw(seat, action_seq, total);
+                                } else {
+                                    boss.interrupt_head(seat, action_seq, total);
+                                }
                             }
                         }
                         "OK\n".into()

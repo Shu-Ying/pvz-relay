@@ -581,6 +581,9 @@ impl RoomState {
                     });
                     let hex_seats = self.combat.as_ref().map_or(0, crate::room::Room::card_hex_seats);
                     write!(reply, " MOWER {mower_rows} CARDHEX {hex_seats}").expect("string writer");
+                    if self.run.as_ref().is_some_and(|run| run.boss.is_some()) {
+                        reply.push_str(" BOSS_RAW");
+                    }
                 }
             }
         } else if self.used_mower_rows != 0 {

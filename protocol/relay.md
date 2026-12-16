@@ -142,12 +142,14 @@
 | `M match_id DAMAGEDONE epoch cumulative` | 失败后提交本地最终伤害并确认统计收尾。 |
 | `M match_id BOSS_DMG seq amount action_seq` | 每座位按序发送，一次只等待一个批次。未确认时重发原序号和原内容。伤害归属最近一次低头，抬头后的持续伤害和在途伤害共用该次剩余额度。下一次低头开始后，旧批次只确认，不扣血。 |
 | `M match_id BOSS_INT action_seq total` | 本座位在本次低头期间累计的反属性打断点数。服务端按座位取最大值再求和。仅在吐球蓄力、动作编号匹配且剩余时间大于 3500 毫秒时受理正值。总量 0 表示对应编号的滚动球被反制，服务端只对最近吐出的球受理一次，用于重计吐球冷却。 |
+| `M match_id BOSS_RAW action_seq milli` | 仅在本次 ROOM 的 CARDHEX 参数后收到 BOSS_RAW 能力标记时使用。正值为本座位本次蓄力的克制元素累计量，按千分之一点计，已结算强度和通用抗性。服务端再乘僵王元素倍率，与旧端已折算的 BOSS_INT 共用按座位取最大值的累计表。消球仍发送 BOSS_INT 0。 |
 
 僵王关卡在 `SYNC` 中额外下发以下 22 个字段，客户端与房间服务需配套更新。
 
 `BOSS match_id active max_hp hp phase action action_seq action_row action_col is_fire action_remaining_ms hijack_mutator hijack_remaining_ms bg_wave_seq bg_surge_seq ack applied kill_seq kill_offset p1_waves p2_waves p2_surges`
 
 - `active` 与 `is_fire` 为 `0/1`，`phase` 为 `1..=3`，`action` 为 `0..=6`（空闲、低头、放怪、踩踏、蹦极、扔房车、死亡），无阶段变体劫持时 `hijack_mutator` 为 `-`。
+- 蹦极时，`action_row` 表示数量，`action_col` 为首选起始列，`is_fire` 表示允许重型空投。旧服务端的数量为 0，此时客户端从配置取数量和空投规则，按旧格式解释列偏移。房车的列为 3×2 区域的左边界。
 - 低头时，`action_col=0` 沿用吐球动作，`action_col=1` 仅低头，剩余时间到 3500 毫秒即结束，不生成球。起身复用空闲动作和 `action_remaining_ms`，持续 2000 毫秒，转阶段另加 500 毫秒停顿。消息字段数量和顺序保持不变。
 - `ack` 和 `applied` 是本座位最近确认的伤害批次及实际扣血量。只有击杀座位收到非零的 `kill_seq` 和 `kill_offset`，表示致命批次和该批次内扣完剩余生命所需的累计伤害。服务端直接发放一次经验，客户端按命中顺序定位植物，普通 `KILL` 不再给僵王发经验。
 - `p1_waves`、`p2_waves`、`p2_surges` 分别记录第一、第二阶段结束时累计的普通波次序号和第二阶段结束时累计的狂潮序号。未结束的阶段填 0。客户端按序号补齐遗漏波次，死亡后停止补波并等待本地清场完成再发 `CLEAR`。

@@ -13,6 +13,67 @@ const SPIT_MS: u64 = 3500;
 const CONTACT_MS: u64 = SPIT_MS - 840;
 const SPIT_END_MS: u64 = SPIT_MS - 2000;
 
+fn bungee_delay() -> f64 {
+    30.0
+}
+fn rv_grace() -> f64 {
+    18.0
+}
+fn min_col() -> i32 {
+    1
+}
+fn interrupt_scale() -> [f64; 4] {
+    [1., 1.5, 2., 2.5]
+}
+fn escalation() -> u32 {
+    25
+}
+fn escalation_cap() -> u32 {
+    100
+}
+fn base_threshold() -> u32 {
+    260
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Modifiers {
+    rv_cooldown_multiplier: Option<f64>,
+    rv_weight_multiplier: Option<f64>,
+    bungee_cooldown_multiplier: Option<f64>,
+    bungee_weight_multiplier: Option<f64>,
+    bungee_count_delta: Option<i32>,
+    interrupt_threshold_multiplier: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Rates {
+    rv_cd: f64,
+    rv_weight: f64,
+    bungee_cd: f64,
+    bungee_weight: f64,
+    delta: i32,
+    interrupt: f64,
+}
+impl Modifiers {
+    fn resolve(self, difficulty: Difficulty) -> Rates {
+        let (rc, rw, bc, bw, n, t) = match difficulty {
+            Difficulty::Fast => (1.9, 0.35, 1.7, 0.45, -1, 0.55),
+            Difficulty::Normal => (1.45, 0.6, 1.35, 0.7, -1, 0.75),
+            Difficulty::Hard => (1.2, 0.8, 1.15, 0.85, 0, 0.85),
+            Difficulty::Extreme => (1., 1., 1., 1., 0, 1.),
+        };
+        Rates {
+            rv_cd: self.rv_cooldown_multiplier.unwrap_or(rc).clamp(0., 100.),
+            rv_weight: self.rv_weight_multiplier.unwrap_or(rw).clamp(0., 100.),
+            bungee_cd: self.bungee_cooldown_multiplier.unwrap_or(bc).clamp(0., 100.),
+            bungee_weight: self.bungee_weight_multiplier.unwrap_or(bw).clamp(0., 100.),
+            delta: self.bungee_count_delta.unwrap_or(n).clamp(-4, 4),
+            interrupt: self.interrupt_threshold_multiplier.unwrap_or(t).clamp(0.01, 10.),
+        }
+    }
+}
+
 fn initial_delay() -> f64 {
     20.0
 }
@@ -23,7 +84,16 @@ fn alternate() -> bool {
     true
 }
 fn millis(seconds: f64) -> u64 {
-    (seconds.max(0.0) * 1000.0).ceil() as u64
+    ceil_product(seconds.max(0.0) * 1000.0) as u64
+}
+
+// Decimal multipliers can land a few ulps above an exact integer.
+fn ceil_product(value: f64) -> f64 {
+    if value.is_finite() {
+        (value - value * (4. * f64::EPSILON)).ceil()
+    } else {
+        value
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -40,6 +110,18 @@ struct Actions {
     initial_ice_fire_ball_delay_sec: f64,
     #[serde(default = "alternate")]
     prevent_consecutive_same_ball: bool,
+    #[serde(default = "bungee_delay")]
+    initial_bungee_delay_sec: f64,
+    #[serde(default = "rv_grace")]
+    rv_transition_grace_sec: f64,
+    #[serde(default = "min_col")]
+    rv_min_col: i32,
+    #[serde(default = "alternate")]
+    prevent_consecutive_rv_throw: bool,
+    #[serde(default = "alternate")]
+    prevent_consecutive_bungee: bool,
+    #[serde(default = "BTreeMap::new")]
+    difficulty_modifiers: BTreeMap<String, Modifiers>,
     #[serde(default)]
     phases: BTreeMap<String, PhaseOverrides>,
 }
@@ -48,6 +130,12 @@ struct Actions {
 #[serde(rename_all = "camelCase")]
 struct PhaseOverrides {
     allow_rv_throw: Option<bool>,
+    min_rv_throw_cooldown_sec: Option<f64>,
+    allow_bungee: Option<bool>,
+    min_bungee_cooldown_sec: Option<f64>,
+    bungee_count: Option<i32>,
+    bungee_min_col: Option<i32>,
+    bungee_allow_heavy: Option<bool>,
     min_bend_cooldown_sec: Option<f64>,
     min_ice_fire_ball_cooldown_sec: Option<f64>,
 }
@@ -55,6 +143,12 @@ struct PhaseOverrides {
 #[derive(Debug, Clone, Copy)]
 struct PhaseActions {
     allow_rv: bool,
+    rv_ms: u64,
+    bungee_ms: u64,
+    allow_bungee: bool,
+    count: u8,
+    min_col: u8,
+    heavy: bool,
     bend_ms: u64,
     ball_ms: u64,
 }
@@ -62,6 +156,14 @@ struct PhaseActions {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Timing {
+    #[serde(default = "base_threshold")]
+    ice_fire_ball_element_interrupt_threshold: u32,
+    #[serde(default = "interrupt_scale")]
+    ice_fire_ball_interrupt_player_scale: [f64; 4],
+    #[serde(default = "escalation")]
+    ice_fire_ball_interrupt_escalation_percent: u32,
+    #[serde(default = "escalation_cap")]
+    ice_fire_ball_interrupt_escalation_max_percent: u32,
     #[serde(default = "default_actions")]
     actions: Actions,
     #[serde(default = "default_background")]
@@ -71,6 +173,12 @@ struct Timing {
 fn default_actions() -> Actions {
     Actions {
         initial_ice_fire_ball_delay_sec: initial_ball_delay(),
+        initial_bungee_delay_sec: bungee_delay(),
+        rv_transition_grace_sec: rv_grace(),
+        rv_min_col: min_col(),
+        prevent_consecutive_rv_throw: true,
+        prevent_consecutive_bungee: true,
+        difficulty_modifiers: BTreeMap::new(),
         prevent_consecutive_same_ball: alternate(),
         phases: BTreeMap::new(),
     }
@@ -117,23 +225,69 @@ pub struct BossConfig {
     pub surge_enabled: bool,
     pub surge_on_phase_change: bool,
     pub surge_interval_ms: [u64; 2],
+    rates: Rates,
+    bungee_delay_ms: u64,
+    grace_ms: u64,
+    rv_min_col: u8,
+    prevent_rv: bool,
+    prevent_bungee: bool,
+    scales: [f64; 4],
+    escalation: u32,
+    escalation_cap: u32,
     pub interrupt_threshold: u32,
+    buildup_multiplier: f64,
 }
 
 impl BossConfig {
+    fn threshold(&self, players: usize, count: u32) -> u32 {
+        let extra = count.saturating_mul(self.escalation).min(self.escalation_cap);
+        let value = f64::from(self.interrupt_threshold)
+            * self.scales[players.clamp(1, 4) - 1]
+            * self.rates.interrupt
+            * (1. + f64::from(extra) / 100.);
+        ceil_product(value) as u32
+    }
+
     pub fn from_config(config: &GameConfig, difficulty: Difficulty) -> Self {
         let timing = config
             .value(&["boss_zomboss"])
             .and_then(|value| Timing::deserialize(value).ok())
             .unwrap_or_else(|| Timing {
+                ice_fire_ball_element_interrupt_threshold: base_threshold(),
+                ice_fire_ball_interrupt_player_scale: interrupt_scale(),
+                ice_fire_ball_interrupt_escalation_percent: escalation(),
+                ice_fire_ball_interrupt_escalation_max_percent: escalation_cap(),
                 actions: default_actions(),
                 background_spawner: default_background(),
             });
         let mut actions = timing.actions;
+        let rates = actions
+            .difficulty_modifiers
+            .remove(difficulty.config_key())
+            .unwrap_or_default()
+            .resolve(difficulty);
         let phase_actions = std::array::from_fn(|i| {
             let phase = actions.phases.remove(&(i + 1).to_string()).unwrap_or_default();
             PhaseActions {
                 allow_rv: phase.allow_rv_throw.unwrap_or(i != 0),
+                rv_ms: millis(
+                    phase
+                        .min_rv_throw_cooldown_sec
+                        .unwrap_or([0., 60., 48.][i])
+                        .clamp(0., 86400.)
+                        * rates.rv_cd,
+                ),
+                bungee_ms: millis(
+                    phase
+                        .min_bungee_cooldown_sec
+                        .unwrap_or([48., 42., 34.][i])
+                        .clamp(0., 86400.)
+                        * rates.bungee_cd,
+                ),
+                allow_bungee: phase.allow_bungee.unwrap_or(true),
+                count: (phase.bungee_count.unwrap_or([2, 3, 3][i]).clamp(1, 4) + rates.delta).clamp(1, 4) as u8,
+                min_col: phase.bungee_min_col.unwrap_or([3, 3, 2][i]).clamp(1, 8) as u8,
+                heavy: phase.bungee_allow_heavy.unwrap_or(i != 0),
                 bend_ms: millis(phase.min_bend_cooldown_sec.unwrap_or([26., 20., 15.][i])),
                 ball_ms: millis(phase.min_ice_fire_ball_cooldown_sec.unwrap_or([55., 38., 26.][i])),
             }
@@ -248,8 +402,21 @@ impl BossConfig {
                 interval("periodicIntervalSecInP2", 42.0),
                 interval("periodicIntervalSecInP3", 28.0),
             ],
-            interrupt_threshold: config.int(&["boss_zomboss", "iceFireBallElementInterruptThreshold"], 100, 1, 1000)
-                as u32,
+            buildup_multiplier: config
+                .value(&["boss_zomboss", "elementBuildupMultiplier"])
+                .and_then(|v| v.as_f64())
+                .filter(|v| (0.0..=2.0).contains(v))
+                .unwrap_or(0.5),
+            rates,
+            bungee_delay_ms: millis(actions.initial_bungee_delay_sec),
+            grace_ms: millis(actions.rv_transition_grace_sec),
+            rv_min_col: actions.rv_min_col.clamp(1, 6) as u8,
+            prevent_rv: actions.prevent_consecutive_rv_throw,
+            prevent_bungee: actions.prevent_consecutive_bungee,
+            scales: timing.ice_fire_ball_interrupt_player_scale.map(|v| v.clamp(0.01, 10.)),
+            escalation: timing.ice_fire_ball_interrupt_escalation_percent.min(1000),
+            escalation_cap: timing.ice_fire_ball_interrupt_escalation_max_percent.min(1000),
+            interrupt_threshold: timing.ice_fire_ball_element_interrupt_threshold.clamp(1, 1000),
         }
     }
 }
@@ -281,7 +448,12 @@ pub struct BossState {
     pub bg_wave_seq: u64,
     pub bg_surge_cooldown_ms: u64,
     pub bg_surge_seq: u64,
-    pub interrupt_totals: BTreeMap<usize, u32>,
+    next_rv: u64,
+    next_bungee: u64,
+    last_action: BossAction,
+    element_interrupt_count: u32,
+    effective_threshold: u32,
+    interrupt_totals: BTreeMap<usize, f64>,
     pub killing_hit: Option<(usize, u64, u32)>,
     // Cumulative sequence boundaries let a lagging board replay each wave in its original phase.
     pub phase_ends: [u64; 3],
@@ -299,6 +471,11 @@ impl BossState {
         let bg_cooldown_ms = boss_cfg.bg_initial_delay_ms;
         let bg_surge_cooldown_ms = boss_cfg.surge_interval_ms[0];
         Self {
+            next_rv: 0,
+            next_bungee: boss_cfg.bungee_delay_ms,
+            last_action: BossAction::Idle,
+            element_interrupt_count: 0,
+            effective_threshold: boss_cfg.threshold(active_players, 0),
             config: boss_cfg,
             max_hp,
             hp: max_hp,
@@ -383,6 +560,12 @@ impl BossState {
             self.phase = 3;
             self.trigger_hijack(rng);
         }
+        if self.phase != prev_phase
+            && !self.config.phase_actions[usize::from(prev_phase - 1)].allow_rv
+            && self.rules().allow_rv
+        {
+            self.next_rv = self.next_rv.max(self.elapsed_ms.saturating_add(self.config.grace_ms));
+        }
         if self.phase != prev_phase || self.head_down_damage >= cap {
             self.head_down_action_seq = None;
             if self.action == BossAction::HeadDown {
@@ -409,6 +592,7 @@ impl BossState {
             // Early termination of a charge or spit also consumes its cooldown.
             self.ball_end = Some(self.elapsed_ms);
         }
+        self.interrupt_totals.clear();
         // Idle carries the remaining recovery time, including the phase-change hitstop.
         let recovery = RISE_MS + if phase_change { PHASE_HITSTOP_MS } else { 0 };
         self.risen_at = Some(self.elapsed_ms.saturating_add(recovery));
@@ -427,6 +611,19 @@ impl BossState {
             self.ball_end = Some(self.elapsed_ms);
             return true;
         }
+        // Legacy clients already applied boss resistance.
+        self.record_charge(seat, action_seq, f64::from(total))
+    }
+
+    pub fn interrupt_raw(&mut self, seat: usize, action_seq: u64, milli: u32) -> bool {
+        self.record_charge(
+            seat,
+            action_seq,
+            f64::from(milli) / 1000. * self.config.buildup_multiplier,
+        )
+    }
+
+    fn record_charge(&mut self, seat: usize, action_seq: u64, total: f64) -> bool {
         if self.action_col != 0
             || self.action != BossAction::HeadDown
             || self.action_seq != action_seq
@@ -436,15 +633,42 @@ impl BossState {
             return false;
         }
         let contribution = self.interrupt_totals.entry(seat).or_default();
-        *contribution = (*contribution).max(total.min(self.config.interrupt_threshold));
-        if self.interrupt_totals.values().sum::<u32>() < self.config.interrupt_threshold {
+        *contribution = (*contribution).max(total.min(f64::from(self.effective_threshold)));
+        if self.interrupt_totals.values().sum::<f64>() < f64::from(self.effective_threshold) {
             return false;
         }
+        self.element_interrupt_count = self.element_interrupt_count.saturating_add(1);
         self.end_bend(false);
         true
     }
 
-    pub fn tick(&mut self, elapsed: Duration, _active_players: usize, rng: &mut impl Rng) {
+    fn rules(&self) -> PhaseActions {
+        self.config.phase_actions[usize::from(self.phase - 1)]
+    }
+
+    fn special_weights(&self) -> (f64, f64) {
+        let rules = self.rules();
+        let rv = rules.allow_rv
+            && self.elapsed_ms >= self.next_rv
+            && !(self.config.prevent_rv && self.last_action == BossAction::RvDrop);
+        let bungee = rules.allow_bungee
+            && self.elapsed_ms >= self.next_bungee
+            && !(self.config.prevent_bungee && self.last_action == BossAction::Bungee);
+        (
+            if rv {
+                [10., 18., 20.][usize::from(self.phase - 1)] * self.config.rates.rv_weight
+            } else {
+                0.
+            },
+            if bungee {
+                12. * self.config.rates.bungee_weight
+            } else {
+                0.
+            },
+        )
+    }
+
+    pub fn tick(&mut self, elapsed: Duration, active_players: usize, rng: &mut impl Rng) {
         // Preserve fractional milliseconds across room ticks.
         let elapsed = elapsed.saturating_add(self.tick_remainder);
         let ms = elapsed.as_millis() as u64;
@@ -486,6 +710,9 @@ impl BossState {
             if self.action == BossAction::HeadDown {
                 let remaining = self.action_remaining_ms;
                 if self.action_col == 0 {
+                    if before > SPIT_MS && remaining <= SPIT_MS {
+                        self.interrupt_totals.clear();
+                    }
                     if before > CONTACT_MS && remaining <= CONTACT_MS {
                         self.last_ball = Some((self.action_seq, self.action_is_fire));
                         self.countered = false;
@@ -501,6 +728,12 @@ impl BossState {
                 return;
             }
             if self.action_remaining_ms == 0 {
+                let end = self.elapsed_ms - (ms - before);
+                match self.action {
+                    BossAction::RvDrop => self.next_rv = self.next_rv.max(end.saturating_add(self.rules().rv_ms)),
+                    BossAction::Bungee => self.next_bungee = end.saturating_add(self.rules().bungee_ms),
+                    _ => {}
+                }
                 self.action = BossAction::Idle;
                 self.action_cooldown_ms = match self.phase {
                     1 => rng.random_range(2600..=3800),
@@ -516,54 +749,35 @@ impl BossState {
             return;
         }
         self.action_cooldown_ms = 0;
-        self.start_next_action(rng);
+        self.start_next_action(active_players, rng);
     }
 
-    fn start_next_action(&mut self, rng: &mut impl Rng) {
+    fn start_next_action(&mut self, active_players: usize, rng: &mut impl Rng) {
         self.action_seq = self.action_seq.saturating_add(1);
-        let roll: u32 = rng.random_range(0..100);
-        let next = if self.phase == 1 {
-            if roll < 40 {
-                BossAction::Spawn
-            } else if roll < 75 {
-                BossAction::HeadDown
-            } else {
-                BossAction::Stomp
-            }
-        } else if self.phase == 2 {
-            if roll < 28 {
-                BossAction::Spawn
-            } else if roll < 56 {
-                BossAction::HeadDown
-            } else if roll < 70 {
-                BossAction::Stomp
-            } else if roll < 82 {
-                BossAction::Bungee
-            } else {
-                BossAction::RvDrop
-            }
-        } else if roll < 24 {
+        let rules = self.rules();
+        let (rv, bungee) = self.special_weights();
+        let (spawn, bend, stomp) = match self.phase {
+            1 => (40., 35., 25.),
+            2 => (28., 28., 14.),
+            _ => (24., 30., 14.),
+        };
+        let ready = self
+            .risen_at
+            .is_none_or(|at| self.elapsed_ms >= at.saturating_add(rules.bend_ms));
+        // Spawn and stomp always remain legal. Keep the legacy spawn fallback during recovery.
+        let roll = rng.random_range(0.0..spawn + bend + stomp + bungee + rv);
+        let next = if roll < spawn {
             BossAction::Spawn
-        } else if roll < 54 {
-            BossAction::HeadDown
-        } else if roll < 68 {
+        } else if roll < spawn + bend {
+            if ready { BossAction::HeadDown } else { BossAction::Spawn }
+        } else if roll < spawn + bend + stomp {
             BossAction::Stomp
-        } else if roll < 80 {
+        } else if roll < spawn + bend + stomp + bungee {
             BossAction::Bungee
         } else {
             BossAction::RvDrop
         };
-
-        let rules = self.config.phase_actions[usize::from(self.phase - 1)];
-        let bend_ready = self
-            .risen_at
-            .is_none_or(|at| self.elapsed_ms >= at.saturating_add(rules.bend_ms));
-        let next = match next {
-            BossAction::HeadDown if !bend_ready => BossAction::Spawn,
-            BossAction::RvDrop if !rules.allow_rv => BossAction::Bungee,
-            BossAction::Stomp if self.phase == 1 && rules.allow_rv && roll >= 90 => BossAction::RvDrop,
-            other => other,
-        };
+        self.last_action = next;
         self.action = next;
         match next {
             BossAction::HeadDown => {
@@ -575,6 +789,7 @@ impl BossState {
                     && self
                         .ball_end
                         .is_none_or(|at| self.elapsed_ms >= at.saturating_add(rules.ball_ms));
+                self.effective_threshold = self.config.threshold(active_players, self.element_interrupt_count);
                 self.action_col = if ball { 0 } else { BEND_ONLY };
                 self.action_is_fire = ball
                     && match self.last_ball {
@@ -596,14 +811,17 @@ impl BossState {
                 self.action_remaining_ms = 2600;
             }
             BossAction::Bungee => {
-                self.action_row = 0;
-                self.action_col = rng.random_range(0..3);
-                self.action_is_fire = false;
+                // Bungee had no row or ball color. Carry count and heavy eligibility in those slots.
+                self.action_row = rules.count;
+                self.action_col =
+                    rng.random_range(rules.min_col..=rules.min_col.max(9 - rules.count).min(rules.min_col + 2));
+                self.action_is_fire = rules.heavy;
                 self.action_remaining_ms = 5500;
             }
             BossAction::RvDrop => {
                 self.action_row = rng.random_range(0..4);
-                self.action_col = rng.random_range(0..3);
+                // Left edge of the 3x2 rectangle. Keep the original targeting band where possible.
+                self.action_col = rng.random_range(self.config.rv_min_col..=self.config.rv_min_col.max(2));
                 self.action_is_fire = false;
                 self.action_remaining_ms = 3200;
             }
@@ -637,7 +855,7 @@ impl BossState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{rngs::StdRng, SeedableRng};
+    use rand::{SeedableRng, rngs::StdRng};
 
     #[test]
     fn legacy_and_partial_actions() {
@@ -761,6 +979,7 @@ mod tests {
         b.tick(Duration::from_millis(100), 1, &mut rng);
         assert!(!b.interrupt_head(2, 1, 0));
         assert_eq!(b.ball_end, Some(4400));
+        assert_eq!(b.element_interrupt_count, 0);
     }
 
     #[test]
@@ -771,9 +990,122 @@ mod tests {
         b.action_remaining_ms = 9000;
         b.last_ball = Some((1, true));
         b.elapsed_ms = 60000;
-        assert!(b.interrupt_head(1, 2, 100));
+        assert!(b.interrupt_head(1, 2, 195));
         assert_eq!(b.last_ball, Some((1, true)));
         assert_eq!(b.risen_at, Some(62000));
         assert_eq!(b.ball_end, Some(60000));
+    }
+
+    #[test]
+    fn shipped_and_legacy_difficulty_rules() {
+        for bytes in [
+            br#"{"boss_zomboss":{"actions":{"phases":{"1":{"allowRvThrow":false}}}}}"#.as_slice(),
+            include_bytes!("../game_config.json"),
+            include_bytes!("../game_config.example.json"),
+        ] {
+            let cfg = GameConfig::parse(bytes).unwrap();
+            for (diff, rv, bungee, rw, bw, count, threshold) in [
+                (Difficulty::Fast, 114000, 71400, 0.35, 0.45, 1, 143),
+                (Difficulty::Normal, 87000, 56700, 0.6, 0.7, 1, 195),
+                (Difficulty::Hard, 72000, 48300, 0.8, 0.85, 2, 221),
+                (Difficulty::Extreme, 60000, 42000, 1., 1., 2, 260),
+            ] {
+                let c = BossConfig::from_config(&cfg, diff);
+                assert_eq!((c.bungee_delay_ms, c.grace_ms, c.rv_min_col), (30000, 18000, 1));
+                assert_eq!((c.phase_actions[1].rv_ms, c.phase_actions[1].bungee_ms), (rv, bungee));
+                assert_eq!((c.rates.rv_weight, c.rates.bungee_weight), (rw, bw));
+                assert_eq!(c.phase_actions.map(|p| p.count), [count, count + 1, count + 1]);
+                assert_eq!(c.threshold(0, 0), threshold);
+                assert_eq!(c.threshold(9, 10), threshold * 5);
+            }
+        }
+    }
+
+    #[test]
+    fn special_action_windows_and_targets() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Extreme, 1);
+        b.elapsed_ms = 29999;
+        assert_eq!(b.special_weights(), (0., 0.));
+        b.elapsed_ms += 1;
+        assert_eq!(b.special_weights(), (0., 12.));
+        for _ in 0..200 {
+            b.start_next_action(1, &mut rng);
+            if b.action == BossAction::Bungee {
+                break;
+            }
+        }
+        assert_eq!(b.action, BossAction::Bungee);
+        assert_eq!(b.action_row, 2);
+        assert!(b.action_col >= 3 && !b.action_is_fire);
+        b.tick(Duration::from_millis(5500), 1, &mut rng);
+        assert_eq!(b.next_bungee, 83500);
+        b.elapsed_ms = b.next_bungee;
+        assert_eq!(b.special_weights().1, 0.);
+        b.last_action = BossAction::HeadDown;
+        b.head_down_action_seq = Some(b.action_seq);
+        b.apply_damage(1, 1, u32::MAX, b.action_seq, &mut rng);
+        assert_eq!(b.phase, 2);
+        b.elapsed_ms += 17999;
+        assert_eq!(b.special_weights(), (0., 12.));
+        b.elapsed_ms += 1;
+        assert_eq!(b.special_weights().0, 18.);
+        for _ in 0..200 {
+            b.start_next_action(1, &mut rng);
+            if b.action == BossAction::RvDrop {
+                break;
+            }
+        }
+        assert_eq!(b.action, BossAction::RvDrop);
+        assert!(b.action_col >= 1 && b.action_col + 2 <= 8);
+        b.tick(Duration::from_millis(3200), 1, &mut rng);
+        assert_eq!(b.next_rv, b.elapsed_ms + 60000);
+        b.elapsed_ms = b.next_rv;
+        assert_eq!(b.special_weights().0, 0.);
+        b.last_action = BossAction::Spawn;
+        assert_eq!(b.special_weights().0, 18.);
+    }
+
+    #[test]
+    fn charge_locks_threshold_and_consumes_only_new_cumulative_reports() {
+        let cfg = GameConfig::parse(br#"{"boss_zomboss":{"actions":{"phases":{"1":{"bungeeCount":1}}}}}"#).unwrap();
+        let mut b = BossState::new(&cfg, Difficulty::Normal, 1);
+        assert_eq!(b.rules().count, 1);
+        let mut rng = StdRng::seed_from_u64(6);
+        for (players, expected) in [(2, 293), (3, 488)] {
+            b.elapsed_ms += 100000;
+            b.interrupt_totals.insert(1, 999.);
+            for _ in 0..200 {
+                b.start_next_action(players, &mut rng);
+                if b.action == BossAction::HeadDown {
+                    break;
+                }
+            }
+            assert_eq!((b.action, b.action_col), (BossAction::HeadDown, 0));
+            assert!(b.interrupt_totals.is_empty());
+            assert_eq!(b.effective_threshold, expected);
+            b.tick(Duration::from_millis(100), 4, &mut rng);
+            assert!(!b.interrupt_head(1, b.action_seq, expected - 1));
+            assert!(!b.interrupt_head(1, b.action_seq, expected - 1));
+            assert!(b.interrupt_head(2, b.action_seq, 1));
+            assert!(b.interrupt_totals.is_empty());
+            assert_eq!(b.ball_end, Some(b.elapsed_ms));
+        }
+        assert_eq!(b.element_interrupt_count, 2);
+    }
+
+    #[test]
+    fn resistance_applies_once_before_pooling_fractional_seats() {
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Extreme, 2);
+        b.action = BossAction::HeadDown;
+        b.action_seq = 4;
+        b.action_remaining_ms = 9000;
+        assert!(!b.interrupt_raw(1, 4, 389000));
+        assert!(!b.interrupt_raw(1, 4, 389000));
+        assert_eq!(b.interrupt_totals[&1], 194.5);
+        assert!(!b.interrupt_raw(2, 4, 390999));
+        assert!(b.interrupt_raw(2, 4, 391000));
+        assert_eq!(b.element_interrupt_count, 1);
+        assert!(!b.interrupt_raw(2, 4, 391000));
     }
 }

@@ -2320,25 +2320,85 @@
     "elementBuildupMultiplier": 0.5,
     "maxDamagePercentPerBend": 20,
     "executeFallbackDamagePercent": 3.0,
-    "iceFireBallElementInterruptThreshold": 100,
+    "iceFireBallElementInterruptThreshold": 260,
+    "iceFireBallInterruptPlayerScale": [1.0, 1.5, 2.0, 2.5],
+    "iceFireBallInterruptEscalationPercent": 25,
+    "iceFireBallInterruptEscalationMaxPercent": 100,
     "actions": {
       "initialIceFireBallDelaySec": 45.0,
+      "initialBungeeDelaySec": 30.0,
+      "rvTransitionGraceSec": 18.0,
+      "rvMinCol": 1,
       "preventConsecutiveSameBall": true,
+      "preventConsecutiveRvThrow": true,
+      "preventConsecutiveBungee": true,
+      "difficultyModifiers": {
+        "extreme": {
+          "rvCooldownMultiplier": 1.0,
+          "rvWeightMultiplier": 1.0,
+          "bungeeCooldownMultiplier": 1.0,
+          "bungeeWeightMultiplier": 1.0,
+          "bungeeCountDelta": 0,
+          "interruptThresholdMultiplier": 1.0
+        },
+        "hard": {
+          "rvCooldownMultiplier": 1.2,
+          "rvWeightMultiplier": 0.8,
+          "bungeeCooldownMultiplier": 1.15,
+          "bungeeWeightMultiplier": 0.85,
+          "bungeeCountDelta": 0,
+          "interruptThresholdMultiplier": 0.85
+        },
+        "normal": {
+          "rvCooldownMultiplier": 1.45,
+          "rvWeightMultiplier": 0.6,
+          "bungeeCooldownMultiplier": 1.35,
+          "bungeeWeightMultiplier": 0.7,
+          "bungeeCountDelta": -1,
+          "interruptThresholdMultiplier": 0.75
+        },
+        "fast": {
+          "rvCooldownMultiplier": 1.9,
+          "rvWeightMultiplier": 0.35,
+          "bungeeCooldownMultiplier": 1.7,
+          "bungeeWeightMultiplier": 0.45,
+          "bungeeCountDelta": -1,
+          "interruptThresholdMultiplier": 0.55
+        }
+      },
       "phases": {
         "1": {
           "allowRvThrow": false,
           "minBendCooldownSec": 26.0,
-          "minIceFireBallCooldownSec": 55.0
+          "minIceFireBallCooldownSec": 55.0,
+          "minRvThrowCooldownSec": 0.0,
+          "allowBungee": true,
+          "minBungeeCooldownSec": 48.0,
+          "bungeeCount": 2,
+          "bungeeMinCol": 3,
+          "bungeeAllowHeavy": false
         },
         "2": {
           "allowRvThrow": true,
           "minBendCooldownSec": 20.0,
-          "minIceFireBallCooldownSec": 38.0
+          "minIceFireBallCooldownSec": 38.0,
+          "minRvThrowCooldownSec": 60.0,
+          "allowBungee": true,
+          "minBungeeCooldownSec": 42.0,
+          "bungeeCount": 3,
+          "bungeeMinCol": 3,
+          "bungeeAllowHeavy": true
         },
         "3": {
           "allowRvThrow": true,
           "minBendCooldownSec": 15.0,
-          "minIceFireBallCooldownSec": 26.0
+          "minIceFireBallCooldownSec": 26.0,
+          "minRvThrowCooldownSec": 48.0,
+          "allowBungee": true,
+          "minBungeeCooldownSec": 34.0,
+          "bungeeCount": 3,
+          "bungeeMinCol": 2,
+          "bungeeAllowHeavy": true
         }
       }
     },

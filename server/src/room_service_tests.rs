@@ -1981,14 +1981,17 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     boss.action_remaining_ms = 3501;
     assert!(!boss.interrupt_head(1, 6, 60));
     assert!(!boss.interrupt_head(1, 6, 60)); // Replayed cumulative contribution
-    assert!(boss.interrupt_head(2, 6, 40));
+    assert!(boss.interrupt_head(2, 6, 155));
     assert_eq!(boss.action, BossAction::Idle);
 
     // Room command routing + Finished phase guard.
     let match_id = room.match_id;
     let initial_hp = boss.hp;
     room.run.as_mut().unwrap().boss = Some(boss);
-    assert!(command(&mut room, 1, "SYNC", now).contains(&format!("BOSS {match_id} 1 ")));
+    let sync = command(&mut room, 1, "SYNC", now);
+    assert!(sync.contains(&format!("BOSS {match_id} 1 ")));
+    assert!(sync.contains(" BOSS_RAW"));
+    assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_RAW 6 1000"), now), "OK\n");
     assert_eq!(command(&mut room, 1, &format!("M {match_id} BOSS_DMG 3 100 6"), now), "OK\n");
     assert_eq!(room.run.as_ref().unwrap().boss.as_ref().unwrap().hp, initial_hp - 100);
 
