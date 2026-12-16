@@ -44,7 +44,20 @@ handle_path /chat_emojis/* {
 }
 ~~~
 
-先上传 PNG，再发布 emojis.json。hash 是增量更新标识，换图必须变更。文件名仅用英文字母、数字、点、下划线和连字符，每张图使用唯一文件名。最多 256 项，单张上限 2 MiB，每帧 128×128，横排 1 到 16 帧，fps 上限 60。清单上限 64 KiB。开发时可在工作目录 assets/chat_emojis/ 放同样的清单和图片。自由文本优先使用 data/chat.ttf，其次尝试系统字体。
+Windows 将表情缓存在可执行文件旁的 `cache/chat_emojis/`，Android 使用 `SDL_GetPrefPath` 返回目录下的 `chat_emojis/`。启动时优先加载本地清单。点击聊天标题栏的环形箭头重新拉取清单，复用文件名、hash 和尺寸匹配的缓存。缺少 file 的条目只显示标签，下载中的图片或下载失败的图片也使用方括号包裹的 label。图片请求支持最多四次 HTTPS 重定向。客户端和 Rust 联机库需一起更新。
+
+先上传 PNG，再发布 emojis.json。hash 是增量更新标识，换图必须变更。文件名仅用英文字母、数字、点、下划线和连字符，每张图使用唯一文件名。最多 256 项，单张上限 2 MiB，每帧 128×128，横排 1 到 16 帧，fps 上限 60。清单上限 64 KiB。开发时可在工作目录 assets/chat_emojis/ 放同样的清单和图片。固定文案复用 DwarvenTodcraft 位图字体。中文图集由本地 `local/zh-CN-font.ttf`（方正少儿_GBK）生成，无需额外分发源字体。自由文本优先使用资源目录下的 `data/chat.ttf`，缺省时使用加粗的系统字体，加载失败则使用 15px 游戏位图字体。
+
+## 输入框验收
+
+在 Windows x64 开发者命令提示符中，从仓库根目录运行独立编辑器用例。成功时退出码为 0。
+
+~~~bat
+cl /std:c++20 /EHsc /utf-8 /Iclient/src client/tests/ChatEditorTests.cpp /Fobuild/windows/ChatEditorTests.obj /Febuild/windows/ChatEditorTests.exe
+build\windows\ChatEditorTests.exe
+~~~
+
+Windows 与 Android 横屏各打开聊天，输入 `A中B`。点“中”的右半侧，用中文输入法输入“文”。预编辑下划线和候选框应出现在“中”与 B 之间，选词后得到 `A中文B`。使用实体键盘按左键、Delete、Backspace，应依次定位到“文”前、得到 `A中B`、得到 `AB`。再输入超过一行宽的混排文字，按 Home、End 并点击滚动后的字符两侧，检查光标、插入位置和候选框跟随。
 
 ~~~json
 {"version":1,"emojis":[{"id":"wave","file":"wave.png","label":"挥手","category":"hello","frames":1,"fps":0,"hash":"wave-v1"}]}
@@ -54,6 +67,8 @@ handle_path /chat_emojis/* {
 
 1. 在仓库根目录运行下列 Rust 检查。按当前项目发布流程编译 Windows x64 和 Android arm64-v8a。Windows 客户端和 LAN 房间服务放入 build/windows/Release/。
 2. 单人端离线进入战斗，点右下角聊天。输入中文并确认预编辑只显示一次。发送后点击抽屉外，确认预览四秒后消失，预览下方可操作。用本地表情清单检查动画。
+   - Windows 宽屏和 Android 横屏分别点右下角气泡，确认抽屉上方按钮、底部地图名和波次条完整可见。点关闭或空白草坪只收起抽屉，检查阳光和种植状态不变。
+   - 点笑脸，核对首屏 4×3 图标。超过 12 项时，Windows 滚轮及 Android 上下滑动应翻页且不发送。返回首页轻点 need_sun，检查网格收起、消息和气泡各显示一次。用滚轮或拖动回看历史。
 3. Windows 运行 Play-Lobby-Dual.bat，A 建房、B 加入，再由 C 观战。A、B 分别发文字和表情，三端应各显示一次。B 断线后 A 继续发送，B 恢复后应补齐历史，旧消息不重播气泡。
 4. 公网房间让 A 邀请 B 组成双人合作，另加一名独立玩家后开局。双方发消息，核对同座位的 1P、2P 标签。Android 横屏聚焦输入框，确认候选窗和键盘不覆盖整个画面。
 5. 使用测试词库检查轻度遮盖、严重拦截、第三次禁言以及 60 秒后恢复。检查文字三秒、表情五秒、相同文字十秒和滚动一分钟十二条限制。

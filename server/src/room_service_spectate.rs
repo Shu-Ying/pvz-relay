@@ -257,7 +257,7 @@ impl SpectateHub {
             (seat, member.id)
         } else if let Some(index) = state.observer_connection(connection) {
             let member = state.observers[index].as_mut().unwrap();
-            if state.run.as_ref().is_some_and(|run| !super::super::supports_extensions(member.extensions, run.extensions)) {
+            if state.run.as_ref().is_some_and(|run| !super::super::supports_extensions(&member.extensions, &run.extensions)) {
                 return Err("EXTENSIONS");
             }
             member.last_traffic = now;

@@ -7,6 +7,8 @@ mod config;
 mod coop_transport;
 mod game_config;
 mod protocol;
+#[cfg(all(test, feature = "online-client"))]
+pub(crate) use protocol::Request as AdmissionRequest;
 mod rooms;
 mod spectate;
 mod spectate_budget;

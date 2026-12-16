@@ -124,6 +124,8 @@
     "52": 300,
     "53": 300,
     "75": 300,
+    "76": 300,
+    "77": 300,
     "golden_sunflower": 500
   },
   "zombie_health": {
@@ -210,7 +212,40 @@
     "windup_fps": 48,
     "draft_weight": 100
   },
+  "primal_sunflower": {
+    "cost": 75,
+    "cooldown_ticks": 1000,
+    "interval_ticks": 3200,
+    "first_min_ticks": 600,
+    "first_max_ticks": 1200,
+    "sun_value": 50,
+    "giant_value": 75,
+    "draft_weight": 100
+  },
+  "primal_peashooter": {
+    "cost": 175,
+    "cooldown_ticks": 750,
+    "interval_ticks": 285,
+    "damage": 50,
+    "control_percent": 50,
+    "knockback_px": 60,
+    "giant_knockback_px": 28,
+    "stun_ticks": 50,
+    "control_cooldown_ticks": 200,
+    "canIgniteByTorchwood": false,
+    "draft_weight": 100
+  },
   "plant_stars": {
+    "primal_peashooter": {
+      "1": { "threshold": 1000, "ratePercent": 12 },
+      "2": { "threshold": 5000, "ratePercent": 12, "rockControlBonus": 15, "rockHeavyDamagePercent": 20 },
+      "3": { "threshold": 25000, "ratePercent": 12, "rockControlBonus": 15, "rockHeavyDamagePercent": 20, "rockEvery": 3, "rockDirectPercent": 150, "rockSplashPercent": 40, "rockRadiusPx": 60 }
+    },
+    "primal_sunflower": {
+      "1": { "threshold": 300, "ratePercent": 12 },
+      "2": { "threshold": 1200, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15 },
+      "3": { "threshold": 5000, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15, "giantSunChancePercent": 25, "lossRefundTicks": 1000, "lossRefundCap": 50 }
+    },
     "iceberg_lettuce": {
       "1": { "threshold": 80, "cooldownReducePercent": 15 },
       "2": { "threshold": 320, "cooldownReducePercent": 15, "icebergOuterPercent": 5 },

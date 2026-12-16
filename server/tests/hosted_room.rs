@@ -29,7 +29,7 @@ fn host_expiry_releases_the_pause_and_keeps_the_live_match() {
     assert!(sync.contains("ROOM P 1 2 0 0 2 2 "));
     assert!(sync.contains("STATE 1 0 R "));
     assert_eq!(
-        room.admit(3, RoomAdmission::Resume { extensions: [0; 2], key: "host-key" }, expired),
+        room.admit(3, RoomAdmission::Resume { extensions: &[], key: "host-key" }, expired),
         Err("SESSION")
     );
 }
@@ -41,7 +41,7 @@ fn the_first_reserved_member_to_resume_becomes_host_when_no_one_is_online() {
     room.disconnect(1, now);
     room.disconnect(2, now + Duration::from_secs(5));
     let resume = now + Duration::from_secs(16);
-    room.admit(3, RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, resume)
+    room.admit(3, RoomAdmission::Resume { extensions: &[], key: "guest-key" }, resume)
         .unwrap();
     assert!(
         room.command(3, &["SYNC"], resume)
@@ -57,11 +57,11 @@ fn kicked_guest_keeps_the_removal_reason_through_start() {
     assert_eq!(room.command(1, &["KICK", "2", "2"], now), "OK\n");
     assert_eq!(room.command(1, &["START"], now), "OK\n");
     assert_eq!(
-        room.admit(3, RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, now),
+        room.admit(3, RoomAdmission::Resume { extensions: &[], key: "guest-key" }, now),
         Err("KICKED")
     );
     assert_eq!(
-        room.admit(4, RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, now + Duration::from_secs(30)),
+        room.admit(4, RoomAdmission::Resume { extensions: &[], key: "guest-key" }, now + Duration::from_secs(30)),
         Err("SESSION")
     );
 }
@@ -73,7 +73,7 @@ fn hosted_room(now: Instant) -> RoomState {
         now,
     );
     let profile = |key, identity| MemberProfile {
-        extensions: [0; 2],
+        extensions: &[],
         key,
         identity,
         avatar: "0",

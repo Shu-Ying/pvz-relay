@@ -7,7 +7,36 @@ import wave
 import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageOps
-from pack_pak import pack_pak
+from pack_pak import pack_pak, XOR_TABLE, PAK_MAGIC, FILEFLAGS_END
+
+
+def retain_assets(base, target, replace_unit):
+    """Keep every entry outside the unit being replaced, including optional sounds."""
+    with base.open("rb") as stream:
+        def read(n):
+            data = stream.read(n)
+            if len(data) != n:
+                raise ValueError("Truncated base pak")
+            return data.translate(XOR_TABLE)
+
+        if read(8) != PAK_MAGIC.to_bytes(4, "little") + bytes(4):
+            raise ValueError("Invalid base pak")
+        entries = []
+        while read(1)[0] != FILEFLAGS_END:
+            path = Path(read(read(1)[0]).decode("latin1").replace("\\", "/"))
+            if path.anchor or ".." in path.parts or path.parts[:1] != ("ext_plants",):
+                raise ValueError(path)
+            entries.append((path, int.from_bytes(read(4), "little")))
+            read(8)
+        for path, size in entries:
+            data = read(size)
+            if path.parts[1:2] != (replace_unit,):
+                dest = target / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as out:
+                    out.write(data)
+        if stream.read(1):
+            raise ValueError("Unexpected trailing data")
 
 
 def stage_sounds(source, folder):
@@ -84,12 +113,36 @@ def stage(source, folder, names, idle, attack, scale):
         (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
 
 
+def stage_primal_pea(source, folder):
+    stage(source, folder, ("PrimalPeashooter",), 31, 31, 0.85)
+    work = source.parent
+    for name, size in (("rock", "84X75"), ("spike", "114X110"), ("trail", "167X81"), ("chip", "19X22")):
+        stem = "T_SPLAT_PEA_ROCK" if name == "chip" else "T_PEA_ROCK_PROJECTILE"
+        path = work / "proj_preview/parts_2x" / f"IMAGE_EFFECTS_{stem}_{stem}_{size}.png"
+        with Image.open(path) as image:
+            if image.size != tuple(2 * int(n) for n in size.split("X")):
+                raise ValueError(path)
+            image.verify()
+        shutil.copyfile(path, folder / (name + ".png"))
+    for action, ids in (("shoot", (358355064, 637696791, 970715667)),
+                        ("hit", (125001806, 338531042, 354267143, 441163781, 677415462))):
+        for i, audio_id in enumerate(ids, 1):
+            name = f"{action}_{i}.wav"
+            path = work / "sounds_selected" / name
+            if not path.exists():
+                path, = (work / "sounds_wwise").rglob(f"{audio_id}.wav")
+            stage_wave(path, folder / "sounds", name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("--sounds", type=Path, help="Directory containing hit_1..2 and throw_1..3 WAVs")
     parser.add_argument("--iceberg", type=Path, help="Iceberg Lettuce conversion output")
     parser.add_argument("--freeze", type=Path, help="Override the source freeze WAV")
+    parser.add_argument("--primal", type=Path, help="Primal Sunflower conversion output")
+    parser.add_argument("--primal-pea", type=Path, help="Primal Peashooter conversion output")
+    parser.add_argument("--base-pak", type=Path, help="Replace the specified primal unit in an existing extension pak")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     work = args.source.resolve()
@@ -104,9 +157,20 @@ if __name__ == "__main__":
                 break
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         folder = Path(tmp) / "ext_plants/bloomerang"
-        stage(work, folder, ("Bloomerang", "BloomerangProjectile", "BloomerangProjectileHit"), 52, 40, 0.60)
+        primal = args.primal or work.parent.parent / "primalsunflower/out"
+        if args.base_pak:
+            if args.primal_pea and args.primal:
+                parser.error("Choose one unit per incremental update")
+            retain_assets(args.base_pak, Path(tmp), "primalpeashooter" if args.primal_pea else "primalsunflower")
+        else:
+            stage(work, folder, ("Bloomerang", "BloomerangProjectile", "BloomerangProjectileHit"), 52, 40, 0.60)
+        pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
+        if args.primal_pea or (not args.base_pak and pea.is_dir()):
+            stage_primal_pea(pea, folder.parent / "primalpeashooter")
+        if (args.base_pak and not args.primal_pea) or (not args.base_pak and (args.primal or primal.is_dir())):
+            stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
-        if args.iceberg or iceberg.is_dir():
+        if not args.base_pak and (args.iceberg or iceberg.is_dir()):
             dest = folder.parent / "iceberg"
             stage(iceberg, dest, ("IcebergLettuce",), 119, 45, 0.80)
             freeze = args.freeze or iceberg.parent / "sounds/freeze.wav"
@@ -116,9 +180,11 @@ if __name__ == "__main__":
                 stage_wave(freeze, dest / "sounds", "freeze.wav")
             else:
                 print("No freeze WAV, using FOLEY_FROZEN")
-        if sounds:
+        if sounds and not args.base_pak:
             stage_sounds(sounds, folder / "sounds")
-        pack_pak(Path(tmp), output)
+        packed = Path(tmp) / output.name
+        pack_pak(Path(tmp), packed)
+        packed.replace(output)
     runtime = repo / "build/windows/Release"
     runtime.mkdir(parents=True, exist_ok=True)
     shutil.copy2(output, runtime)

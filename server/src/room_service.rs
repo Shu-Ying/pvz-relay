@@ -48,7 +48,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "33";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "34";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -188,25 +188,35 @@ impl PlayerProgress {
     }
 }
 
-// Wire order is fixed by seed ID (53, 75). Zero means unavailable.
-type Extensions = [u64; 2];
+// Wire order is fixed by seed ID (53, 75, 76, 77). Zero means unavailable.
+pub(crate) const MAX_EXTENSIONS: usize = 64;
+type Extensions = Vec<u64>;
 
 pub(crate) fn split_extensions<'a, 'b>(parts: &'a [&'b str]) -> Result<(Extensions, &'a [&'b str]), RoomError> {
-    let Some((field, rest)) = parts.split_last() else { return Ok(([0; 2], parts)) };
-    let Some(text) = field.strip_prefix("ext=") else { return Ok(([0; 2], parts)) };
-    let (a, b) = text.split_once(',').ok_or("INVALID")?;
-    let versions = [a.parse().map_err(|_| "INVALID")?, b.parse().map_err(|_| "INVALID")?];
+    let Some((field, rest)) = parts.split_last() else { return Ok((vec![], parts)) };
+    let Some(text) = field.strip_prefix("ext=") else { return Ok((vec![], parts)) };
+    let mut versions = Vec::new();
+    if !text.is_empty() {
+        for token in text.split(',') {
+            if versions.len() == MAX_EXTENSIONS || !token.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("INVALID");
+            }
+            versions.push(token.parse().map_err(|_| "INVALID")?);
+        }
+    }
     Ok((versions, rest))
 }
 
-fn supports_extensions(local: Extensions, required: Extensions) -> bool {
-    required.iter().zip(local).all(|(&want, have)| want == 0 || want == have)
+fn supports_extensions(local: &[u64], required: &[u64]) -> bool {
+    required.iter().enumerate().all(|(i, &want)| want == 0 || local.get(i) == Some(&want))
 }
 
-fn allowed_seed(extensions: Extensions, seed: u8) -> bool {
+fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
     match seed {
-        53 => extensions[0] != 0,
-        75 => extensions[1] != 0,
+        53 => extensions.get(0).copied().unwrap_or(0) != 0,
+        75 => extensions.get(1).copied().unwrap_or(0) != 0,
+        76 => extensions.get(2).copied().unwrap_or(0) != 0,
+        77 => extensions.get(3).copied().unwrap_or(0) != 0,
         _ => seed <= 49,
     }
 }
@@ -374,7 +384,7 @@ impl Member {
 
 #[derive(Clone, Copy)]
 pub struct MemberProfile<'a> {
-    pub extensions: [u64; 2],
+    pub extensions: &'a [u64],
     pub key: &'a str,
     pub identity: &'a str,
     pub avatar: &'a str,
@@ -389,7 +399,7 @@ pub enum RoomAdmission<'a> {
     },
     Watch { profile: MemberProfile<'a>, password_hex: &'a str },
     Resume {
-        extensions: [u64; 2],
+        extensions: &'a [u64],
         key: &'a str,
     },
 }
@@ -654,18 +664,19 @@ impl RoomState {
             | RoomAdmission::Watch { profile: p, .. } => p.extensions,
             RoomAdmission::Resume { extensions, .. } => *extensions,
         };
-        if self.run.as_ref().is_some_and(|run| !supports_extensions(extensions, run.extensions)) {
+        if extensions.len() > MAX_EXTENSIONS { return Err("INVALID"); }
+        if self.run.as_ref().is_some_and(|run| !supports_extensions(extensions, &run.extensions)) {
             return Err("EXTENSIONS");
         }
         let result = self.attach_member(connection, admission, now);
         if result.is_ok() {
             // Rejoining in the lobby may change the next run's intersection.
             if let Some(seat) = self.connection_seat(connection) {
-                self.member_mut(seat).extensions = extensions;
+                self.member_mut(seat).extensions = extensions.to_vec();
             } else if let Some(seat) = self.partner_connection_seat(connection) {
-                self.member_mut(seat).partner.as_mut().unwrap().extensions = extensions;
+                self.member_mut(seat).partner.as_mut().unwrap().extensions = extensions.to_vec();
             } else if let Some(index) = self.observer_connection(connection) {
-                self.observers[index].as_mut().unwrap().extensions = extensions;
+                self.observers[index].as_mut().unwrap().extensions = extensions.to_vec();
             }
         }
         self.update_coop(now);
@@ -809,7 +820,7 @@ impl RoomState {
             return Err("VERSION");
         }
         let host = member.host;
-        let extensions = self.run.as_ref().map_or([0; 2], |run| run.extensions);
+        let extensions = self.run.as_ref().map_or(&[][..], |run| run.extensions.as_slice());
         match command {
             RoomCommand::Ping => return Ok("PONG\n".into()),
             RoomCommand::Sync(results, defeat_scene) => {
@@ -980,8 +991,10 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
-                let iceberg_enabled = extensions[1] != 0 && self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
-                let bloom_enabled = extensions[0] != 0 && self.game_config.int(&["bloomerang", "draft_weight"], 100, 0, 10000) > 0;
+                let rock_enabled = extensions.get(3).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_peashooter", "draft_weight"], 100, 0, 10000) > 0;
+                let primal_enabled = extensions.get(2).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_sunflower", "draft_weight"], 100, 0, 10000) > 0;
+                let iceberg_enabled = extensions.get(1).copied().unwrap_or(0) != 0 && self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
+                let bloom_enabled = extensions.get(0).copied().unwrap_or(0) != 0 && self.game_config.int(&["bloomerang", "draft_weight"], 100, 0, 10000) > 0;
                 let member = self.member_mut(seat);
                 let round = round.parse::<u8>().map_err(|_| "INVALID")?;
                 if round == 0 && seeds.is_empty() {
@@ -995,7 +1008,7 @@ impl RoomState {
                     let mut preview = Vec::with_capacity(seeds.len());
                     for seed in seeds {
                         let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
-                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled)) || preview.contains(&seed) {
+                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled)) || preview.contains(&seed) {
                             return Err("INVALID");
                         }
                         preview.push(seed);
@@ -1353,6 +1366,7 @@ impl RoomState {
                 }
                 let reconnect_hold = self.phase == Phase::Playing
                     && self.members.iter().flatten().any(|member| !member.online());
+                let extensions = self.run.as_ref().map_or(&[][..], |run| run.extensions.as_slice());
                 let combat_room = self.combat.as_mut().expect("active match");
                 let reply = match combat {
                     ["CARDREADY", "HEX"] => {
@@ -1375,7 +1389,7 @@ impl RoomState {
                             chosen: Some(chosen.parse().map_err(|_| "INVALID")?),
                             rebate: rebate.parse().map_err(|_| "INVALID")?,
                         };
-                        let response = if allowed_seed(extensions, card.seed) && combat_room.gift_card(id, to.parse().map_err(|_| "INVALID")?, card).is_ok() { "GIFTED" } else { "REJECT" };
+                        let response = if card.target().is_some_and(|target| allowed_seed(extensions, target)) && combat_room.gift_card(id, to.parse().map_err(|_| "INVALID")?, card).is_ok() { "GIFTED" } else { "REJECT" };
                         format!("{response} {}\n", id.sequence)
                     }
                     ["GIFTCARD", sequence, to, seed, imitater, cost]
@@ -1404,7 +1418,7 @@ impl RoomState {
                             rebate: 0,
                         };
                         let id = GiftId { seat, sequence };
-                        if allowed_seed(extensions, card.seed) && combat_room.gift_card(id, to, card).is_ok() {
+                        if card.target().is_some_and(|target| allowed_seed(extensions, target)) && combat_room.gift_card(id, to, card).is_ok() {
                             format!("GIFTED {sequence}\n")
                         } else {
                             format!("REJECT {sequence}\n")
@@ -1486,10 +1500,11 @@ impl RoomState {
         let mut players = self.members.iter().flatten().flat_map(|m| {
             std::iter::once(m).chain(m.partner.as_deref().filter(|p| !p.coop_departed))
         });
-        let Some(first) = players.next() else { return [0; 2] };
-        let mut common = first.extensions;
+        let Some(first) = players.next() else { return vec![] };
+        let mut common = first.extensions.clone();
         for player in players {
-            for (version, other) in common.iter_mut().zip(player.extensions) {
+            common.truncate(player.extensions.len());
+            for (version, &other) in common.iter_mut().zip(&player.extensions) {
                 if *version != other { *version = 0; }
             }
         }
@@ -2311,7 +2326,7 @@ impl RoomState {
         (self.phase == Phase::Playing).then(|| {
             let players = std::array::from_fn(|index| {
                 self.viewer_member(index)
-                    .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(m.extensions, r.extensions)))
+                    .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(&m.extensions, &r.extensions)))
                     .and_then(|member| member.connection)
             });
             (self.match_id, players)
@@ -2745,7 +2760,7 @@ fn prepare_member(
     let avatar = parse_avatar(avatar)?;
     validate_hex(name_hex, MAX_NAME_BYTES, false)?;
     Ok(Member {
-        extensions,
+        extensions: extensions.to_vec(),
         partner: None,
         observer_origin: None,
         last_coin_transfer: 0,

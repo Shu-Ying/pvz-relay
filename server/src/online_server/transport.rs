@@ -528,7 +528,7 @@ fn dispatch(
             )?;
             let token = format!("{:032x}", rand::random::<u128>());
             let profile = MemberProfile {
-                extensions,
+                extensions: &extensions,
                 key: &token,
                 identity: &identity,
                 avatar: &avatar.to_string(),
@@ -557,7 +557,7 @@ fn dispatch(
                 None => format!("{:032x}", rand::random::<u128>()),
             };
             let profile = MemberProfile {
-                extensions,
+                extensions: &extensions,
                 key: &token,
                 identity: &identity,
                 avatar: &avatar.to_string(),
@@ -577,7 +577,7 @@ fn dispatch(
             let member = rooms.attach(
                 &room_id,
                 connection,
-                RoomAdmission::Resume { key: &resume_token, extensions },
+                RoomAdmission::Resume { key: &resume_token, extensions: &extensions },
                 now,
             )?;
             (room_id, resume_token, member)

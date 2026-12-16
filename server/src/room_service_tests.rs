@@ -523,7 +523,7 @@ fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
     assert_eq!(
         room.admit(
             3,
-            super::RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" },
+            super::RoomAdmission::Resume { extensions: &[], key: "guest-key" },
             reconnect
         ),
         Ok(())
@@ -564,7 +564,7 @@ fn defeat_animation_survives_a_legacy_member_and_reconnect_before_sync() {
     command(&mut room, 1, "SYNC", now);
     command(&mut room, 2, "SYNC RESULTS ANIM", now);
     room.disconnect(2, now);
-    room.admit(3, super::RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, now)
+    room.admit(3, super::RoomAdmission::Resume { extensions: &[], key: "guest-key" }, now)
         .unwrap();
     assert_eq!(
         command(&mut room, 3, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
@@ -578,7 +578,7 @@ fn defeat_animation_survives_a_legacy_member_and_reconnect_before_sync() {
     assert_eq!(command(&mut room, 3, "M 1 DAMAGEDONE 1 10", now), "OK\n");
     let mid = now + Duration::from_millis(5500);
     room.disconnect(3, mid);
-    room.admit(4, super::RoomAdmission::Resume { extensions: [0; 2], key: "guest-key" }, mid)
+    room.admit(4, super::RoomAdmission::Resume { extensions: &[], key: "guest-key" }, mid)
         .unwrap();
     for connection in [1, 4] {
         let snapshot = command(&mut room, connection, "SYNC RESULTS ANIM", mid);
@@ -1373,17 +1373,24 @@ fn extension_seed_does_not_reuse_special_or_empty_slots() {
     use super::v4;
     assert!(v4::validate_loadout_preview("6", "0,53", "53,49").is_some());
     assert!(v4::validate_loadout_preview("6", "0,53,75", "53,49,75,49").is_some());
-    let full_pool = (0..=48).chain([53, 75]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
-    assert!(v4::validate_loadout_preview("6", &full_pool, "75,49").is_some());
-    assert!(v4::validate_loadout_preview("6", "0,48,75", "48,75").is_none());
-    for id in [49, 50, 51, 52, 54, 74, 76, 255] {
+    let full_pool = (0..=48).chain([53, 75, 76, 77]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+    assert!(v4::validate_loadout_preview("6", &full_pool, "76,49,77,49").is_some());
+    for target in [0, 1, 47, 53, 75, 76, 77] {
+        let picked = format!("48,{target},{target},49");
+        assert!(v4::validate_loadout_preview("6", &full_pool, &picked).is_some());
+        assert!(v4::validate_loadout_preview("6", "48", &format!("48,{target}")).is_none());
+    }
+    for target in [48, 49, 50, 52, 54, 74, 78, 255] {
+        assert!(v4::validate_loadout_preview("6", &full_pool, &format!("48,{target}")).is_none());
+    }
+    for id in [49, 50, 51, 52, 54, 74, 78, 255] {
         assert!(v4::validate_loadout_preview("6", &id.to_string(), &format!("{id},49")).is_none());
     }
     assert!(v4::validate_loadout_preview("6", "0,53", "53,53").is_none());
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
-    room.member_mut(1).extensions = [1, 0];
-    room.member_mut(2).extensions = [1, 0];
+    room.member_mut(1).extensions = vec![1, 0, 0, 0];
+    room.member_mut(2).extensions = vec![1, 0, 0, 0];
     start(&mut room, now, &[2]);
     assert_eq!(command(&mut room, 1, "M 1 CARDREADY", now), "OK\n");
     assert_eq!(command(&mut room, 2, "M 1 CARDREADY", now), "OK\n");
@@ -1392,9 +1399,109 @@ fn extension_seed_does_not_reuse_special_or_empty_slots() {
 }
 
 #[test]
+fn imitater_gifts_require_shared_target_and_preserve_both_star_levels() {
+    for target in [53, 75, 76, 77] {
+        for compatible in [false, true] {
+            let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+            room.member_mut(1).extensions = vec![1, 2, 3, 4];
+            let ext = if compatible { "ext=1,2,3,4" } else { "ext=9,8" };
+            room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+                "room-id", "guest-key", "guest-id", "1", "4775657374", "-", ext], now).unwrap();
+            start(&mut room, now, &[2]);
+            for actor in [1, 2] {
+                assert_eq!(command(&mut room, actor, "M 1 CARDREADY HEX", now), "OK\n");
+            }
+            for (id, gift) in [
+                (1, format!("M 1 GIFTCARD 1 2 48 {target} 150 3 2")),
+                (2, format!("M 1 GIFTCARDHEX 2 2 48 {target} 150 3 2 33 25 20")),
+            ] {
+                let result = if compatible { "GIFTED" } else { "REJECT" };
+                assert_eq!(command(&mut room, 1, &gift, now), format!("{result} {id}\n"));
+            }
+            let reply = command(&mut room, 2, "SYNC", now);
+            assert_eq!(reply.contains(&format!("CARD 1 1 48 {target} 3 2\n")), compatible);
+            assert_eq!(reply.contains(&format!("CARDHEX 1 2 48 {target} 3 2 33 25\n")), compatible);
+        }
+    }
+}
+
+#[test]
+fn primal_sunflower_requires_matching_packs() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.member_mut(1).extensions = vec![0, 0, 42, 54];
+    room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,42"], now).unwrap();
+    start(&mut room, now, &[2]);
+    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 42\n"));
+    for actor in [1, 2] {
+        assert_eq!(command(&mut room, actor, "M 1 CARDREADY", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 76 -1 75", now), "GIFTED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 76 -1\n"));
+}
+
+#[test]
+fn primal_pea_requires_matching_packs() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.member_mut(1).extensions = vec![0, 0, 0, 54];
+    room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,0,54"], now).unwrap();
+    start(&mut room, now, &[2]);
+    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 0 54\n"));
+    for actor in [1, 2] {
+        assert_eq!(command(&mut room, actor, "M 1 CARDREADY", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 77 -1 175", now), "GIFTED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 77 -1\n"));
+    assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,0,0"], now), Err("EXTENSIONS"));
+}
+
+#[test]
+fn lan_fingerprints_and_version_gate() {
+    use super::MAX_EXTENSIONS;
+    for n in [0, 1, 2, 4, 6, MAX_EXTENSIONS] {
+        let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+        let values: Vec<_> = (0..n).map(|i| u64::MAX - i as u64).collect();
+        let fields = values.iter().map(u64::to_string).collect::<Vec<_>>();
+        let ext = format!("ext={}", fields.join(","));
+        room.member_mut(1).extensions = values.clone();
+        room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+            "room-id", "guest-key", "guest-id", "1", "4775657374", "-", &ext], now).unwrap();
+        assert_eq!(room.shared_extensions(), values);
+        start(&mut room, now, &[2]);
+        let expected = format!("EXTENSIONS {}", fields.join(" "));
+        assert!(command(&mut room, 2, "SYNC", now).lines().any(|s| s == expected.trim_end()));
+        if n > 0 {
+            let short = format!("ext={}", fields[..n - 1].join(","));
+            assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
+                "room-id", "watch-key", "watch-id", "0", "41", "-", &short], now), Err("EXTENSIONS"));
+        }
+        room.disconnect(2, now);
+        if n > 0 {
+            assert_eq!(room.handshake_v4(4, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION,
+                "room-id", "guest-key"], now), Err("EXTENSIONS"));
+        }
+        room.handshake_v4(5, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION,
+            "room-id", "guest-key", &ext], now).unwrap();
+    }
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    for mode in ["HOST", "JOIN", "WATCH", "RESUME"] {
+        for version in ["33", "35"] {
+            assert_eq!(room.handshake_v4(2, false, "host-secret",
+                &[mode, version, "room-id", "ext=bad"], now), Err("VERSION"));
+        }
+    }
+    let too_many = format!("ext={}", vec!["1"; MAX_EXTENSIONS + 1].join(","));
+    for field in [&too_many[..], "ext=1,,2", "ext=-1", "ext=18446744073709551616"] {
+        assert_eq!(super::split_extensions(&[field]), Err("INVALID"));
+    }
+}
+
+#[test]
 fn extensions_are_frozen_per_run_and_checked_on_admission() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-    room.member_mut(1).extensions = [123, 456];
+    room.member_mut(1).extensions = vec![123, 456, 789, 42];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
         "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=123,789"], now).unwrap();
     assert_eq!(room.shared_extensions(), [123, 0]);
@@ -1416,18 +1523,18 @@ fn extensions_are_frozen_per_run_and_checked_on_admission() {
 #[test]
 fn missing_partner_pack_excludes_extensions_from_coop() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-    room.member_mut(1).extensions = [123, 456];
+    room.member_mut(1).extensions = vec![123, 456, 789, 42];
     join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
-    assert_eq!(room.shared_extensions(), [0; 2]);
+    assert!(room.shared_extensions().is_empty());
     for actor in [1, 2] {
         assert_eq!(command(&mut room, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
     assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
     assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
-    assert_eq!(room.shared_extensions(), [0; 2]);
+    assert!(room.shared_extensions().is_empty());
     assert_eq!(command(&mut room, 1, "START", now), "OK\n");
     assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
-    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0\n"));
+    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS\n"));
     assert_eq!(command(&mut room, 1, "LOADOUT_PREVIEW 1 6 0,53 53,49", now), "ERR INVALID\n");
 }
 

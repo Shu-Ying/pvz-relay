@@ -13,15 +13,15 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return Some(Vec::new());
         }
         let seeds: Vec<u8> = text.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
-        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75))).then_some(seeds)
+        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75 | 76 | 77))).then_some(seeds)
     }
     let capacity: usize = slots.parse().ok()?;
-    if !(1..=11).contains(&capacity) || pool.len() > 153 || picked.len() > capacity * 6 - 1 {
+    if !(1..=11).contains(&capacity) || pool.len() > 159 || picked.len() > capacity * 6 - 1 {
         return None;
     }
-    let plants = seed_list(pool, 51)?;
+    let plants = seed_list(pool, 53)?;
     let cards = seed_list(picked, capacity * 2)?;
-    let mut owned = [false; 76];
+    let mut owned = [false; 78];
     for plant in plants {
         if plant == 49 { return None; }
         let flag = owned.get_mut(plant as usize)?;
@@ -29,14 +29,14 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return None;
         }
     }
-    let mut selected = [false; 76];
+    let mut selected = [false; 78];
     if cards.len() % 2 != 0 {
         return None;
     }
     for pair in cards.chunks_exact(2) {
         let (seed, imitater) = (pair[0] as usize, pair[1]);
         if !*owned.get(seed)? || std::mem::replace(&mut selected[seed], true)
-            || (seed == 48 && imitater >= 48) || (seed != 48 && imitater != 49)
+            || (seed == 48 && (!crate::room::is_imitater_target(imitater) || !owned[imitater as usize])) || (seed != 48 && imitater != 49)
         {
             return None;
         }
@@ -203,7 +203,7 @@ impl RoomState {
                     return Err("NOT_HOST");
                 }
                 RoomAdmission::Host(MemberProfile {
-                    extensions,
+                    extensions: &extensions,
                     key,
                     identity,
                     avatar,
@@ -212,7 +212,7 @@ impl RoomState {
             }
             ("JOIN", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Join {
                 profile: MemberProfile {
-                    extensions,
+                    extensions: &extensions,
                     key,
                     identity,
                     avatar,
@@ -221,10 +221,10 @@ impl RoomState {
                 password_hex,
             },
             ("WATCH", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Watch {
-                profile: MemberProfile { extensions, key, identity, avatar, name_hex },
+                profile: MemberProfile { extensions: &extensions, key, identity, avatar, name_hex },
                 password_hex,
             },
-            ("RESUME", [key]) => RoomAdmission::Resume { key, extensions },
+            ("RESUME", [key]) => RoomAdmission::Resume { key, extensions: &extensions },
             _ => return Err("COMMAND"),
         };
         self.admit(connection, admission, now)
@@ -467,11 +467,14 @@ impl RoomState {
             if is_partner { primary.partner.as_deref().expect("attached partner") } else { primary }
         });
         if let Some(run) = &self.run {
-            if !super::supports_extensions(viewer.extensions, run.extensions) {
+            if !super::supports_extensions(&viewer.extensions, &run.extensions) {
                 return error_reply("EXTENSIONS");
             }
-            let [a, b] = run.extensions;
-            writeln!(reply, "EXTENSIONS {a} {b}").expect("string writer");
+            reply.push_str("EXTENSIONS");
+            for fingerprint in &run.extensions {
+                write!(reply, " {fingerprint}").expect("string writer");
+            }
+            reply.push('\n');
         }
         if let Some(index) = observer_index {
             writeln!(reply, "WATCH_SELF {}", index + 1).expect("string writer");

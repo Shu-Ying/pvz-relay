@@ -33,8 +33,12 @@ def write_strings(text, properties):
         overrides.update(json.load(translations))
     (properties / "LawnStrings.txt").write_text(text, encoding="utf-8", newline="\n")
     COMPAT["write_overrides"](overrides, properties / "pvz-portable.xml", False)
+    extra_glyphs = (
+        "·—…「」『』（）【】"
+        "镖莴苣冻冰山回旋优化修复新增调整移除兼容版本日志更新下载安装滚动联机同步提示设置"
+    )
     return sorted({
-        char for char in text + "".join(overrides.values())
+        char for char in text + "".join(overrides.values()) + extra_glyphs
         if (ord(char) > 255 or char == "\N{MIDDLE DOT}") and not char.isspace()
     })
 

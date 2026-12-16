@@ -36,7 +36,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 28;
+pub(super) const VERSION: u32 = 29;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
@@ -62,7 +62,7 @@ pub(super) enum Request<'a> {
     },
     List,
     Create {
-        extensions: [u64; 2],
+        extensions: Vec<u64>,
         capacity: usize,
         difficulty: u8,
         name_hex: &'a str,
@@ -72,7 +72,7 @@ pub(super) enum Request<'a> {
         player_name_hex: &'a str,
     },
     Join {
-        extensions: [u64; 2],
+        extensions: Vec<u64>,
         room_id: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         watch: Option<bool>,
@@ -84,7 +84,7 @@ pub(super) enum Request<'a> {
         player_name_hex: &'a str,
     },
     Resume {
-        extensions: [u64; 2],
+        extensions: Vec<u64>,
         room_id: &'a str,
         resume_token: &'a str,
     },
@@ -528,7 +528,7 @@ pub(super) async fn get_resource(endpoint: &Url, accept: &str) -> Result<BufRead
     let authority = &endpoint[Position::BeforeHost..Position::AfterPort];
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {authority}\r\nAccept: {accept}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-        endpoint.path()
+        &endpoint[Position::BeforePath..Position::AfterQuery]
     );
     socket
         .write_all(request.as_bytes())

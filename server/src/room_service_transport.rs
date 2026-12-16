@@ -215,7 +215,7 @@ impl Service {
         mut connection: BufReader<TcpStream>,
     ) -> io::Result<()> {
         let mut line = String::new();
-        if !read_frame(&mut connection, &mut line, FRAME_LIMIT)? {
+        if !read_frame(&mut connection, &mut line, FRAME_LIMIT + 21 * super::MAX_EXTENSIONS)? {
             return Ok(());
         }
         let parts: Vec<_> = line.split_ascii_whitespace().collect();

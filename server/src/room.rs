@@ -44,6 +44,21 @@ pub struct GiftCard {
     pub rebate: u32,
 }
 
+pub(crate) fn is_imitater_target(seed: u8) -> bool {
+    matches!(seed, 0..=47 | 53 | 75..=77)
+}
+
+impl GiftCard {
+    pub(crate) fn target(self) -> Option<u8> {
+        let seed = match (self.seed, self.imitater) {
+            (48, target) => u8::try_from(target).ok()?,
+            (seed, -1) => seed,
+            _ => return None,
+        };
+        is_imitater_target(seed).then_some(seed)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RelayDirection {
     #[default]
@@ -141,7 +156,7 @@ impl ElementReactions {
             .all(|(&value, max)| value <= max)
             && self.shock_cd_ticks <= 6000
             && self.pyro_accumulator <= 99
-            && matches!(self.pyro_source, -1..=48 | 53 | 75)
+            && matches!(self.pyro_source, -1..=48 | 53 | 75 | 76 | 77)
             && (self.pyro_owner == -1 || (1..=4).contains(&self.pyro_owner))
             && (self.has_pyro_dot()
                 || (self.pyro_accumulator == 0 && self.pyro_source == -1 && self.pyro_owner == -1))
@@ -366,7 +381,7 @@ impl ElementState {
             || self.gauge_bp > 10_000
             || self.decay_ticks > 200
             || self.poison_extended_ticks > MAX_POISON_EXTENSION
-            || !matches!(self.trigger_plant, -1..=48 | 53 | 75)
+            || !matches!(self.trigger_plant, -1..=48 | 53 | 75 | 76 | 77)
             || self.owner != -1
                 && (self.owner < 1
                     || self.owner > 4
@@ -977,7 +992,7 @@ impl Room {
     pub fn gift_card(&mut self, id: GiftId, to: SeatId, card: GiftCard) -> Result<SunDrop, Error> {
         // IDs 49 through 52 are special seeds and cannot be gifted.
         if !(50..=MAX_SUN).contains(&card.cost)
-            || !matches!((card.seed, card.imitater), (0..=47 | 53 | 75, -1) | (48, 0..=47))
+            || card.target().is_none()
             || card.slot_damage > 1000
             || card.chosen.is_some_and(|bonus| bonus > 1000)
             || card.rebate > card.cost - 50

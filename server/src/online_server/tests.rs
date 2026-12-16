@@ -24,7 +24,7 @@ fn hosted_room_ceiling_applies_to_default_and_legacy_configs() {
     let rooms = Rooms::new(config.max_rooms, config.empty_room_ttl);
     let settings = || RoomSettings::hosted(2, 0, "74657374", "-").unwrap();
     let host = MemberProfile {
-        extensions: [0; 2],
+        extensions: &[],
         key: "host-token",
         identity: "host-id",
         avatar: "0",
@@ -42,7 +42,7 @@ fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
     let rooms = Rooms::new(1, Duration::from_secs(1));
     let settings = || RoomSettings::hosted(2, 0, "74657374", "-").unwrap();
     let host = MemberProfile {
-        extensions: [0; 2],
+        extensions: &[],
         key: "host-token",
         identity: "host-id",
         avatar: "0",
@@ -59,7 +59,7 @@ fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
         .attach(
             &id,
             3,
-            RoomAdmission::Resume { extensions: [0; 2], key: host.key },
+            RoomAdmission::Resume { extensions: &[], key: host.key },
             now + Duration::from_secs(14),
         )
         .unwrap();
@@ -72,7 +72,7 @@ fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
         rooms.attach(
             &id,
             4,
-            RoomAdmission::Resume { extensions: [0; 2], key: host.key },
+            RoomAdmission::Resume { extensions: &[], key: host.key },
             now + Duration::from_secs(15)
         ),
         Err("NOT_FOUND")
@@ -89,7 +89,7 @@ fn config_reload_preserves_existing_room_snapshots_and_rejects_malformed_json() 
     let path = std::env::temp_dir().join(format!("pvz-game-config-{:032x}.json", rand::random::<u128>()));
     let rooms = Rooms::new(3, Duration::from_secs(1)).with_game_config(path.clone());
     let settings = || RoomSettings::hosted(2, 0, "74657374", "-").unwrap();
-    let host = MemberProfile { extensions: [0; 2], key: "host-token", identity: "host-id", avatar: "0", name_hex: "686f7374" };
+    let host = MemberProfile { extensions: &[], key: "host-token", identity: "host-id", avatar: "0", name_hex: "686f7374" };
     let now = Instant::now();
     assert_eq!(rooms.config.latest().bytes(), b"{}");
 
@@ -179,13 +179,14 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
     }
 
     let url = format!("ws://{address}/game");
-    let mut old_version = Peer::connect(&url).await;
-    assert_eq!(
-        old_version
-            .request(json!({"type":"hello", "protocol_version":VERSION - 1, "server_password":"server-secret"}))
-            .await["code"],
-        "VERSION"
-    );
+    for version in [VERSION - 1, VERSION + 1] {
+        let mut incompatible = Peer::connect(&url).await;
+        assert_eq!(
+            incompatible.request(json!({"type":"hello", "protocol_version":version,
+                "server_password":"server-secret"})).await["code"],
+            "VERSION"
+        );
+    }
     #[cfg(feature = "online-client")]
     assert_eq!(crate::online_client::pvz_online_protocol_version(), VERSION);
     let mut wrong = Peer::connect(&url).await;

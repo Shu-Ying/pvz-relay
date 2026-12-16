@@ -32,7 +32,7 @@ const CONFIG_RETRY_DELAY: Duration = Duration::from_millis(350);
 const COMMAND_SPACING: Duration = Duration::from_millis(8);
 const MAX_PENDING: usize = 64;
 const MAX_COMMAND: usize = 1024;
-const MAX_ADMISSION: usize = 2048;
+const MAX_ADMISSION: usize = 2048 + 21 * crate::room_service::MAX_EXTENSIONS;
 const COMMAND_CAPACITY: usize = 64 * 1024;
 const REPLY_CAPACITY: usize = 512 * 1024;
 const CREATE_UNCERTAIN: Code = "CREATE_UNCERTAIN";
@@ -638,6 +638,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fetched.unwrap().hash(), config.hash());
+    }
+
+    #[cfg(feature = "online-server")]
+    #[test]
+    fn admission_fingerprints_round_trip() {
+        use crate::online_server::AdmissionRequest as Incoming;
+        use crate::room_service::{MAX_EXTENSIONS, ROOM_HANDSHAKE_VERSION as V};
+        for n in [0, 1, 2, 4, 6, MAX_EXTENSIONS] {
+            let values: Vec<_> = (0..n).map(|i| u64::MAX - i as u64).collect();
+            let csv = values.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+            for command in [
+                "CREATE 2 0 41 - id 0 41".to_string(),
+                format!("JOIN {V} room token id 0 41 -"),
+                format!("WATCH {V} room token id 0 41 -"),
+                format!("RESUME {V} room token"),
+            ] {
+                let line = format!("{command} ext={csv}");
+                let (request, _) = admission_request(&line, true).unwrap();
+                let mut json = serde_json::to_value(request).unwrap();
+                let decode = |json| match serde_json::from_value::<Incoming>(json).unwrap() {
+                    Incoming::Create { extensions, .. } if command.starts_with("CREATE") => extensions,
+                    Incoming::Join { extensions, watch, .. } if watch == command.starts_with("WATCH") => extensions,
+                    Incoming::Resume { extensions, .. } if command.starts_with("RESUME") => extensions,
+                    _ => panic!("unexpected admission"),
+                };
+                assert_eq!(decode(json.clone()), values);
+                json.as_object_mut().unwrap().remove("extensions");
+                assert!(decode(json.clone()).is_empty());
+                json["extensions"] = serde_json::json!(vec![1; MAX_EXTENSIONS + 1]);
+                assert!(serde_json::from_value::<Incoming>(json).is_err());
+            }
+        }
     }
 
     #[test]
