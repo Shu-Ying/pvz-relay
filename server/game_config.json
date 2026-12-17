@@ -63,7 +63,7 @@
     "normalEfficiencyPercent": 75,
     "eliteEfficiencyPercent": 50
   },
-  "sun_crit": {"missBonusBasisPoints": 50, "chargePercent": 25, "rewardMinUnits": 1, "rewardMaxUnits": 4},
+  "sun_crit": {"missBonusBasisPoints": 200, "baseChargePercent": 20, "chargePercent": 50, "rewardMinUnits": 1, "rewardMaxUnits": 4, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 2},
   "enemy_hexes": {
     "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
     "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5}

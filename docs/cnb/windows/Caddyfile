@@ -2,7 +2,7 @@ pvz.diuse.work {
     root * C:/Users/Administrator/Desktop/PVZ/releases
     @internal {
         path /internal/pvz/*
-        remote_ip 43.143.70.57
+        remote_ip target.ip
     }
     handle @internal {
         request_body {

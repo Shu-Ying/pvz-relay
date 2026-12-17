@@ -37,7 +37,7 @@
 2. 将 [pvz_ops](windows/pvz_ops/) 复制到真寻已加载的本地插件目录，确认使用 NoneBot2、FastAPI、OneBot v11、httpx 和 Python 3.10+，或在初始化后调用 `nonebot.load_plugin("pvz_ops")` 加载可导入的包。使用一个 OneBot v11 账号和单进程，监听 `127.0.0.1:8080`，命令前缀包含 `/`。配置示例如下，替换示例 QQ 号和占位符。两侧使用同一个随机密钥，例如用 `openssl rand -hex 32` 生成，只保存到两台主机的受限配置文件。
 
 ```dotenv
-PVZ_DEBIAN_BASE_URL=http://43.143.70.57:8765
+PVZ_DEBIAN_BASE_URL=http://127.0.0.1:8765
 PVZ_SHARED_SECRET=<64位随机十六进制>
 PVZ_VERSION_JSON_PATH=C:/Users/Administrator/Desktop/PVZ/releases/version.json
 PVZ_NOTIFY_GROUP_IDS=[123456]

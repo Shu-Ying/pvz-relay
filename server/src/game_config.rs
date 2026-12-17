@@ -169,6 +169,15 @@ impl GameConfig {
         path.iter().try_fold(&self.values, |value, key| match value {
             Value::Array(items) => key.parse::<usize>().ok().and_then(|idx| items.get(idx)),
             _ => value.get(*key),
+        }).or_else(|| {
+            // Keep the original configuration bytes and hash for older rooms.
+            static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "baseChargePercent": 20, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 2
+            }));
+            match path {
+                ["sun_crit", key] => DEFAULTS.get(*key),
+                _ => None,
+            }
         })
     }
 
@@ -326,5 +335,16 @@ mod client_api {
         result
             .filter(|value| (min..=max).contains(value))
             .unwrap_or(default)
+    }
+}
+
+#[test]
+fn sun_crit_defaults_preserve_legacy_overrides() {
+    let config = GameConfig::parse(br#"{"sun_crit":{"chargePercent":25}}"#).unwrap();
+    for (key, expected) in [
+        ("baseChargePercent", 20), ("chargePercent", 25),
+        ("primalRewardMinUnits", 1), ("primalRewardMaxUnits", 2),
+    ] {
+        assert_eq!(config.int(&["sun_crit", key], -1, 0, 100), expected);
     }
 }
