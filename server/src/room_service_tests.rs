@@ -1399,6 +1399,23 @@ fn extension_seed_does_not_reuse_special_or_empty_slots() {
 }
 
 #[test]
+fn imitater_preview_checks_each_shared_fingerprint_and_ownership() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.member_mut(1).extensions = vec![1, 2, 3, 4];
+    room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=1,9,3"], now).unwrap();
+    for (actor, cmd) in [(2, "READY 1"), (1, "START"), (1, "LOAD 1"), (2, "LOAD 1")] {
+        assert_eq!(command(&mut room, actor, cmd, now), "OK\n");
+    }
+    for target in [0, 40, 47, 48, 49, 52, 53, 75, 76, 77] {
+        let preview = format!("LOADOUT_PREVIEW 1 6 48,{target} 48,{target}");
+        let expected = if matches!(target, 0 | 40 | 47 | 53 | 76) { "OK\n" } else { "ERR INVALID\n" };
+        assert_eq!(command(&mut room, 1, &preview, now), expected, "{target}");
+    }
+    assert_eq!(command(&mut room, 1, "LOADOUT_PREVIEW 1 6 48 48,76", now), "ERR INVALID\n");
+}
+
+#[test]
 fn imitater_gifts_require_shared_target_and_preserve_both_star_levels() {
     for target in [53, 75, 76, 77] {
         for compatible in [false, true] {
@@ -2089,7 +2106,10 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     assert!(!boss.interrupt_head(1, 6, 60));
     assert!(!boss.interrupt_head(1, 6, 60)); // Replayed cumulative contribution
     assert!(boss.interrupt_head(2, 6, 155));
-    assert_eq!(boss.action, BossAction::Idle);
+    // Scheme B: the ball is cancelled but the head stays down for the remaining window.
+    assert_eq!(boss.action, BossAction::HeadDown);
+    assert_ne!(boss.action_col, 0);
+    assert!(boss.action_remaining_ms >= 6000);
 
     // Room command routing + Finished phase guard.
     let match_id = room.match_id;

@@ -6,6 +6,10 @@ use serde::Deserialize;
 
 // HeadDown uses the otherwise unused column. Legacy ball actions have column 0.
 const BEND_ONLY: u8 = 1;
+// A HeadDown whose charging ball was interrupted/cancelled. Still head-down (no
+// early rise) but the ball is gone, so the client must drop the row warning and
+// must not spit a ball. Distinct from BEND_ONLY so the full remaining window runs.
+const BEND_BALL_CANCELLED: u8 = 2;
 const RISE_MS: u64 = 2000;
 const PHASE_HITSTOP_MS: u64 = 500;
 const SPIT_MS: u64 = 3500;
@@ -216,6 +220,8 @@ pub struct BossConfig {
     pub p2_threshold: f64,
     pub p3_threshold: f64,
     pub max_damage_percent_per_bend: u32,
+    /// Head-down window kept after a charging ball is interrupted or cancelled.
+    pub min_bend_remaining_ms: u64,
     pub hijack_enabled: bool,
     pub hijack_duration_ms: u64,
     pub hijack_pool: Vec<String>,
@@ -235,7 +241,10 @@ pub struct BossConfig {
     escalation: u32,
     escalation_cap: u32,
     pub interrupt_threshold: u32,
-    buildup_multiplier: f64,
+    /// Boss element-slot buildup efficiency (95% resistance at 0.05). Slot gauges
+    /// live client-side; the server keeps this value for config parity and tests.
+    pub buildup_multiplier: f64,
+    interrupt_buildup_multiplier: f64,
 }
 
 impl BossConfig {
@@ -385,6 +394,7 @@ impl BossConfig {
             p2_threshold: threshold("p2", 0.80, 0.05, 0.99),
             p3_threshold: threshold("p3", 0.25, 0.01, 0.95),
             max_damage_percent_per_bend: config.int(&["boss_zomboss", "maxDamagePercentPerBend"], 20, 1, 100) as u32,
+            min_bend_remaining_ms: config.min_bend_remaining_ms(),
             hijack_enabled: config.boolean(&["boss_zomboss", "mutatorHijack", "enabled"], true),
             hijack_duration_ms: (config.float(&["boss_zomboss", "mutatorHijack", "durationSec"], 20.0, 1.0, 120.0)
                 * 1000.0)
@@ -402,11 +412,8 @@ impl BossConfig {
                 interval("periodicIntervalSecInP2", 42.0),
                 interval("periodicIntervalSecInP3", 28.0),
             ],
-            buildup_multiplier: config
-                .value(&["boss_zomboss", "elementBuildupMultiplier"])
-                .and_then(|v| v.as_f64())
-                .filter(|v| (0.0..=2.0).contains(v))
-                .unwrap_or(0.5),
+            buildup_multiplier: config.boss_element_buildup_multiplier(),
+            interrupt_buildup_multiplier: config.boss_element_interrupt_buildup_multiplier(),
             rates,
             bungee_delay_ms: millis(actions.initial_bungee_delay_sec),
             grace_ms: millis(actions.rv_transition_grace_sec),
@@ -587,6 +594,25 @@ impl BossState {
         true
     }
 
+    /// Cancel only the charging ball while keeping the head-down window alive.
+    /// Repeated signals are ignored upstream because `action_col` leaves 0, so the
+    /// escalation counter, cooldown, and remaining-time floor are each applied once.
+    fn cancel_charged_ball(&mut self) {
+        // The charge was resolved like a fired ball: write the ball cooldown and
+        // leave the color history untouched (a cancelled ball never rolled out).
+        self.ball_end = Some(self.elapsed_ms);
+        self.interrupt_totals.clear();
+        // Reuse the existing synced column field as a "no ball, still head-down"
+        // marker. The client drops the row warning and never spits a ball, while
+        // the server keeps the full (possibly extended) remaining window.
+        self.action_col = BEND_BALL_CANCELLED;
+        // Guarantee a minimum remaining head-down window. Never shorten it.
+        let floor = self.config.min_bend_remaining_ms;
+        if self.action_remaining_ms < floor {
+            self.action_remaining_ms = floor;
+        }
+    }
+
     fn end_bend(&mut self, phase_change: bool) {
         if self.action_col == 0 && self.action_remaining_ms > SPIT_END_MS {
             // Early termination of a charge or spit also consumes its cooldown.
@@ -616,10 +642,12 @@ impl BossState {
     }
 
     pub fn interrupt_raw(&mut self, seat: usize, action_seq: u64, milli: u32) -> bool {
+        // Charge interrupts use their own multiplier so raising boss element-slot
+        // resistance never changes the ice/fire ball interrupt difficulty.
         self.record_charge(
             seat,
             action_seq,
-            f64::from(milli) / 1000. * self.config.buildup_multiplier,
+            f64::from(milli) / 1000. * self.config.interrupt_buildup_multiplier,
         )
     }
 
@@ -638,7 +666,10 @@ impl BossState {
             return false;
         }
         self.element_interrupt_count = self.element_interrupt_count.saturating_add(1);
-        self.end_bend(false);
+        // Scheme B: cancel the ball only; stay head-down for the remaining window.
+        // Damage keeps accumulating on the same `head_down_action_seq`, so the
+        // 20% per-bend cap still ends the bend through `apply_damage`.
+        self.cancel_charged_ball();
         true
     }
 
@@ -983,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_charge_does_not_change_color_history() {
+    fn interrupted_charge_stays_head_down_and_keeps_color_history() {
         let mut b = BossState::new(&GameConfig::empty(), Difficulty::Normal, 1);
         b.action = BossAction::HeadDown;
         b.action_seq = 2;
@@ -992,7 +1023,10 @@ mod tests {
         b.elapsed_ms = 60000;
         assert!(b.interrupt_head(1, 2, 195));
         assert_eq!(b.last_ball, Some((1, true)));
-        assert_eq!(b.risen_at, Some(62000));
+        assert_eq!(b.action, BossAction::HeadDown);
+        assert_eq!(b.action_col, BEND_BALL_CANCELLED);
+        assert_eq!(b.action_remaining_ms, 9000); // Already above the floor; never shortened.
+        assert_eq!(b.risen_at, None);
         assert_eq!(b.ball_end, Some(60000));
     }
 
@@ -1094,6 +1128,138 @@ mod tests {
         assert_eq!(b.element_interrupt_count, 2);
     }
 
+    fn head_down_with_charge(remaining: u64) -> BossState {
+        let mut b = BossState::new(&GameConfig::empty(), Difficulty::Normal, 1);
+        b.action = BossAction::HeadDown;
+        b.action_seq = 7;
+        b.head_down_action_seq = Some(7);
+        b.action_col = 0;
+        b.action_remaining_ms = remaining;
+        b.elapsed_ms = 60000;
+        b
+    }
+
+    #[test]
+    fn charge_interrupt_cancels_ball_but_keeps_bend_and_records_cooldown() {
+        let mut b = head_down_with_charge(9000);
+        let mut rng = StdRng::seed_from_u64(11);
+        b.apply_damage(1, 1, 1000, 7, &mut rng);
+        let damage_before = b.head_down_damage;
+        assert!(b.interrupt_head(1, 7, 195));
+        // Ball is gone, but the head stays down with the same damage counter.
+        assert_eq!(b.action, BossAction::HeadDown);
+        assert_eq!(b.action_col, BEND_BALL_CANCELLED);
+        assert_eq!(b.head_down_action_seq, Some(7));
+        assert_eq!(b.head_down_damage, damage_before);
+        assert_eq!(b.risen_at, None);
+        // Cooldown/anti-consecutive data written as for a resolved ball.
+        assert_eq!(b.ball_end, Some(60000));
+        assert_eq!(b.element_interrupt_count, 1);
+        // Same cumulative threshold: seat 2 completes nothing new; repeats are ignored.
+        assert!(!b.interrupt_head(2, 7, 1));
+        assert!(!b.interrupt_raw(3, 7, 500_000));
+        assert_eq!(b.element_interrupt_count, 1);
+        assert_eq!(b.action_col, BEND_BALL_CANCELLED);
+    }
+
+    #[test]
+    fn interrupt_floors_short_remaining_and_never_shrinks_long_remaining() {
+        let mut short = head_down_with_charge(4000);
+        assert!(short.interrupt_head(1, 7, 195));
+        assert_eq!(short.action_remaining_ms, 6000);
+        assert_eq!(short.config.min_bend_remaining_ms, 6000);
+
+        let mut long = head_down_with_charge(9000);
+        assert!(long.interrupt_head(1, 7, 195));
+        assert_eq!(long.action_remaining_ms, 9000);
+
+        let cfg =
+            GameConfig::parse(br#"{"boss_zomboss":{"minBendRemainingSecAfterInterrupt":5.0}}"#)
+                .unwrap();
+        let mut custom = BossState::new(&cfg, Difficulty::Normal, 1);
+        custom.action = BossAction::HeadDown;
+        custom.action_seq = 9;
+        custom.action_col = 0;
+        custom.action_remaining_ms = 4000; // Still inside the charge window (> SPIT_MS).
+        custom.elapsed_ms = 1000;
+        assert_eq!(custom.config.min_bend_remaining_ms, 5000);
+        assert!(custom.interrupt_raw(1, 9, 390_000));
+        assert_eq!(custom.action_remaining_ms, 5000);
+        // A zero floor still cancels the ball without forcing an extension.
+        let cfg0 =
+            GameConfig::parse(br#"{"boss_zomboss":{"minBendRemainingSecAfterInterrupt":0.0}}"#)
+                .unwrap();
+        let mut zero = BossState::new(&cfg0, Difficulty::Normal, 1);
+        zero.action = BossAction::HeadDown;
+        zero.action_seq = 9;
+        zero.action_col = 0;
+        zero.action_remaining_ms = 4000;
+        zero.elapsed_ms = 1000;
+        assert!(zero.interrupt_raw(1, 9, 390_000));
+        assert_eq!(zero.action_remaining_ms, 4000);
+        assert_eq!(zero.action, BossAction::HeadDown);
+        assert_eq!(zero.action_col, BEND_BALL_CANCELLED);
+    }
+
+    #[test]
+    fn interrupted_bend_still_rises_at_shared_damage_cap() {
+        let mut b = head_down_with_charge(6000);
+        b.phase = 3; // Stay clear of the 80%/25% phase floors and their hitstop.
+        let mut rng = StdRng::seed_from_u64(12);
+        assert!(b.interrupt_head(1, 7, 195));
+        assert_eq!(b.action, BossAction::HeadDown);
+
+        let cap = ((u64::from(b.max_hp) * u64::from(b.config.max_damage_percent_per_bend)) / 100)
+            .max(1) as u32;
+        assert!(b.apply_damage(1, 1, cap - b.head_down_damage, 7, &mut rng));
+        assert_eq!(b.head_down_damage, cap);
+        assert_eq!(b.head_down_action_seq, None);
+        assert_eq!(b.action, BossAction::Idle);
+        assert_eq!(b.risen_at, Some(62000));
+        assert_eq!(b.action_remaining_ms, RISE_MS);
+    }
+
+    #[test]
+    fn rolled_ball_destruction_does_not_extend_bend() {
+        let mut rng = StdRng::seed_from_u64(13);
+        let mut b = head_down_with_charge(2660);
+        b.head_down_action_seq = None;
+        b.last_ball = Some((7, false));
+        b.countered = false;
+        let before = b.action_remaining_ms;
+        assert!(b.interrupt_head(1, 7, 0));
+        assert_eq!(b.action, BossAction::HeadDown);
+        assert_eq!(b.action_col, 0);
+        assert_eq!(b.action_remaining_ms, before);
+        assert_eq!(b.risen_at, None);
+        assert_eq!(b.element_interrupt_count, 0);
+        // A second report for the same rolled ball is idempotent.
+        assert!(!b.interrupt_head(2, 7, 0));
+        // Element buildup past contact cannot restart a cancelled/charged window.
+        assert!(!b.interrupt_raw(1, 7, 390_000));
+        let _ = &mut rng;
+    }
+
+    #[test]
+    fn charge_interrupt_and_cap_share_one_damage_budget_across_seats() {
+        let mut b = head_down_with_charge(5000);
+        let mut rng = StdRng::seed_from_u64(14);
+        // Partial element buildup from two seats cancels the ball once.
+        assert!(!b.interrupt_head(1, 7, 120));
+        assert!(b.interrupt_head(2, 7, 75));
+        assert_eq!(b.element_interrupt_count, 1);
+        assert_eq!(b.action_remaining_ms, 6000);
+        // Damage from both seats keeps accumulating to the single 20% cap.
+        let cap = ((u64::from(b.max_hp) * u64::from(b.config.max_damage_percent_per_bend)) / 100)
+            .max(1) as u32;
+        assert!(b.apply_damage(1, 1, cap / 2, 7, &mut rng));
+        assert!(b.apply_damage(2, 1, cap, 7, &mut rng));
+        assert_eq!(b.head_down_damage, cap);
+        assert_eq!(b.action, BossAction::Idle);
+        assert!(b.apply_damage(3, 1, cap, 7, &mut rng));
+        assert_eq!(b.head_down_damage, cap);
+    }
+
     #[test]
     fn resistance_applies_once_before_pooling_fractional_seats() {
         let mut b = BossState::new(&GameConfig::empty(), Difficulty::Extreme, 2);
@@ -1107,5 +1273,34 @@ mod tests {
         assert!(b.interrupt_raw(2, 4, 391000));
         assert_eq!(b.element_interrupt_count, 1);
         assert!(!b.interrupt_raw(2, 4, 391000));
+    }
+
+    #[test]
+    fn ninety_five_percent_slot_resistance_does_not_change_interrupt_threshold() {
+        // Only the slot multiplier moves to 0.05; the interrupt multiplier stays 0.5.
+        let cfg = GameConfig::parse(
+            br#"{"boss_zomboss":{"elementBuildupMultiplier":0.05,"elementInterruptBuildupMultiplier":0.5}}"#,
+        )
+        .unwrap();
+        let parsed = BossConfig::from_config(&cfg, Difficulty::Normal);
+        assert_eq!(parsed.buildup_multiplier, 0.05);
+        assert_eq!(parsed.interrupt_buildup_multiplier, 0.5);
+
+        let mut b = BossState::new(&cfg, Difficulty::Normal, 1);
+        b.action = BossAction::HeadDown;
+        b.action_seq = 7;
+        b.head_down_action_seq = Some(7);
+        b.action_col = 0;
+        b.action_remaining_ms = 9000;
+        b.elapsed_ms = 60000;
+        // Normal/solo threshold is 195; 390000 milli * 0.5 = 195 exactly.
+        // If the 0.05 slot multiplier leaked in, this would need 20x more buildup.
+        assert_eq!(b.effective_threshold, 195);
+        assert!(!b.interrupt_raw(1, 7, 389000)); // 194.5, below threshold
+        assert!(b.interrupt_raw(2, 7, 390000)); // +195.0, reaches threshold
+        assert_eq!(b.element_interrupt_count, 1);
+        assert_eq!(b.action, BossAction::HeadDown);
+        assert_eq!(b.action_col, BEND_BALL_CANCELLED);
+        assert_eq!(b.ball_end, Some(60000));
     }
 }

@@ -1148,7 +1148,7 @@
     "stats": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
     "production": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
     "haste": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "cooldownReducePercent": {"1": 7, "2": 10, "3": 15}},
-    "intensity": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 5, "qualityPercents": {"1": 5, "2": 10, "3": 15}, "elementBuildupPercent": {"1": 1, "2": 3, "3": 5}},
+    "intensity": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 5, "qualityPercents": {"1": 5, "2": 10, "3": 15}, "elementBuildupPercent": {"1": 10, "2": 20, "3": 30}},
     "pea-double-shot": {
       "enabled": true,
       "weight": 1,
@@ -2352,8 +2352,10 @@
       "p2": 0.80,
       "p3": 0.25
     },
-    "elementBuildupMultiplier": 0.5,
+    "elementBuildupMultiplier": 0.05,
+    "elementInterruptBuildupMultiplier": 0.5,
     "maxDamagePercentPerBend": 20,
+    "minBendRemainingSecAfterInterrupt": 6.0,
     "executeFallbackDamagePercent": 3.0,
     "iceFireBallElementInterruptThreshold": 260,
     "iceFireBallInterruptPlayerScale": [1.0, 1.5, 2.0, 2.5],

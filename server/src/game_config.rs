@@ -233,6 +233,46 @@ impl GameConfig {
         self.int(&["blind_box", "shell_health"], 75, 1, 100_000)
     }
 
+    fn clamped_number(&self, path: &[&str], default: f64, min: f64, max: f64) -> f64 {
+        self.value(path)
+            .and_then(Value::as_f64)
+            .unwrap_or(default)
+            .clamp(min, max)
+    }
+
+    /// Boss-only element gauge buildup efficiency. Missing values default to 0.05
+    /// (95% resistance); out-of-range values clamp to [0.0, 1.0].
+    pub fn boss_element_buildup_multiplier(&self) -> f64 {
+        self.clamped_number(
+            &["boss_zomboss", "elementBuildupMultiplier"],
+            0.05,
+            0.0,
+            1.0,
+        )
+    }
+
+    /// Multiplier for accumulating ice/fire ball charge interrupts. Missing values
+    /// default to 0.5 (legacy behaviour); out-of-range values clamp to [0.0, 2.0].
+    pub fn boss_element_interrupt_buildup_multiplier(&self) -> f64 {
+        self.clamped_number(
+            &["boss_zomboss", "elementInterruptBuildupMultiplier"],
+            0.5,
+            0.0,
+            2.0,
+        )
+    }
+
+    /// Minimum head-down window kept when a charging ball is interrupted or cancelled.
+    /// Missing values default to 6.0 seconds; out-of-range values clamp to [0.0, 20.0].
+    pub fn min_bend_remaining_ms(&self) -> u64 {
+        let seconds = self
+            .value(&["boss_zomboss", "minBendRemainingSecAfterInterrupt"])
+            .and_then(Value::as_f64)
+            .unwrap_or(6.0)
+            .clamp(0.0, 20.0);
+        (seconds * 1000.0).round() as u64
+    }
+
     pub fn wire(&self) -> String {
         let mut wire = format!("GAMECFG {} {}\n", self.hash, self.json.len());
         for chunk in self.json.chunks(480) {
@@ -336,6 +376,69 @@ mod client_api {
             .filter(|value| (min..=max).contains(value))
             .unwrap_or(default)
     }
+}
+
+#[test]
+fn min_bend_remaining_defaults_to_six_seconds_and_clamps() {
+    assert_eq!(
+        GameConfig::parse(b"{}").unwrap().min_bend_remaining_ms(),
+        6000
+    );
+    let cfg = GameConfig::parse(br#"{"boss_zomboss":{"minBendRemainingSecAfterInterrupt":9.25}}"#)
+        .unwrap();
+    assert_eq!(cfg.min_bend_remaining_ms(), 9250);
+    for (raw, expected) in [("-3", 0), ("99", 20000), ("null", 6000), ("\"7\"", 6000)] {
+        let bytes = format!(r#"{{"boss_zomboss":{{"minBendRemainingSecAfterInterrupt":{raw}}}}}"#);
+        assert_eq!(
+            GameConfig::parse(bytes.as_bytes())
+                .unwrap()
+                .min_bend_remaining_ms(),
+            expected,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn boss_multipliers_default_and_clamp_independently() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert_eq!(empty.boss_element_buildup_multiplier(), 0.05);
+    assert_eq!(empty.boss_element_interrupt_buildup_multiplier(), 0.5);
+
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    assert_eq!(shipped.boss_element_buildup_multiplier(), 0.05);
+    assert_eq!(shipped.boss_element_interrupt_buildup_multiplier(), 0.5);
+    let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    assert_eq!(example.boss_element_buildup_multiplier(), 0.05);
+    assert_eq!(example.boss_element_interrupt_buildup_multiplier(), 0.5);
+    assert_eq!(
+        include_bytes!("../game_config.json").as_slice(),
+        include_bytes!("../game_config.example.json").as_slice()
+    );
+
+    for (raw, slot, interrupt) in [
+        ("-1", 0.0, 0.0),
+        ("3", 1.0, 2.0),
+        ("0", 0.0, 0.0),
+        ("null", 0.05, 0.5),
+    ] {
+        let bytes = format!(
+            r#"{{"boss_zomboss":{{"elementBuildupMultiplier":{raw},"elementInterruptBuildupMultiplier":{raw}}}}}"#
+        );
+        let cfg = GameConfig::parse(bytes.as_bytes()).unwrap();
+        assert_eq!(cfg.boss_element_buildup_multiplier(), slot, "slot {raw}");
+        assert_eq!(
+            cfg.boss_element_interrupt_buildup_multiplier(),
+            interrupt,
+            "interrupt {raw}"
+        );
+    }
+
+    // Backward compatibility: only the slot multiplier present, interrupt falls back.
+    let legacy =
+        GameConfig::parse(br#"{"boss_zomboss":{"elementBuildupMultiplier":0.05}}"#).unwrap();
+    assert_eq!(legacy.boss_element_buildup_multiplier(), 0.05);
+    assert_eq!(legacy.boss_element_interrupt_buildup_multiplier(), 0.5);
 }
 
 #[test]
