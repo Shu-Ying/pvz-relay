@@ -207,11 +207,15 @@ impl RoomCloud {
         b.last_failed_snapshot = None;
         self.status = None;
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Job::Put {
+            if tx.send(Job::Put {
                 code: b.save_code.clone(),
                 token: b.write_token.clone(),
                 payload,
-            });
+            }).is_err() {
+                eprintln!("[cloud] PUT queue closed");
+            }
+        } else {
+            eprintln!("[cloud] PUT worker missing");
         }
     }
 }
@@ -292,7 +296,7 @@ impl RunCheckpoint {
             || self.protocol_version != 30
             || !valid_uid(&self.run_id)
             || self.config_hash != config.hash()
-            || !(2..=4).contains(&self.capacity)
+            || !(1..=4).contains(&self.capacity)
             || self.stage_index == 0
             || self.stage_index >= stages.len()
             || self.total_regular_stages != stages.len()
@@ -662,10 +666,12 @@ impl RoomState {
             return Err("MATCH");
         }
         if run.cloud.stage_snapshot_emitted || run.cloud.loadout_confirmed_seats.contains(&seat) {
+            eprintln!("[cloud] LOADOUT_READY duplicate seat={seat} stage={index}");
             return Ok(());
         }
         let member = self.member(seat);
         if member.augments.iter().any(|a| a.draft.status == 0) {
+            eprintln!("[cloud] LOADOUT_READY rejected seat={seat} stage={index}: draft pending");
             return Err("READY");
         }
         if !loadout.valid(
@@ -674,6 +680,10 @@ impl RoomState {
             &held(member),
             run.mutators.active_mutator_id(),
         ) {
+            eprintln!(
+                "[cloud] LOADOUT_READY rejected seat={seat} stage={index}: invalid seeds or slots, level={} expected_base={}",
+                member.claimed_level, (5 + member.claimed_level).min(10)
+            );
             return Err("INVALID");
         }
         self.member_mut(seat).cloud.loadout = loadout;
@@ -687,35 +697,58 @@ impl RoomState {
         Ok(())
     }
     pub(super) fn try_build_stage_checkpoint(&mut self) {
-        let Some(b) = &self.cloud.binding else { return };
-        let Some(run) = &self.run else { return };
-        if b.finalized
-            || b.write_token.is_empty()
-            || run.stage_index == 0
-            || run.cloud.stage_snapshot_emitted
-            || self.phase != Phase::Choosing
-            || self.enemy_hex_blocks_pick()
-            || self.occupied_seats().any(|seat| {
-                !run.cloud.loadout_confirmed_seats.contains(&seat)
-                    || self
-                        .member(seat)
-                        .augments
-                        .iter()
-                        .any(|a| a.draft.status == 0)
-            })
-        {
+        let Some(b) = &self.cloud.binding else {
+            if self.run.as_ref().is_some_and(|r| !r.cloud.run_id.is_empty()) {
+                eprintln!("[cloud] checkpoint skipped: no cloud binding");
+            }
             return;
+        };
+        let Some(run) = &self.run else {
+            eprintln!("[cloud] checkpoint skipped: no active run");
+            return;
+        };
+        let stage = run.stage_index;
+        let blocked = if b.finalized {
+            Some("finalized")
+        } else if b.write_token.is_empty() {
+            Some("no write permission")
+        } else if stage == 0 {
+            Some("first stage")
+        } else if run.cloud.stage_snapshot_emitted {
+            Some("already emitted")
+        } else if self.phase != Phase::Choosing {
+            Some("not choosing")
+        } else if self.enemy_hex_blocks_pick() {
+            Some("enemy vote pending")
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
+            eprintln!("[cloud] checkpoint stage={stage} skipped: {reason}");
+            return;
+        }
+        for seat in self.occupied_seats() {
+            if !run.cloud.loadout_confirmed_seats.contains(&seat) {
+                eprintln!("[cloud] checkpoint stage={stage} waiting for seat={seat}");
+                return;
+            }
+            if self.member(seat).augments.iter().any(|a| a.draft.status == 0) {
+                eprintln!("[cloud] checkpoint stage={stage} draft pending seat={seat}");
+                return;
+            }
         }
         let seq = b.next_snapshot_seq.max(b.latest.saturating_add(1));
         let cp = self.checkpoint();
         self.run.as_mut().unwrap().cloud.stage_snapshot_emitted = true;
-        if cp.validate(&self.game_config).is_err() {
+        if let Err(error) = cp.validate(&self.game_config) {
+            eprintln!("[cloud] checkpoint stage={stage} invalid: {error}");
             self.cloud.status = Some(format!(
                 "CLOUD_SAVE_STATUS failed {} INVALID_CHECKPOINT",
                 b.save_code
             ));
             return;
         }
+        eprintln!("[cloud] checkpoint stage={stage} enqueue seq={seq}");
         self.cloud.enqueue(Box::new(FailedSnapshotPayload {
             snapshot_seq: seq,
             summary: cp.summary(&self.game_config),

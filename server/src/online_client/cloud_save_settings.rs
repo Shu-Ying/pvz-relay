@@ -354,6 +354,7 @@ pub unsafe extern "C" fn pvz_online_create_room_ex(
     key: *const c_char,
     slot: u8,
     code: *const c_char,
+    allow_spectate: bool,
 ) -> *mut Peer {
     let p = (|| {
         let address = unsafe { endpoint_from_c(endpoint, insecure) }?;
@@ -364,6 +365,7 @@ pub unsafe extern "C" fn pvz_online_create_room_ex(
             key: unsafe { optional(key) }?,
             slot: (slot != 0).then_some(slot),
             code: unsafe { optional(code) }?,
+            allow_spectate,
         };
         if options.uid.as_deref().is_some_and(|v| !valid_uid(v))
             || options.key.as_deref().is_some_and(|v| !valid_key(v))
@@ -410,8 +412,13 @@ pub unsafe extern "C" fn pvz_online_cloud_save_retry(peer: *mut Peer) -> bool {
     unsafe { pvz_online_peer_send(peer, line.as_ptr(), line.len()) }
 }
 
+#[cfg(test)]
+pub(crate) static UID_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[test]
 fn separate_atomic_settings() {
+    // access() also updates the process-wide UID used by profile-sync tests.
+    let _uid_guard = UID_TEST_LOCK.blocking_lock();
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     fs::create_dir(&dir).unwrap();
     let servers = dir.join("relay-servers.json");
@@ -451,10 +458,10 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             .unwrap();
         let msg = socket.next().await.unwrap().unwrap();
         let hello: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        assert_eq!(hello["protocol_version"], 30);
+        assert_eq!(hello["protocol_version"], 31);
         socket
             .send(Message::Text(
-                serde_json::json!({"type":"hello","protocol_version":30,"join_resume_token":true})
+                serde_json::json!({"type":"hello","protocol_version":31,"join_resume_token":true})
                     .to_string()
                     .into(),
             ))
@@ -464,6 +471,7 @@ async fn ffi_bridges_create_options_and_extension_tail() {
         let admission: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
         assert_eq!(admission["client_uid"], hello["client_uid"]);
         assert_eq!(admission["type"], "create");
+        assert_eq!(admission["allow_spectate"], false);
         assert_eq!(admission["cloud_save_slot"], 2);
         assert!(admission["cloud_save_key"] == "sample");
         assert_eq!(admission["resume_code"], "AAAA-BBBB");
@@ -479,6 +487,7 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             c"sample".as_ptr(),
             2,
             c"AAAA-BBBB".as_ptr(),
+            false,
         )
     };
     let line = b"CREATE 4 2 41 - guest 0 41 ext=123,456\n";

@@ -80,16 +80,19 @@ impl RoomState {
         {
             return Err("KICKED");
         }
-        if let Some(index) =
-            self.observer_matching(|m| m.key == profile.key && m.identity == profile.identity)
-        {
-            self.reattach_observer(index, connection, now);
-            return Ok(());
-        }
         if let Some(seat) = self.partner_matching(|m| {
             m.key == profile.key && m.identity == profile.identity && m.observer_origin.is_some()
         }) {
             self.reattach_partner(seat, connection, now);
+            return Ok(());
+        }
+        if !self.settings.allow_spectate {
+            return Err("SPECTATE_DISABLED");
+        }
+        if let Some(index) =
+            self.observer_matching(|m| m.key == profile.key && m.identity == profile.identity)
+        {
+            self.reattach_observer(index, connection, now);
             return Ok(());
         }
         if self.host_seat().is_none() {
@@ -142,6 +145,9 @@ impl RoomState {
         index: &str,
     ) -> Result<String, RoomError> {
         self.require_waiting()?;
+        if !self.settings.allow_spectate {
+            return Err("SPECTATE_DISABLED");
+        }
         let seat = self.connection_seat(connection).ok_or("WATCH_ROLE")?;
         let member = self.member(seat);
         if member.host {
@@ -297,6 +303,19 @@ impl RoomState {
         partner.observer_origin = None;
         self.observers[index] = Some(partner);
         Ok(())
+    }
+
+    pub(super) fn evict_all_observers(&mut self) {
+        for slot in &mut self.observers {
+            let Some(observer) = slot.take() else { continue };
+            let id = observer.id;
+            self.coop_invites
+                .retain(|from, to| *from != id && *to != id);
+            if let Some(conn) = observer.connection {
+                self.spectate_disabled_connections.insert(conn);
+                self.chat.detach(conn);
+            }
+        }
     }
 
     pub(super) fn append_watch_seats(&self, reply: &mut String) {

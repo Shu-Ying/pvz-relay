@@ -10,7 +10,11 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 30;
+pub(super) const VERSION: u32 = 31;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -33,6 +37,8 @@ pub(crate) enum Request {
         extensions: Vec<u64>,
         capacity: usize,
         difficulty: u8,
+        #[serde(default = "default_true")]
+        allow_spectate: bool,
         name_hex: String,
         room_password_hex: Option<String>,
         identity: String,

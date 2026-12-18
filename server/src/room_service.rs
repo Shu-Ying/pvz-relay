@@ -51,7 +51,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "34";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "35";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -63,6 +63,7 @@ pub struct RoomSettings {
     capacity: usize,
     difficulty: u8,
     port: Option<u16>,
+    pub(crate) allow_spectate: bool,
     name: String,
     password: String,
 }
@@ -74,17 +75,28 @@ impl RoomSettings {
         name_hex: &str,
         password_hex: &str,
     ) -> Result<Self, RoomError> {
-        Self::validated(capacity, difficulty, None, name_hex, password_hex)
+        Self::hosted_with_spectate(capacity, difficulty, true, name_hex, password_hex)
+    }
+
+    pub fn hosted_with_spectate(
+        capacity: usize,
+        difficulty: u8,
+        allow_spectate: bool,
+        name_hex: &str,
+        password_hex: &str,
+    ) -> Result<Self, RoomError> {
+        Self::validated(capacity, difficulty, None, allow_spectate, name_hex, password_hex)
     }
 
     fn validated(
         capacity: usize,
         difficulty: u8,
         port: Option<u16>,
+        allow_spectate: bool,
         name: &str,
         password: &str,
     ) -> Result<Self, RoomError> {
-        if !(2..=4).contains(&capacity) {
+        if !(1..=4).contains(&capacity) {
             return Err("CAPACITY");
         }
         if difficulty > MAX_DIFFICULTY {
@@ -96,6 +108,7 @@ impl RoomSettings {
             capacity,
             difficulty,
             port,
+            allow_spectate,
             name: name.into(),
             password: password.into(),
         })
@@ -191,7 +204,7 @@ impl PlayerProgress {
     }
 }
 
-// Wire order is fixed by seed ID (53, 75, 76, 77). Zero means unavailable.
+// Wire order is fixed by seed ID (53, 75, 76, 77, 78). Zero means unavailable.
 pub(crate) const MAX_EXTENSIONS: usize = 64;
 type Extensions = Vec<u64>;
 
@@ -220,6 +233,7 @@ fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
         75 => extensions.get(1).copied().unwrap_or(0) != 0,
         76 => extensions.get(2).copied().unwrap_or(0) != 0,
         77 => extensions.get(3).copied().unwrap_or(0) != 0,
+        78 => extensions.get(4).copied().unwrap_or(0) != 0,
         _ => seed <= 49,
     }
 }
@@ -423,6 +437,7 @@ pub(crate) struct HostedListing {
     occupied: usize,
     difficulty: u8,
     locked: bool,
+    allow_spectate: bool,
 }
 
 pub struct RoomState {
@@ -459,6 +474,7 @@ pub struct RoomState {
     kicked_identities: BTreeSet<String>,
     kicked_keys: BTreeMap<String, Option<Instant>>,
     kicked_connections: BTreeSet<u64>,
+    pub(crate) spectate_disabled_connections: BTreeSet<u64>,
 }
 
 fn generate_waves_for_seats(
@@ -709,6 +725,7 @@ impl RoomState {
             kicked_identities: BTreeSet::new(),
             kicked_keys: BTreeMap::new(),
             kicked_connections: BTreeSet::new(),
+            spectate_disabled_connections: BTreeSet::new(),
         };
         for entry in &mut room.stage_mutator_registry {
             entry.enabled = room.game_config.boolean(&["stage_mutators", &entry.id, "enabled"], entry.enabled);
@@ -850,6 +867,9 @@ impl RoomState {
                         self.members[index] = Some(player);
                         return Ok(());
                     }
+                    if !self.settings.allow_spectate {
+                        return Err("FULL");
+                    }
                     return self.admit_observer(connection, profile, password_hex, now);
                 }
                 let vacant = self
@@ -902,6 +922,9 @@ impl RoomState {
         command: RoomCommand<'_>,
         now: Instant,
     ) -> Result<String, RoomError> {
+        if self.spectate_disabled_connections.contains(&connection) {
+            return Err("SPECTATE_DISABLED");
+        }
         if self.kicked_connections.contains(&connection) {
             return Err("KICKED");
         }
@@ -934,7 +957,13 @@ impl RoomState {
                 base_seed_slots,
                 bonus_slot_index,
             } => {
-                self.confirm_loadout(
+                let run = self.run.as_ref();
+                eprintln!(
+                    "[cloud] LOADOUT_READY seat={seat} stage={stage_index} expected={:?} run_match={} choosing={} bound={} seeds={} used={transmutation_used} base={base_seed_slots} bonus={bonus_slot_index}",
+                    run.map(|r| r.stage_index), run.is_some_and(|r| r.cloud.run_id == run_id),
+                    self.phase == Phase::Choosing, self.cloud.binding.is_some(), owned_seeds.len()
+                );
+                let result = self.confirm_loadout(
                     seat,
                     run_id,
                     stage_index,
@@ -944,7 +973,9 @@ impl RoomState {
                         base_seed_slots,
                         bonus_slot_index,
                     },
-                )?;
+                );
+                eprintln!("[cloud] LOADOUT_READY seat={seat} stage={stage_index} result={result:?}");
+                result?;
             }
             #[cfg(feature = "online-server")]
             RoomCommand::CloudSaveRetry => self.retry_cloud(host)?,
@@ -1122,6 +1153,7 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
+                let bonk_enabled = allowed_seed(extensions, 78) && self.game_config.int(&["bonkchoy", "draft_weight"], 100, 0, 10000) > 0;
                 let rock_enabled = extensions.get(3).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_peashooter", "draft_weight"], 100, 0, 10000) > 0;
                 let primal_enabled = extensions.get(2).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_sunflower", "draft_weight"], 100, 0, 10000) > 0;
                 let iceberg_enabled = extensions.get(1).copied().unwrap_or(0) != 0 && self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
@@ -1139,7 +1171,7 @@ impl RoomState {
                     let mut preview = Vec::with_capacity(seeds.len());
                     for seed in seeds {
                         let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
-                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled)) || preview.contains(&seed) {
+                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled)) || preview.contains(&seed) {
                             return Err("INVALID");
                         }
                         preview.push(seed);
@@ -1637,7 +1669,11 @@ impl RoomState {
             }
         }
         self.members.resize_with(settings.capacity, || None);
+        let disabling_spectate = self.settings.allow_spectate && !settings.allow_spectate;
         self.settings = settings;
+        if disabling_spectate {
+            self.evict_all_observers();
+        }
         Ok(())
     }
 
@@ -2501,6 +2537,7 @@ impl RoomState {
             occupied: self.members.iter().flatten().count(),
             difficulty: self.settings.difficulty,
             locked: self.settings.locked() != 0,
+            allow_spectate: self.settings.allow_spectate,
         })
     }
 
@@ -2529,6 +2566,7 @@ impl RoomState {
     pub fn disconnect(&mut self, connection: u64, now: Instant) {
         self.chat.detach(connection);
         self.kicked_connections.remove(&connection);
+        self.spectate_disabled_connections.remove(&connection);
         if let Some(seat) = self.connection_seat(connection) {
             self.mark_offline(seat, now);
             self.update_defeat_report(now);

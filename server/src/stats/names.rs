@@ -118,4 +118,4 @@ pub const ZOMBIES: [(&str, &str); 33] = [
     ("redeye_gargantuar", "红眼巨人僵尸"),
 ];
 
-pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[("bloomerang", "回旋镖射手"), ("iceberg_lettuce", "冰山莴苣"), ("primal_sunflower", "原始向日葵"), ("primal_peashooter", "原始豌豆射手")];
+pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[("bloomerang", "回旋镖射手"), ("iceberg_lettuce", "冰山莴苣"), ("primal_sunflower", "原始向日葵"), ("primal_peashooter", "原始豌豆射手"), ("bonkchoy", "菜问")];

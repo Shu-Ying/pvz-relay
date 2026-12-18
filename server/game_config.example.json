@@ -126,6 +126,7 @@
     "75": 300,
     "76": 300,
     "77": 300,
+    "78": 350,
     "golden_sunflower": 500
   },
   "zombie_health": {
@@ -235,7 +236,20 @@
     "canIgniteByTorchwood": false,
     "draft_weight": 100
   },
+  "bonkchoy": {
+    "cost": 150, "cooldown_ticks": 750, "interval_ticks": 28, "damage": 15,
+    "range_px": 116, "back_range_px": 100, "uppercut_health_percent": 35, "heavy_percent": 250, "bleed_ticks": 50,
+    "assist_ticks": 300, "energy": 15, "elite_energy": 30, "summon_percent": 50,
+    "ult_range_px": 56, "ult_front_range_px": 116, "ult_area_back_px": 120, "ult_area_front_px": 150,
+    "ult_start_ticks": 35, "ult_ticks": 150, "ult_step_ticks": 15,
+    "ult_damage": 65, "ult_end_ticks": 33, "ult_element_ratio": 0.25, "draft_weight": 100
+  },
   "plant_stars": {
+    "bonkchoy": {
+      "1": { "threshold": 1000, "ratePercent": 12 },
+      "2": { "threshold": 5000, "ratePercent": 12, "bonkEnergyPercent": 35 },
+      "3": { "threshold": 25000, "ratePercent": 12, "initialArmor": 500, "bonkEnergyPercent": 35, "bonkHealPercent": 35, "bonkSpeedPercent": 25, "bonkSpeedTicks": 400 }
+    },
     "primal_peashooter": {
       "1": { "threshold": 1000, "ratePercent": 12 },
       "2": { "threshold": 5000, "ratePercent": 12, "rockControlBonus": 15, "rockHeavyDamagePercent": 20 },

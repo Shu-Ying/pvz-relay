@@ -13,15 +13,15 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return Some(Vec::new());
         }
         let seeds: Vec<u8> = text.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
-        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75 | 76 | 77))).then_some(seeds)
+        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75 | 76 | 77 | 78))).then_some(seeds)
     }
     let capacity: usize = slots.parse().ok()?;
-    if !(1..=11).contains(&capacity) || pool.len() > 159 || picked.len() > capacity * 6 - 1 {
+    if !(1..=11).contains(&capacity) || pool.len() > 162 || picked.len() > capacity * 6 - 1 {
         return None;
     }
-    let plants = seed_list(pool, 53)?;
+    let plants = seed_list(pool, 54)?;
     let cards = seed_list(picked, capacity * 2)?;
-    let mut owned = [false; 78];
+    let mut owned = [false; 79];
     for plant in plants {
         if plant == 49 { return None; }
         let flag = owned.get_mut(plant as usize)?;
@@ -29,7 +29,7 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return None;
         }
     }
-    let mut selected = [false; 78];
+    let mut selected = [false; 79];
     if cards.len() % 2 != 0 {
         return None;
     }
@@ -284,7 +284,7 @@ impl RoomState {
         }
         let host = self.member(self.host_seat()?);
         Some(format!(
-            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {}{}",
+            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {} {} {}",
             self.id,
             self.settings.port?,
             self.settings.capacity,
@@ -293,7 +293,8 @@ impl RoomState {
             self.settings.locked(),
             self.settings.name,
             host.name,
-            if self.phase == Phase::Waiting { "" } else { " 1" }
+            u8::from(self.phase != Phase::Waiting),
+            u8::from(self.settings.allow_spectate),
         ))
     }
 
@@ -518,8 +519,6 @@ impl RoomState {
             let primary = self.member(seat);
             if is_partner { primary.partner.as_deref().expect("attached partner") } else { primary }
         });
-        #[cfg(feature = "online-server")]
-        self.append_cloud(&mut reply, seat, viewer, observer.is_some());
         if let Some(run) = &self.run {
             if !super::supports_extensions(&viewer.extensions, &run.extensions) {
                 return error_reply("EXTENSIONS");
@@ -618,6 +617,9 @@ impl RoomState {
         .expect("string writer");
         if observer.is_some() {
             reply.push('\n');
+            writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
+            #[cfg(feature = "online-server")]
+            self.append_cloud(&mut reply, seat, viewer, true);
             self.append_finish(true, now, &mut reply);
             reply.push_str("OK\n");
             return reply;
@@ -647,6 +649,10 @@ impl RoomState {
             write!(reply, " {}", self.used_mower_rows).expect("string writer");
         }
         reply.push('\n');
+        writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
+        // ROOM replaces client RoomInfo, so cloud fields must follow it.
+        #[cfg(feature = "online-server")]
+        self.append_cloud(&mut reply, seat, viewer, false);
         if !is_partner {
             for (&(match_id, id, child), &(source, partner_effect)) in self.member(seat).element_credits.iter().take(32) {
                 let operator = if partner_effect { " 2" } else { "" };
@@ -814,13 +820,19 @@ impl RoomState {
 
 impl RoomSettings {
     pub fn parse(parts: &[&str]) -> Result<Self, RoomError> {
-        let [capacity, difficulty, port, name, password] = *parts else {
-            return Err("COMMAND");
+        let (capacity, difficulty, port, allow_spectate, name, password) = match *parts {
+            [capacity, difficulty, port, allow_spectate @ ("0" | "1"), name, password] => {
+                (capacity, difficulty, port, allow_spectate == "1", name, password)
+            }
+            [capacity, difficulty, port, name, password] => {
+                (capacity, difficulty, port, true, name, password)
+            }
+            _ => return Err("COMMAND"),
         };
         let capacity = capacity
             .parse::<usize>()
             .ok()
-            .filter(|capacity| (2..=4).contains(capacity))
+            .filter(|capacity| (1..=4).contains(capacity))
             .ok_or("CAPACITY")?;
         let difficulty = difficulty
             .parse::<u8>()
@@ -838,22 +850,29 @@ impl RoomSettings {
             capacity,
             difficulty,
             port: Some(port),
+            allow_spectate,
             name: name.into(),
             password: password.into(),
         })
     }
 
     pub(super) fn parse_hosted(parts: &[&str]) -> Result<Self, RoomError> {
-        let [capacity, difficulty, name, password] = *parts else {
-            return Err("COMMAND");
+        let (capacity, difficulty, allow_spectate, name, password) = match *parts {
+            [capacity, difficulty, allow_spectate @ ("0" | "1"), name, password] => {
+                (capacity, difficulty, allow_spectate == "1", name, password)
+            }
+            [capacity, difficulty, name, password] => {
+                (capacity, difficulty, true, name, password)
+            }
+            _ => return Err("COMMAND"),
         };
         let capacity = capacity
             .parse()
             .ok()
-            .filter(|n| (2..=4).contains(n))
+            .filter(|n| (1..=4).contains(n))
             .ok_or("CAPACITY")?;
         let difficulty = difficulty.parse().map_err(|_| "INVALID")?;
-        Self::hosted(capacity, difficulty, name, password)
+        Self::hosted_with_spectate(capacity, difficulty, allow_spectate, name, password)
     }
 }
 

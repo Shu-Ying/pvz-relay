@@ -651,7 +651,8 @@ def save_gif(path: Path, defn: ParsedReanim, parts: dict[str, Part],
 
 
 def attack_sheet(path: Path, animation: ParsedReanim, parts: dict[str, Part],
-                 start: int, end: int, supersample: int) -> list[dict]:
+                 start: int, end: int, supersample: int,
+                 label: str = "attack") -> list[dict]:
     from PIL import Image, ImageDraw
 
     cols, width, height = 8, 226, 186
@@ -664,7 +665,7 @@ def attack_sheet(path: Path, animation: ParsedReanim, parts: dict[str, Part],
         draw.rectangle((x+1, y+1, x+width-2, y+height-2), fill="#344759")
         pose = render_frame(animation, index, parts, width-4, height-24, (100, 137), supersample, False)
         sheet.paste(pose, (x+2, y+2), pose)
-        draw.text((x+9, y+height-19), f"attack {index-start:02}    |    PAM {index:03}", fill="#f0f5fa")
+        draw.text((x+9, y+height-19), f"{label} {index-start:02}    |    PAM {index:03}", fill="#f0f5fa")
         layers = {name: frames[index].i for name, frames in animation.tracks.items()
                   if frames[index].f >= 0 and frames[index].a > 0 and frames[index].i}
         audit.append({"frame": index, "layers": layers})
@@ -715,6 +716,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="label exported for projectile and hit animations")
     parser.add_argument("--idle-track", default="anim_idle")
     parser.add_argument("--attack-track", default="anim_shooting")
+    parser.add_argument("--extra-action", action="append", default=None, metavar="PAM_LABEL:REANIM_TRACK",
+                        help="repeatable; bake an additional main-PAM label into the SAME main "
+                             ".reanim as its own track set, e.g. attack3:anim_uppercut")
     parser.add_argument("--ignore-name", action="append", default=None,
                         help="substring of sprite names to skip (default: custom)")
     parser.add_argument("--no-ignore-names", action="store_true")
@@ -789,16 +793,51 @@ def main(argv: list[str] | None = None) -> int:
     idle = main_doc.find_label(args.idle_label)
     attack = main_doc.find_label(args.attack_label)
     main_total = idle.frame_count + attack.frame_count
+
+    # Optional extra actions are appended to the SAME main .reanim timeline.
+    # Each gets its own prefixed track set; write_reanim already emits f=-1 for
+    # every frame a track does not own, which is the on/off switch the engine
+    # uses to select a single action. With no --extra-action this block is a
+    # no-op and total_frames == main_total, preserving byte-identical output.
+    extras: list[tuple[str, str, Action]] = []  # (pam_label, reanim_track, action)
+    if args.extra_action:
+        seen_labels: set[str] = set()
+        seen_tracks: set[str] = set()
+        for spec in args.extra_action:
+            if ":" not in spec:
+                raise ValueError(f"--extra-action expects PAM_LABEL:REANIM_TRACK, got {spec!r}")
+            pam_label, reanim_track = (part.strip() for part in spec.split(":", 1))
+            if not pam_label or not reanim_track:
+                raise ValueError(f"--extra-action has an empty label or track: {spec!r}")
+            if pam_label in seen_labels:
+                raise ValueError(f"duplicate --extra-action PAM label: {pam_label}")
+            if reanim_track in seen_tracks:
+                raise ValueError(f"duplicate --extra-action track: {reanim_track}")
+            seen_labels.add(pam_label)
+            seen_tracks.add(reanim_track)
+            extras.append((pam_label, reanim_track, main_doc.find_label(pam_label)))
+
+    extra_offsets: list[tuple[str, str, int, int]] = []  # (label, track, start, end)
+    total_frames = main_total + sum(action.frame_count for _, _, action in extras)
     main_columns: dict[str, list[Leaf | None]] = {}
-    build_columns(main_doc, idle, main_columns, main_total, 0, args.idle_track + "_")
-    build_columns(main_doc, attack, main_columns, main_total,
+    build_columns(main_doc, idle, main_columns, total_frames, 0, args.idle_track + "_")
+    build_columns(main_doc, attack, main_columns, total_frames,
                   idle.frame_count, args.attack_track + "_")
+    cursor = main_total
+    for pam_label, reanim_track, action in extras:
+        build_columns(main_doc, action, main_columns, total_frames,
+                      cursor, reanim_track + "_")
+        extra_offsets.append((pam_label, reanim_track, cursor, cursor + action.frame_count))
+        cursor += action.frame_count
     main_path = reanim_dir / args.main_reanim
     max_error = write_reanim(main_path, main_doc.fps, main_columns, parts, scale, anchor)
     main_reanim = read_reanim(main_path)
     print(f"      {args.idle_track}: frames 0-{idle.frame_count - 1}, "
           f"{args.attack_track}: frames {idle.frame_count}-{main_total - 1} "
           f"-> {main_path.name} ({len(main_columns)} tracks)")
+    for pam_label, reanim_track, start, end in extra_offsets:
+        print(f"      {reanim_track} [{pam_label}]: frames {start}-{end - 1} "
+              f"({end - start} frames) -> {main_path.name}")
 
     reanim_entries: list[tuple[str, Path]] = [("main", main_path)]
     preview_entries: dict[str, tuple[ParsedReanim, int, int]] = {
@@ -841,6 +880,24 @@ def main(argv: list[str] | None = None) -> int:
     sheet = preview / f"{preview_prefix}_attack_sheet.png"
     audit = attack_sheet(sheet, main_reanim, parts, idle.frame_count, main_total, args.supersample)
     produced_previews.append(sheet)
+    # One GIF + one frame sheet per extra track, rendered by re-reading the
+    # very same main .reanim (which already carries the f=-1 on/off frames).
+    extra_reports: list[dict] = []
+    for pam_label, reanim_track, start, end in extra_offsets:
+        egif = preview / f"{preview_prefix}_{reanim_track}.gif"
+        esheet = preview / f"{preview_prefix}_{reanim_track}_sheet.png"
+        save_gif(egif, main_reanim, parts, args.preview_width, args.preview_height,
+                 origin, args.supersample, start, end)
+        produced_previews.append(egif)
+        print(f"      {egif}")
+        eaudit = attack_sheet(esheet, main_reanim, parts, start, end,
+                              args.supersample, label=reanim_track)
+        produced_previews.append(esheet)
+        print(f"      {esheet}")
+        extra_reports.append({"pam_label": pam_label, "reanim_track": reanim_track,
+                              "start": start, "end": end,
+                              "gif": str(egif), "sheet": str(esheet),
+                              "frame_audit": eaudit})
     seed = preview / f"{preview_prefix}_seed_icon_2x.png"
     save_seed_icon(seed, preview_entries["idle"][0], parts, args.supersample)
     print(f"      {seed}")
@@ -866,6 +923,9 @@ def main(argv: list[str] | None = None) -> int:
         "reanim_files": [str(path) for _, path in reanim_entries],
         "preview_files": [str(p) for p in produced_previews] + [str(seed)],
     }
+    if extra_reports:
+        report["extra_actions"] = extra_reports
+        report["extra_total_frames"] = total_frames
     report_path = out / "conversion_report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
                            encoding="utf-8", newline="\n")

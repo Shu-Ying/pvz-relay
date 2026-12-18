@@ -32,13 +32,13 @@ pub(super) struct Rooms {
 pub(super) struct Membership {
     room: RoomHandle,
     connection: u64,
-    pub revoked: oneshot::Receiver<()>,
+    pub revoked: oneshot::Receiver<Option<RoomError>>,
 }
 
 struct HostedRoom {
     state: RoomState,
     spectate: Arc<Hub>,
-    connections: BTreeMap<u64, oneshot::Sender<()>>,
+    connections: BTreeMap<u64, oneshot::Sender<Option<RoomError>>>,
     empty_since: Option<Instant>,
     retired: bool,
 }
@@ -283,8 +283,22 @@ impl Drop for Membership {
 
 impl HostedRoom {
     fn update(&mut self, now: Instant) {
-        self.connections
-            .retain(|connection, _| self.state.is_attached(*connection));
+        let detached: Vec<u64> = self
+            .connections
+            .keys()
+            .copied()
+            .filter(|connection| !self.state.is_attached(*connection))
+            .collect();
+        for connection in detached {
+            if let Some(sender) = self.connections.remove(&connection) {
+                let reason = self
+                    .state
+                    .spectate_disabled_connections
+                    .contains(&connection)
+                    .then_some("SPECTATE_DISABLED");
+                let _ = sender.send(reason);
+            }
+        }
         if self.state.is_empty() {
             self.empty_since.get_or_insert(now);
         } else {
@@ -325,9 +339,12 @@ async fn cloud_worker(
                                 b.finalized || b.latest != seq || b.write_token.is_empty()
                             })
                     {
+                        eprintln!("[cloud] PUT skipped seq={seq}: stale snapshot or inactive binding");
                         return;
                     }
+                    eprintln!("[cloud] PUT begin seq={seq}");
                     let result = client.put(&code, &token, &payload).await;
+                    eprintln!("[cloud] PUT end seq={seq} result={result:?}");
                     let Some(handle) = room.upgrade() else { return };
                     let mut guard = handle.lock().unwrap();
                     let cloud = &mut guard.state.cloud;

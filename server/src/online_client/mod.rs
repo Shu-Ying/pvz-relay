@@ -11,7 +11,7 @@ mod update;
 #[cfg(all(test, feature = "online-server"))]
 pub(crate) use {
     cloud_save_settings::{
-        pvz_online_cloud_get_profile_meta, pvz_online_cloud_load,
+        UID_TEST_LOCK, pvz_online_cloud_get_profile_meta, pvz_online_cloud_load,
         pvz_online_cloud_set_profile_meta, pvz_online_profile_sync_open,
     },
     net::{

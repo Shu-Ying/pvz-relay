@@ -895,7 +895,7 @@ fn room_service_validates_room_password_and_hides_it_from_guests() {
     let (mut room, now) = room(&["2", "1", "27015", "e688bf", "7077"]);
     assert_eq!(
         room.discovery().as_deref(),
-        Some("PVZ_RELAY_ROOM 4 room-id 27015 2 1 1 1 e688bf 486f7374")
+        Some("PVZ_RELAY_ROOM 4 room-id 27015 2 1 1 1 e688bf 486f7374 0 1")
     );
     assert_eq!(
         join(&mut room, 2, "guest-key", "guest-id", "-", now),
@@ -1373,17 +1373,17 @@ fn extension_seed_does_not_reuse_special_or_empty_slots() {
     use super::v4;
     assert!(v4::validate_loadout_preview("6", "0,53", "53,49").is_some());
     assert!(v4::validate_loadout_preview("6", "0,53,75", "53,49,75,49").is_some());
-    let full_pool = (0..=48).chain([53, 75, 76, 77]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+    let full_pool = (0..=48).chain([53, 75, 76, 77, 78]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
     assert!(v4::validate_loadout_preview("6", &full_pool, "76,49,77,49").is_some());
-    for target in [0, 1, 47, 53, 75, 76, 77] {
+    for target in [0, 1, 47, 53, 75, 76, 77, 78] {
         let picked = format!("48,{target},{target},49");
         assert!(v4::validate_loadout_preview("6", &full_pool, &picked).is_some());
         assert!(v4::validate_loadout_preview("6", "48", &format!("48,{target}")).is_none());
     }
-    for target in [48, 49, 50, 52, 54, 74, 78, 255] {
+    for target in [48, 49, 50, 52, 54, 74, 79, 255] {
         assert!(v4::validate_loadout_preview("6", &full_pool, &format!("48,{target}")).is_none());
     }
-    for id in [49, 50, 51, 52, 54, 74, 78, 255] {
+    for id in [49, 50, 51, 52, 54, 74, 79, 255] {
         assert!(v4::validate_loadout_preview("6", &id.to_string(), &format!("{id},49")).is_none());
     }
     assert!(v4::validate_loadout_preview("6", "0,53", "53,53").is_none());
@@ -1407,7 +1407,7 @@ fn imitater_preview_checks_each_shared_fingerprint_and_ownership() {
     for (actor, cmd) in [(2, "READY 1"), (1, "START"), (1, "LOAD 1"), (2, "LOAD 1")] {
         assert_eq!(command(&mut room, actor, cmd, now), "OK\n");
     }
-    for target in [0, 40, 47, 48, 49, 52, 53, 75, 76, 77] {
+    for target in [0, 40, 47, 48, 49, 52, 53, 75, 76, 77, 78] {
         let preview = format!("LOADOUT_PREVIEW 1 6 48,{target} 48,{target}");
         let expected = if matches!(target, 0 | 40 | 47 | 53 | 76) { "OK\n" } else { "ERR INVALID\n" };
         assert_eq!(command(&mut room, 1, &preview, now), expected, "{target}");
@@ -1417,11 +1417,11 @@ fn imitater_preview_checks_each_shared_fingerprint_and_ownership() {
 
 #[test]
 fn imitater_gifts_require_shared_target_and_preserve_both_star_levels() {
-    for target in [53, 75, 76, 77] {
+    for target in [53, 75, 76, 77, 78] {
         for compatible in [false, true] {
             let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-            room.member_mut(1).extensions = vec![1, 2, 3, 4];
-            let ext = if compatible { "ext=1,2,3,4" } else { "ext=9,8" };
+            room.member_mut(1).extensions = vec![1, 2, 3, 4, 5];
+            let ext = if compatible { "ext=1,2,3,4,5" } else { "ext=9,8" };
             room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
                 "room-id", "guest-key", "guest-id", "1", "4775657374", "-", ext], now).unwrap();
             start(&mut room, now, &[2]);
@@ -1475,6 +1475,23 @@ fn primal_pea_requires_matching_packs() {
 }
 
 #[test]
+fn bonkchoy_requires_matching_packs() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.member_mut(1).extensions = vec![0, 0, 0, 0, 54];
+    room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,0,0,54"], now).unwrap();
+    start(&mut room, now, &[2]);
+    assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 0 0 54\n"));
+    for actor in [1, 2] {
+        assert_eq!(command(&mut room, actor, "M 1 CARDREADY", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 78 -1 150", now), "GIFTED 1\n");
+    assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 78 -1\n"));
+    assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,0,0"], now), Err("EXTENSIONS"));
+}
+
+#[test]
 fn lan_fingerprints_and_version_gate() {
     use super::MAX_EXTENSIONS;
     for n in [0, 1, 2, 4, 6, MAX_EXTENSIONS] {
@@ -1504,7 +1521,7 @@ fn lan_fingerprints_and_version_gate() {
     }
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     for mode in ["HOST", "JOIN", "WATCH", "RESUME"] {
-        for version in ["33", "35"] {
+        for version in ["34", "36"] {
             assert_eq!(room.handshake_v4(2, false, "host-secret",
                 &[mode, version, "room-id", "ext=bad"], now), Err("VERSION"));
         }
@@ -2690,4 +2707,163 @@ fn chat_masks_and_mutes_without_broadcasting_blocked_messages() {
     let history = command(&mut room, 1, "CHAT SYNC", now);
     assert_eq!(history.matches("CHAT_MSG").count(), 1);
     assert!(history.contains("text 2a2a2a "));
+}
+
+fn watch_room(
+    state: &mut RoomState,
+    token: u64,
+    key: &str,
+    identity: &str,
+    pass: &str,
+    now: Instant,
+) -> Result<(), &'static str> {
+    state.handshake_v4(
+        token,
+        false,
+        "host-secret",
+        &[
+            "WATCH",
+            ROOM_HANDSHAKE_VERSION,
+            "room-id",
+            key,
+            identity,
+            "1",
+            "5761746368",
+            pass,
+        ],
+        now,
+    )
+}
+
+#[test]
+fn solo_capacity_room_starts_and_allows_observer_coop_pairing() {
+    let (mut state, now) = room(&["1", "1", "27015", "1", "536f6c6f", "-"]);
+    assert_eq!(
+        state.discovery().as_deref(),
+        Some("PVZ_RELAY_ROOM 4 room-id 27015 1 1 1 0 536f6c6f 486f7374 0 1")
+    );
+    assert!(command(&mut state, 1, "SYNC", now).contains("ALLOW_SPECTATE 1\n"));
+    // Observer joins 1-seat room and pairs into 2P co-op with seat 1.
+    watch_room(&mut state, 2, "obs-key", "obs-id", "-", now).unwrap();
+    assert_eq!(command(&mut state, 1, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(command(&mut state, 2, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(command(&mut state, 2, "COOP_INVITE 1 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "COOP_REPLY 1 2", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    let sync = command(&mut state, 1, "SYNC", now);
+    assert!(sync.contains("ROOM L 1 1 1 27015 "));
+    assert!(sync.contains("SEAT_MODIFIERS 1 1 0 0\n"));
+
+    // Pure solo 1-seat room with spectating disabled starts directly with 1 player.
+    let (mut solo, now) = room(&["1", "2", "27015", "0", "536f6c6f", "-"]);
+    assert_eq!(
+        solo.discovery().as_deref(),
+        Some("PVZ_RELAY_ROOM 4 room-id 27015 1 1 2 0 536f6c6f 486f7374 0 0")
+    );
+    assert_eq!(watch_room(&mut solo, 2, "obs-key", "obs-id", "-", now), Err("SPECTATE_DISABLED"));
+    assert_eq!(command(&mut solo, 1, "START", now), "OK\n");
+    assert!(command(&mut solo, 1, "SYNC", now).contains("ROOM L 1 1 2 27015 "));
+}
+
+#[test]
+fn disabling_spectate_evicts_observers_but_preserves_players_and_coop_partners() {
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
+    join(&mut state, 2, "guest-key", "guest-id", "-", now).unwrap();
+    // Connection 3 joins as observer and pairs as seat 1's 2P co-op partner.
+    watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
+    assert_eq!(command(&mut state, 1, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(command(&mut state, 3, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(command(&mut state, 3, "COOP_INVITE 1 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "COOP_REPLY 1 3", now), "OK\n");
+    // Connection 4 stays in observer seat.
+    watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
+    assert!(state.observers.iter().any(|o| o.as_ref().is_some_and(|m| m.connection == Some(4))));
+
+    // Host disables spectating via CONFIG.
+    assert_eq!(command(&mut state, 1, "CONFIG 2 1 27015 0 4e -", now), "OK\n");
+    assert!(state.observers.iter().all(|o| o.is_none()));
+    assert_eq!(command(&mut state, 4, "SYNC", now), "ERR SPECTATE_DISABLED\n");
+    // Seated 1P, 2P guest, and 2P co-op partner are preserved.
+    assert!(command(&mut state, 1, "SYNC", now).contains("ALLOW_SPECTATE 0\n"));
+    assert!(command(&mut state, 2, "SYNC", now).contains("ALLOW_SPECTATE 0\n"));
+    assert!(command(&mut state, 3, "SYNC", now).contains("ALLOW_SPECTATE 0\n"));
+    // New observer join is rejected.
+    assert_eq!(watch_room(&mut state, 5, "obs2-key", "obs2-id", "-", now), Err("SPECTATE_DISABLED"));
+}
+
+#[cfg(feature = "online-server")]
+#[test]
+fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_and_spectate() {
+    use crate::room_service::{MemberProfile, RoomAdmission, cloud_save::RunCheckpoint};
+    let (mut state, now) = room(&["1", "2", "27015", "1", "4e", "-"]);
+    let cp: RunCheckpoint = serde_json::from_str(r#"{
+        "schema_version": 1,
+        "protocol_version": 31,
+        "run_id": "run-1",
+        "config_hash": "hash",
+        "required_extensions": [],
+        "capacity": 1,
+        "difficulty": 2,
+        "initial_multiplayer": false,
+        "stage_index": 2,
+        "total_regular_stages": 5,
+        "used_mower_rows": 0,
+        "augment_tiers": [1, 1, 1, 1, 1, 1],
+        "wave_seed": 42,
+        "yeti_spawned": 0,
+        "yeti_event": null,
+        "stage_participants": 1,
+        "mutator_miss_streak": 0,
+        "last_stage_had_mutator": false,
+        "remaining_weights": {},
+        "miss_bonus_percent": 25,
+        "guarantees_first_mutator": false,
+        "has_triggered": false,
+        "active_mutator_id": null,
+        "active_enemy_hexes": [],
+        "enemy_hex_tier": null,
+        "enemy_hex_selected": null,
+        "results_rows": [],
+        "results_enhanced": false,
+        "seats": [{
+            "seat_index": 0,
+            "last_client_uid": "host-uid",
+            "last_nickname": "Host",
+            "last_avatar_id": 0,
+            "coop_partner_uid": null,
+            "coop_partner_nickname": null,
+            "entry_experience": 100,
+            "claimed_level": 2,
+            "owned_seeds": [0, 1],
+            "transmutation_used": false,
+            "base_seed_slots": 6,
+            "bonus_slot_index": -1,
+            "held_augments": []
+        }]
+    }"#).unwrap();
+    state.cloud.pending_resume = Some(cp);
+
+    watch_room(&mut state, 2, "obs-key", "obs-id", "-", now).unwrap();
+    // Changing capacity or difficulty is rejected with SAVE_LOCKED.
+    assert_eq!(command(&mut state, 1, "CONFIG 2 2 27015 1 4e -", now), "ERR SAVE_LOCKED\n");
+    assert_eq!(command(&mut state, 1, "CONFIG 1 1 27015 1 4e -", now), "ERR SAVE_LOCKED\n");
+    // Changing name, password, and allow_spectate succeeds and evicts observers.
+    assert_eq!(command(&mut state, 1, "CONFIG 1 2 27015 0 4e6577 7077", now), "OK\n");
+    assert!(state.observers.iter().all(|o| o.is_none()));
+    assert_eq!(command(&mut state, 2, "SYNC", now), "ERR SPECTATE_DISABLED\n");
+    let sync = command(&mut state, 1, "SYNC", now);
+    assert!(sync.contains("ALLOW_SPECTATE 0\n"));
+    assert!(sync.contains("4e6577 room-id 7077"));
+    // Full main seats + allow_spectate == false must NOT auto-downgrade to observer.
+    let guest_admission = RoomAdmission::Join {
+        profile: MemberProfile {
+            key: "guest-key",
+            identity: "guest-id",
+            avatar: "0",
+            name_hex: "4775657374",
+            extensions: &[],
+        },
+        password_hex: "7077",
+    };
+    assert_eq!(state.admit_online(3, guest_admission, None, now), Err("FULL"));
 }

@@ -425,7 +425,12 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         let frame = tokio::select! {
             biased;
-            _ = wait_for_revocation(&mut membership) => break,
+            reason = wait_for_revocation(&mut membership) => {
+                if let Some(code) = reason {
+                    let _ = write_reply(ws, Reply::Error { code }).await;
+                }
+                break;
+            }
             _ = events.changed(), if updates => {
                 tick.reset_immediately();
                 continue;
@@ -491,11 +496,9 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-async fn wait_for_revocation(membership: &mut Option<Membership>) {
+async fn wait_for_revocation(membership: &mut Option<Membership>) -> Option<RoomError> {
     match membership {
-        Some(member) => {
-            let _ = (&mut member.revoked).await;
-        }
+        Some(member) => (&mut member.revoked).await.ok().flatten(),
         None => std::future::pending().await,
     }
 }
@@ -575,6 +578,7 @@ async fn dispatch(
             resume_code,
             capacity,
             difficulty,
+            allow_spectate,
             name_hex,
             room_password_hex,
             identity,
@@ -582,9 +586,10 @@ async fn dispatch(
             player_name_hex,
             extensions,
         } => {
-            let settings = RoomSettings::hosted(
+            let settings = RoomSettings::hosted_with_spectate(
                 capacity,
                 difficulty,
+                allow_spectate,
                 &name_hex,
                 room_password_hex.as_deref().unwrap_or("-"),
             )?;

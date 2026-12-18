@@ -33,7 +33,11 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 30;
+pub(super) const VERSION: u32 = 31;
+
+fn default_true() -> bool {
+    true
+}
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
@@ -75,6 +79,7 @@ pub(super) enum Request<'a> {
         extensions: Vec<u64>,
         capacity: usize,
         difficulty: u8,
+        allow_spectate: bool,
         name_hex: &'a str,
         room_password_hex: Option<&'a str>,
         identity: &'a str,
@@ -154,6 +159,8 @@ pub(super) struct Listing {
     host_name_hex: String,
     #[serde(default)]
     started: bool,
+    #[serde(default = "default_true")]
+    allow_spectate: bool,
 }
 
 #[derive(Deserialize)]
@@ -610,7 +617,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
     let mut result = String::from("OK\n");
     for room in rooms {
         if !valid_token(&room.room_id)
-            || !(2..=4).contains(&room.capacity)
+            || !(1..=4).contains(&room.capacity)
             || room.occupied == 0
             || room.occupied > room.capacity
             || Difficulty::from_u8(room.difficulty).is_none()
@@ -621,7 +628,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
         }
         writeln!(
             result,
-            "{} {} {} {} {} {} {}{}",
+            "{} {} {} {} {} {} {} {} {}",
             room.room_id,
             room.capacity,
             room.occupied,
@@ -629,7 +636,8 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
             u8::from(room.locked),
             room.name_hex,
             room.host_name_hex,
-            if room.started { " 1" } else { "" }
+            u8::from(room.started),
+            u8::from(room.allow_spectate),
         )
         .expect("string writer");
     }

@@ -281,7 +281,7 @@ impl Service {
                 connection.get_mut().write_all(response.as_bytes())?;
                 if matches!(
                     response.as_str(),
-                    "LEFT\n" | "CLOSED\n" | "ERR CLOSED\n" | "ERR KICKED\n" | "ERR SESSION\n"
+                    "LEFT\n" | "CLOSED\n" | "ERR CLOSED\n" | "ERR KICKED\n" | "ERR SESSION\n" | "ERR SPECTATE_DISABLED\n"
                 ) {
                     break;
                 }

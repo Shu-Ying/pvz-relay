@@ -122,12 +122,24 @@ pub struct Peer {
     task: Option<JoinHandle<()>>,
 }
 
-#[derive(Default)]
 pub(super) struct AdmissionOptions {
     pub uid: Option<String>,
     pub key: Option<String>,
     pub slot: Option<u8>,
     pub code: Option<String>,
+    pub allow_spectate: bool,
+}
+
+impl Default for AdmissionOptions {
+    fn default() -> Self {
+        Self {
+            uid: None,
+            key: None,
+            slot: None,
+            code: None,
+            allow_spectate: true,
+        }
+    }
 }
 impl Peer {
     pub(super) fn open(
@@ -237,12 +249,14 @@ async fn admit(
             cloud_save_key,
             cloud_save_slot,
             resume_code,
+            allow_spectate,
             ..
         } => {
             *client_uid = options.uid;
             *cloud_save_key = options.key;
             *cloud_save_slot = options.slot;
             *resume_code = options.code;
+            *allow_spectate = *allow_spectate && options.allow_spectate;
         }
         Request::Join { client_uid, .. } | Request::Resume { client_uid, .. } if !cloud => {
             *client_uid = options.uid
@@ -375,7 +389,8 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             identity,
             avatar,
             player_name_hex,
-        ] => Ok((
+            rest @ ..,
+        ] if rest.is_empty() || matches!(rest, ["0" | "1"]) => Ok((
             Request::Create {
                 client_uid: None,
                 cloud_save_key: None,
@@ -384,6 +399,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
                 extensions,
                 capacity: capacity.parse().map_err(|_| "CAPACITY")?,
                 difficulty: difficulty.parse().map_err(|_| "INVALID")?,
+                allow_spectate: rest.first().is_none_or(|flag| *flag == "1"),
                 name_hex,
                 room_password_hex: (*password != "-").then_some(*password),
                 identity,
@@ -456,6 +472,13 @@ async fn serve_commands(
                     continue;
                 }
                 let Some(text) = read_frame(ws, frame).await? else { continue; };
+                if replies.is_empty() {
+                    if let Ok(Reply::Error { code }) = parse_reply(&text) {
+                        connection.push_reply(&error_line(&code))?;
+                        return Ok(());
+                    }
+                    return Err(INVALID_RESPONSE);
+                }
                 match replies.pop_front().ok_or(INVALID_RESPONSE)? {
                     PendingReply::SpectateTicket(reply) => {
                         ticket_in_flight = false;
@@ -527,6 +550,9 @@ async fn response_deadline(deadline: Option<Instant>) {
 fn hosted_command(line: &str) -> std::borrow::Cow<'_, str> {
     if line.starts_with("CONFIG ") {
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if let ["CONFIG", capacity, difficulty, _port, allow_spectate @ ("0" | "1"), name, password] = fields.as_slice() {
+            return format!("CONFIG {capacity} {difficulty} {allow_spectate} {name} {password}").into();
+        }
         if let ["CONFIG", capacity, difficulty, _port, name, password] = fields.as_slice() {
             return format!("CONFIG {capacity} {difficulty} {name} {password}").into();
         }
@@ -762,7 +788,7 @@ mod tests {
             serde_json::json!({
                 "type": "create", "extensions": [123, 456], "capacity": 4, "difficulty": 2, "name_hex": name,
                 "room_password_hex": password, "identity": identity, "avatar": 4,
-                "player_name_hex": name
+                "player_name_hex": name, "allow_spectate": true
             })
         );
     }

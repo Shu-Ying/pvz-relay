@@ -359,11 +359,27 @@ fn terminal_events_and_readonly_stats() {
     assert!(rx.try_recv().is_err());
 }
 
+#[test]
+fn second_stage_sync_preserves_cloud_fields_and_queues_one_put() {
+    let now = Instant::now();
+    let mut r = empty(now);
+    let mut jobs = bind(&mut r);
+    join(&mut r, 1, uid(), "41", &[], now);
+    r.member_mut(1).ready = true;
+    first_win(&mut r, now);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Put { .. })));
+    assert!(jobs.try_recv().is_err());
+}
+
 pub(crate) fn first_win(room: &mut RoomState, now: Instant) {
     room.start(now).unwrap();
     assert_eq!(cmd(room, 1, "LOAD 1", now), "OK\n");
-    room.member_mut(1).augments[0].draft.status = 3;
     let id = room.run.as_ref().unwrap().cloud.run_id.clone();
+    assert_eq!(
+        cmd(room, 1, &format!("LOADOUT_READY {id} 0 0,1 0 6 -1"), now),
+        "ERR READY\n"
+    );
+    room.member_mut(1).augments[0].draft.status = 3;
     assert_eq!(
         cmd(room, 1, &format!("LOADOUT_READY {id} 0 0,1 0 6 -1"), now),
         "OK\n"
@@ -375,8 +391,14 @@ pub(crate) fn first_win(room: &mut RoomState, now: Instant) {
     for a in &mut room.member_mut(1).augments {
         a.draft.status = 3;
     }
+    // Mirror the chooser: only fields after ROOM survive snapshot replacement.
+    let sync = cmd(room, 1, "SYNC", now);
+    let fields = sync.lines().skip_while(|l| !l.starts_with("ROOM ")).collect::<Vec<_>>();
+    assert!(fields.iter().any(|l| l.starts_with("CLOUD_SAVE_SLOT ")));
+    let run = fields.iter().find_map(|l| l.strip_prefix("CLOUD_RUN ")).unwrap();
+    assert_eq!(run, format!("{id} 1"));
     assert_eq!(
-        cmd(room, 1, &format!("LOADOUT_READY {id} 1 0,1 0 6 -1"), now),
+        cmd(room, 1, &format!("LOADOUT_READY {run} 0,1 0 6 -1"), now),
         "OK\n"
     );
 }

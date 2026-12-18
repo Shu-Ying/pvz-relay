@@ -183,6 +183,9 @@ impl Client {
                 ProfileSyncUpstreamError::Timeout => "CLOUD_SAVE_TIMEOUT",
                 ProfileSyncUpstreamError::Unavailable => DOWN,
             })?;
+        if method == "PUT" {
+            eprintln!("[cloud] PUT HTTP status={}", resp.status);
+        }
         match resp.status {
             200 => {}
             401 => return Err("CLOUD_SAVE_INVALID_KEY"),

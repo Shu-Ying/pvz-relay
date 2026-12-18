@@ -1,5 +1,7 @@
 """Stage converted parts and add the animation markers expected by the engine."""
 import argparse
+from array import array
+import sys
 from pathlib import Path
 import shutil
 import tempfile
@@ -52,13 +54,26 @@ def stage_wave(source, folder, name):
     with wave.open(str(source), "rb") as audio:
         rate = audio.getframerate()
         frames = audio.getnframes()
-        if (audio.getnchannels(), audio.getsampwidth(), audio.getcomptype()) != (1, 2, "NONE") or rate not in (32000, 44100):
-            raise ValueError(f"{name}: expected mono PCM16 at 32000 or 44100 Hz")
+        if (audio.getnchannels(), audio.getsampwidth(), audio.getcomptype()) != (1, 2, "NONE") or rate not in (16000, 32000, 44100):
+            raise ValueError(f"{name}: expected mono PCM16 at 16000, 32000 or 44100 Hz")
         if not 0 < frames <= (512 * 1024 - 44) // 2:
             raise ValueError(f"{name}: outside the runtime WAV size limit")
         pcm = audio.readframes(frames)
         if len(pcm) != frames * 2:
             raise ValueError(f"{name}: truncated PCM")
+    if rate == 16000:
+        samples = array("h", pcm)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        doubled = array("h")
+        for i, sample in enumerate(samples):
+            following = samples[min(i + 1, frames - 1)]
+            doubled.extend((sample, (sample + following) // 2))
+        if sys.byteorder != "little":
+            doubled.byteswap()
+        pcm, rate, frames = doubled.tobytes(), 32000, frames * 2
+        if len(pcm) + 44 > 512 * 1024:
+            raise ValueError(f"{name}: resampled WAV too large")
     # Rebuild a canonical PCM header, dropping encoder metadata.
     with wave.open(str(folder / name), "wb") as out:
         out.setparams((1, 2, rate, frames, "NONE", "not compressed"))
@@ -66,7 +81,7 @@ def stage_wave(source, folder, name):
     print(f"{name}: {frames} frames, {rate} Hz")
 
 
-def stage(source, folder, names, idle, attack, scale):
+def stage(source, folder, names, idle, attack, scale, extra_actions=()):
     folder.mkdir(parents=True)
     for image in (source / "parts_2x").glob("*.png"):
         with Image.open(image) as part:
@@ -95,9 +110,15 @@ def stage(source, folder, names, idle, attack, scale):
             ref.text = "ext_plants/" + folder.name + "/" + ref.text
         print(f"{name}: {len(refs)} image bindings, {len({ref.text for ref in refs})} unique textures")
         if name == names[0]:
-            total = idle + attack
+            actions = [("anim_idle", idle), ("anim_shooting", attack), *extra_actions]
+            total = sum(length for _, length in actions)
+            if len(set(label for label, _ in actions)) != len(actions):
+                raise ValueError("Duplicate action")
+            for label, length in actions:
+                if length <= 0 or not any(t.findtext("name", "").startswith(label + "_") for t in root.findall("track")):
+                    raise ValueError(f"Missing action {label}")
             if any(len(t.findall("t")) != total for t in root.findall("track")):
-                raise ValueError(f"{name}: expected {idle} idle and {attack} attack frames")
+                raise ValueError(f"{name}: expected {total} frames")
             # The converter uses a foot pivot. Map it into a logical 80px cell.
             for t in root.findall("track"):
                 for frame in t.findall("t"):
@@ -105,7 +126,9 @@ def stage(source, folder, names, idle, attack, scale):
                         field = frame.find(key)
                         if field is not None:
                             field.text = str(round(float(field.text)*scale + offset, 6))
-            for label, start, stop in (("anim_idle", 0, idle), ("anim_shooting", idle, total)):
+            stop = 0
+            for label, length in actions:
+                start, stop = stop, stop + length
                 track = ET.SubElement(root, "track")
                 ET.SubElement(track, "name").text = label
                 for i in range(total):
@@ -142,12 +165,16 @@ if __name__ == "__main__":
     parser.add_argument("--freeze", type=Path, help="Override the source freeze WAV")
     parser.add_argument("--primal", type=Path, help="Primal Sunflower conversion output")
     parser.add_argument("--primal-pea", type=Path, help="Primal Peashooter conversion output")
-    parser.add_argument("--base-pak", type=Path, help="Replace the specified primal unit in an existing extension pak")
+    parser.add_argument("--bonkchoy", type=Path, help="Bonk Choy multi-action output (requires --base-pak)")
+    parser.add_argument("--base-pak", type=Path, help="Replace the selected unit in an existing extension pak")
+    parser.add_argument("--runtime-dir", type=Path, help="Copy only to this runtime instead of Release and local resource folders")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     work = args.source.resolve()
     if work.is_relative_to(repo):
         parser.error("Use an external conversion directory")
+    if args.bonkchoy and (not args.base_pak or args.primal or args.primal_pea or args.iceberg):
+        parser.error("--bonkchoy requires a complete --base-pak and one target only")
     output = work / "ext_plants.pak"
     sounds = args.sounds
     if sounds is None:
@@ -161,13 +188,22 @@ if __name__ == "__main__":
         if args.base_pak:
             if args.primal_pea and args.primal:
                 parser.error("Choose one unit per incremental update")
-            retain_assets(args.base_pak, Path(tmp), "primalpeashooter" if args.primal_pea else "primalsunflower")
+            replace = "bonkchoy" if args.bonkchoy else "primalpeashooter" if args.primal_pea else "primalsunflower"
+            retain_assets(args.base_pak, Path(tmp), replace)
+            if args.bonkchoy:
+                dest = folder.parent / replace
+                stage(args.bonkchoy, dest, ("BonkChoy",), 30, 10, 0.80, (
+                    ("anim_shooting_back", 10), ("anim_shooting_both", 20),
+                    ("anim_uppercut", 15), ("anim_uppercut_back", 15),
+                    ("anim_ult_on", 30), ("anim_ult_loop", 30), ("anim_ult_off", 10)))
+                for name in ("punch.wav", "ult_hit.wav"):
+                    stage_wave(args.bonkchoy.parent / "sounds_selected" / name, dest / "sounds", name)
         else:
             stage(work, folder, ("Bloomerang", "BloomerangProjectile", "BloomerangProjectileHit"), 52, 40, 0.60)
         pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
         if args.primal_pea or (not args.base_pak and pea.is_dir()):
             stage_primal_pea(pea, folder.parent / "primalpeashooter")
-        if (args.base_pak and not args.primal_pea) or (not args.base_pak and (args.primal or primal.is_dir())):
+        if (args.base_pak and not args.primal_pea and not args.bonkchoy) or (not args.base_pak and (args.primal or primal.is_dir())):
             stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
         if not args.base_pak and (args.iceberg or iceberg.is_dir()):
@@ -184,11 +220,17 @@ if __name__ == "__main__":
             stage_sounds(sounds, folder / "sounds")
         packed = Path(tmp) / output.name
         pack_pak(Path(tmp), packed)
+        if args.base_pak:
+            with tempfile.TemporaryDirectory(dir=work) as check:
+                retain_assets(packed, Path(check), "")
+                for path in (Path(tmp) / "ext_plants").rglob("*"):
+                    if path.is_file() and (Path(check) / path.relative_to(tmp)).read_bytes() != path.read_bytes():
+                        raise ValueError(f"Packed entry changed: {path}")
         packed.replace(output)
-    runtime = repo / "build/windows/Release"
+    runtime = args.runtime_dir or repo / "build/windows/Release"
     runtime.mkdir(parents=True, exist_ok=True)
     shutil.copy2(output, runtime)
-    for locale in ("zh-CN", "en-US"):
+    for locale in (() if args.runtime_dir else ("zh-CN", "en-US")):
         target = repo / "local" / locale
         if (target / "main.pak").exists():
             shutil.copy2(output, target)

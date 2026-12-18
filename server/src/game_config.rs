@@ -175,8 +175,14 @@ impl GameConfig {
                 "baseChargePercent": 10, "chargePercent": 40,
                 "primalRewardMinUnits": 1, "primalRewardMaxUnits": 1
             }));
+            static BONK_REACH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "range_px": 116, "back_range_px": 100,
+                "ult_range_px": 56, "ult_front_range_px": 116,
+                "ult_area_back_px": 120, "ult_area_front_px": 150
+            }));
             match path {
                 ["sun_crit", key] => DEFAULTS.get(*key),
+                ["bonkchoy", key] => BONK_REACH.get(*key),
                 _ => None,
             }
         })
@@ -377,6 +383,22 @@ mod client_api {
             .filter(|value| (min..=max).contains(value))
             .unwrap_or(default)
     }
+}
+
+#[test]
+fn bonk_reach_defaults_match_config_and_preserve_legacy_overrides() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    for key in ["range_px", "back_range_px", "ult_range_px", "ult_front_range_px", "ult_area_back_px", "ult_area_front_px"] {
+        let path = ["bonkchoy", key];
+        assert_eq!(empty.value(&path), shipped.values["bonkchoy"].get(key), "{key}");
+    }
+    let legacy = GameConfig::parse(br#"{"bonkchoy":{"range_px":107,"ult_range_px":45}}"#).unwrap();
+    assert_eq!(legacy.int(&["bonkchoy", "range_px"], 0, 1, 800), 107);
+    assert_eq!(legacy.int(&["bonkchoy", "ult_range_px"], 0, 1, 800), 45);
+    assert_eq!(legacy.int(&["bonkchoy", "ult_front_range_px"], 0, 1, 800), 116);
+    let close = GameConfig::parse(br#"{"bonkchoy":{"ult_front_range_px":56}}"#).unwrap();
+    assert_eq!(close.int(&["bonkchoy", "ult_front_range_px"], 0, 1, 800), 56);
 }
 
 #[test]

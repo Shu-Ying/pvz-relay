@@ -197,7 +197,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 30);
+    assert_eq!(VERSION, 31);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -701,5 +701,64 @@ async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
     assert_eq!(binary(&mut partner).await, ack.write(&result));
     assert_eq!(binary(&mut stalled_viewer).await.len(), coop::MAX_FRAME);
     publisher.abort();
+    service.abort();
+}
+
+#[tokio::test]
+async fn online_solo_room_and_spectate_toggle_enforced() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let settings =
+        Settings::parse(br#"{"server_password":"server-secret","max_rooms":4}"#).unwrap();
+    let service = tokio::spawn(super::serve(listener, settings));
+    let url = format!("ws://{address}/game");
+    let mut host = Peer::authenticated(&url).await;
+    let mut watcher = Peer::authenticated(&url).await;
+
+    // 1-seat room with allow_spectate = false
+    let mut req = create("solo-host");
+    req["capacity"] = json!(1);
+    req["allow_spectate"] = json!(false);
+    let created = host.request(req).await;
+    assert_eq!(created["type"], "joined");
+    let solo_room = created["room_id"].as_str().unwrap().to_string();
+
+    let rooms = watcher.request(json!({"type": "list"})).await;
+    let list = rooms["rooms"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["capacity"], 1);
+    assert_eq!(list[0]["allow_spectate"], false);
+
+    // Watch rejected with SPECTATE_DISABLED
+    let denied = watcher.request(json!({
+        "type": "join", "watch": true, "room_id": solo_room, "identity": "watcher-1",
+        "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
+    })).await;
+    assert_eq!(denied["code"], "SPECTATE_DISABLED");
+
+    // 2-seat room with allow_spectate = true, then host disables spectating via CONFIG
+    let mut host2 = Peer::authenticated(&url).await;
+    let mut req2 = create("host-2");
+    req2["room_password_hex"] = json!("-");
+    let created2 = host2.request(req2).await;
+    let room2 = created2["room_id"].as_str().unwrap().to_string();
+    let watched = watcher.request(json!({
+        "type": "join", "watch": true, "room_id": room2, "identity": "watcher-1",
+        "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
+    })).await;
+    assert_eq!(watched["type"], "joined");
+
+    assert_eq!(host2.command("CONFIG 2 1 0 4e -").await, "OK\n");
+
+    // Evicted watcher receives SPECTATE_DISABLED error
+    let msg = timeout(Duration::from_secs(3), watcher.0.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let evicted: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+    assert_eq!(evicted["type"], "error");
+    assert_eq!(evicted["code"], "SPECTATE_DISABLED");
+
     service.abort();
 }

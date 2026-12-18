@@ -1,6 +1,6 @@
 use super::{config::Settings, serve};
 use crate::online_client::{
-    EndpointInput, pvz_online_cloud_get_profile_meta, pvz_online_cloud_load,
+    EndpointInput, UID_TEST_LOCK, pvz_online_cloud_get_profile_meta, pvz_online_cloud_load,
     pvz_online_cloud_set_profile_meta, pvz_online_profile_sync_open, pvz_online_query_free,
     pvz_online_query_open, pvz_online_query_poll,
 };
@@ -9,12 +9,10 @@ use std::{ffi::CString, fs, ptr, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::{Mutex, mpsc},
+    sync::mpsc,
     time::{sleep, timeout},
 };
 use uuid::Uuid;
-
-static UID_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 struct UpstreamReply {
     status: u16,
