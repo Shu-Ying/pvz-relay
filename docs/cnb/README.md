@@ -2,7 +2,7 @@
 
 ## 配置三个 CNB 仓库
 
-1. **发布端**把 [`pvz-releases/`](pvz-releases/) 的 `.cnb.yml` 和两个 Shell 脚本提交到公开仓库 `pvz-relay/pvz-releases` 的 `main` 根目录。只给发布维护者修改工作流、触发 `api_trigger` 和管理 Release 的权限。流水线用 CNB 临时凭证申请附件上传地址，上传后通过 OpenAPI 确认。 [CNB 发布任务](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) · [CNB OpenAPI](https://api.cnb.cool)
+1. **发布端**把 [`pvz-releases/`](pvz-releases/) 的 `.cnb.yml` 、两个 Shell 脚本和 `publish-release.py`提交到公开仓库 `pvz-relay/pvz-releases` 的 `main` 根目录。只给发布维护者修改工作流、触发 `api_trigger` 和管理 Release 的权限。流水线用 CNB 临时凭证申请附件上传地址，上传后通过 OpenAPI 确认。 [CNB 发布任务](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) · [CNB OpenAPI](https://api.cnb.cool)
 2. **发布端**在私有仓库 `pvz-relay/pvz-assets` 的 `main` 提交下列文件。用 Git LFS 跟踪 `*.pak`，确认 LFS 对象已推送。源文件沿用本项目使用的 Steam 1096 简体中文补丁，保留 `LawnStrings.txt` 的 GBK 编码。CNB 使用 GitHub 标签源码生成文案和字形。
 
    ```text
@@ -132,3 +132,12 @@ systemctl status pvz-update.timer pvz-update.path --no-pager
 2. **流水线**检查 ZIP 完整性，核对 Windows 和签名后 APK 内两个 PAK 的路径、唯一性及 SHA-256，并输出各完整包的字节数。上传时按实际文件大小申请地址，发布后回下载逐字节比对。重试不会覆盖已有附件，已发布旧包的标签请换用新版本。
 3. **Windows 验证端**解压 `pvz-relay-windows-x64-full.zip`，确认根目录的 `pvz-portable.exe`、`main.pak`、`hd.pak` 同级，启动后检查日志中的 `[HD]` 索引。
 4. **Android 验证端**全新安装 `pvz-relay-android-arm64-v8a-full.apk` 并启动。APK 内的 `assets/pvz-game-resources.zip` 及其内部文件均用 `zip -0` 存储。GitHub 构建通过 [Gradle 初始化脚本](../../Tools/Scripts/Release-BareAndroid.init.gradle) 启用内嵌资源模式。首次启动或覆盖升级后客户端自动解压到应用私有目录，并通过 `-resdir` 加载，默认启用高清贴图，无需手动导入。升级时保留已有的 `hd_textures=false` 设置。见[高清贴图说明](../hd-textures.md)。
+
+
+## 恢复 CNB 发布（以 v1.2.0 为例）
+
+1. **发布端**将新版 `deploy-server.sh` 和 `publish-release.py` 一起同步至 `pvz-relay/pvz-releases` 的 main 根目录。沿用现有 `git:release` 和安装步骤，使用 Python 3、curl 和流水线临时 CNB_TOKEN。查询 Tag 和 Release 需要 repo-release:r，创建和上传需要 repo-release:rw。
+2. **GitHub 端**在 v1.2.0 的原发布运行中重新运行 Trigger CNB assembly and deployment 作业，保留原 RELEASE_TAG 和 SOURCE_SHA。确认新 CNB 运行使用更新后的 main。不要删除 Tag。合包仍取最新素材，核对日志中的素材提交。
+3. **CNB 端**查看 [Release]。按标签查询遇 404 每 3 秒重查，最多等待 60 秒。随后分页查询发布列表，有记录则按 ID 读取。列表查完仍无记录时，核对 CNB Tag 的提交并再次按标签查询。仍为 404 才用该提交和 out/release-notes.md 补建一次，再等最多 60 秒。列表、Tag 或权限检查失败时停止。若 git:release 作业本身失败，后续脚本不会执行。
+4. **CNB 端**查看 [Asset]、[Upload] 和 [Verify]。先回下载比对所有已有附件，再为缺失附件申请地址、上传、确认并回下载。任何字节冲突都停止，改用新版本。确认 ZIP、APK、version.json 均显示 passed，且发布页可下载。只有全部通过且 DEBIAN_DEPLOY_ENABLED=true 才投递 Debian，按上文验收。
+5. **排错**按日志阶段和 HTTP 状态定位。401/403 检查临时凭证权限。申请地址、传输或确认返回 404 时检查对应阶段和 Release ID。下载 404 允许短暂重试。网络超时、408、429 和 5xx 最多重试 4 次，退避 1、2、4、8 秒，数字形式的 Retry-After 超过 60 秒则停止。上传重试先复查附件，补建请求不重复发送。日志不打印响应正文、签名 URL 或凭证。

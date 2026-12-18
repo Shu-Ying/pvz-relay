@@ -2,15 +2,36 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import runpy
 import shutil
 import tempfile
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def publish_file(source: Path, target: Path) -> None:
+    # Windows renames can preserve the private staging directory's ACL.
+    # Create the replacement beside its destination to inherit local permissions.
+    if os.name != "nt":
+        source.replace(target)
+        return
+    pending = target.with_name(f".zh-cn-{uuid.uuid4().hex}.tmp")
+    with source.open("rb") as src:
+        dest = pending.open("xb")
+        try:
+            with dest:
+                shutil.copyfileobj(src, dest)
+            pending.replace(target)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
 COMPAT = runpy.run_path(str(ROOT / "client/scripts/make-compat-overrides.py"))
 
 
@@ -216,11 +237,11 @@ def main():
                     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
                         for path in files:
                             zipped.write(path, path.relative_to(staging))
-                    archive.replace(zip_path)
+                    publish_file(archive, zip_path)
             for path in files:
                 target = output / path.relative_to(staging)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                path.replace(target)
+                publish_file(path, target)
             if not args.refresh and output == (ROOT / "local/zh-CN").resolve() and font != cached_font.resolve():
                 shutil.copyfile(font, cached_font)
             stamp.write_text(signature + "\n", encoding="ascii")

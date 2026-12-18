@@ -10,11 +10,14 @@ use crate::room_service::{
     HostedListing, MemberProfile, RoomAdmission, RoomError, RoomSettings, RoomState,
 };
 
+use super::cloud_save_client::{Client, Creation};
+use crate::room_service::cloud_save::Job;
 use super::spectate::{Attendance, Hub};
 
 type RoomHandle = Arc<Mutex<HostedRoom>>;
 
 pub(super) struct Rooms {
+    pub cloud: Option<Client>,
     pub stats: Option<crate::stats::Service>,
     pub gate: super::stats_http::Gate,
     pub maintenance_event: tokio::sync::watch::Sender<Option<(String, usize)>>,
@@ -43,6 +46,7 @@ struct HostedRoom {
 impl Rooms {
     pub fn new(max_rooms: usize, empty_ttl: Duration) -> Self {
         Self {
+            cloud: None,
             maintenance_event: tokio::sync::watch::channel(None).0,
             stats: None,
             gate: super::stats_http::Gate::new(std::env::var_os("PVZ_STATS_TOKEN").unwrap_or_default().as_encoded_bytes()),
@@ -82,6 +86,18 @@ impl Rooms {
         (!room.retired).then(|| room.state.game_config.clone())
     }
 
+    pub fn check_capacity(&self) -> Result<(), RoomError> {
+        if self.rooms.lock().unwrap().len() >= self.max_rooms {
+            Err("SERVER_FULL")
+        } else {
+            Ok(())
+        }
+    }
+    pub fn with_cloud(mut self, client: Option<Client>) -> Self {
+        self.cloud = client;
+        self
+    }
+    #[cfg(test)]
     pub fn create(
         &self,
         connection: u64,
@@ -89,11 +105,35 @@ impl Rooms {
         host: MemberProfile<'_>,
         now: Instant,
     ) -> Result<(String, Membership), RoomError> {
+        self.create_online(connection, settings, host, now, Creation::default())
+    }
+    pub fn create_online(
+        &self,
+        connection: u64,
+        settings: RoomSettings,
+        host: MemberProfile<'_>,
+        now: Instant,
+        creation: Creation,
+    ) -> Result<(String, Membership), RoomError> {
         let room_id = format!("{:032x}", rand::random::<u128>());
-        let mut state = RoomState::with_game_config(room_id.clone(), settings, now, self.config.latest());
+        let config = creation.config.unwrap_or_else(|| self.config.latest());
+        let mut state = if let Some((code, cp)) = creation.resume {
+            RoomState::from_checkpoint(room_id.clone(), settings, now, config, cp, code)?
+        } else {
+            let mut fresh = RoomState::with_game_config(room_id.clone(), settings, now, config);
+            fresh.stats_tx = self.stats.as_ref().map(|s| s.writer.clone());
+            fresh
+        };
         state.coop_enabled = self.coop_enabled;
-        state.stats_tx = self.stats.as_ref().map(|s| s.writer.clone());
-        state.admit(connection, RoomAdmission::Host(host), now)?;
+        state.cloud.binding = creation.binding;
+        state.admit_online(connection, RoomAdmission::Host(host), creation.uid, now)?;
+        let worker = if state.cloud.binding.is_some() {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            state.cloud.tx = Some(tx);
+            Some((self.cloud.clone().ok_or("CLOUD_SAVE_DISABLED")?, rx))
+        } else {
+            None
+        };
         let (sender, revoked) = oneshot::channel();
         let room = Arc::new(Mutex::new(HostedRoom {
             state,
@@ -110,6 +150,10 @@ impl Rooms {
             return Err("RETRY");
         };
         slot.insert(Arc::clone(&room));
+        drop(rooms);
+        if let Some((client, rx)) = worker {
+            tokio::spawn(cloud_worker(Arc::downgrade(&room), client, rx));
+        }
         Ok((
             room_id,
             Membership {
@@ -120,12 +164,23 @@ impl Rooms {
         ))
     }
 
+    #[cfg(test)]
     pub fn attach(
         &self,
         room_id: &str,
         connection: u64,
         admission: RoomAdmission<'_>,
         now: Instant,
+    ) -> Result<Membership, RoomError> {
+        self.attach_online(room_id, connection, admission, now, None)
+    }
+    pub fn attach_online(
+        &self,
+        room_id: &str,
+        connection: u64,
+        admission: RoomAdmission<'_>,
+        now: Instant,
+        uid: Option<String>,
     ) -> Result<Membership, RoomError> {
         let room = self
             .rooms
@@ -139,7 +194,7 @@ impl Rooms {
             if entry.retired {
                 return Err("NOT_FOUND");
             }
-            let result = entry.state.admit(connection, admission, now);
+            let result = entry.state.admit_online(connection, admission, uid, now);
             entry.update(now);
             result?;
             let (sender, receiver) = oneshot::channel();
@@ -240,3 +295,98 @@ impl HostedRoom {
             .set_attendance(Attendance { match_id, players });
     }
 }
+
+// DELETE must not wait behind a slow PUT. Only the latest in-flight sequence may publish a result.
+async fn cloud_worker(
+    room: std::sync::Weak<Mutex<HostedRoom>>,
+    client: Client,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Job>,
+) {
+    while let Some(job) = rx.recv().await {
+        match job {
+            Job::Put {
+                code,
+                token,
+                payload,
+            } => {
+                let room = room.clone();
+                let client = client.clone();
+                tokio::spawn(async move {
+                    let seq = payload.snapshot_seq;
+                    if let Some(room) = room.upgrade()
+                        && room
+                            .lock()
+                            .unwrap()
+                            .state
+                            .cloud
+                            .binding
+                            .as_ref()
+                            .is_none_or(|b| {
+                                b.finalized || b.latest != seq || b.write_token.is_empty()
+                            })
+                    {
+                        return;
+                    }
+                    let result = client.put(&code, &token, &payload).await;
+                    let Some(handle) = room.upgrade() else { return };
+                    let mut guard = handle.lock().unwrap();
+                    let cloud = &mut guard.state.cloud;
+                    let Some(b) = cloud.binding.as_mut() else {
+                        return;
+                    };
+                    if b.finalized || b.latest != seq {
+                        return;
+                    }
+                    cloud.status = Some(match result {
+                        Ok(()) => {
+                            b.next_snapshot_seq = b.next_snapshot_seq.max(seq + 1);
+                            b.last_failed_snapshot = None;
+                            b.retry_available = false;
+                            format!("CLOUD_SAVE_STATUS saved {code}")
+                        }
+                        Err(reason) => {
+                            match reason {
+                                "CLOUD_SAVE_NOT_FOUND"
+                                | "CLOUD_SAVE_FORBIDDEN"
+                                | "CLOUD_SAVE_INVALID_KEY" => {
+                                    b.write_token.clear();
+                                    eprintln!("warning: cloud binding invalidated");
+                                }
+                                "CLOUD_SAVE_CONFLICT" => {
+                                    eprintln!("warning: cloud snapshot conflict");
+                                }
+                                _ => {
+                                    b.retry_available = true;
+                                    b.last_failed_snapshot = Some(payload);
+                                }
+                            }
+                            format!("CLOUD_SAVE_STATUS failed {code} {reason}")
+                        }
+                    });
+                });
+            }
+            Job::Delete(event) => {
+                let status = match client.delete(&event).await {
+                    Ok(()) => format!(
+                        "CLOUD_SAVE_STATUS {} {}",
+                        if event.reason == "defeat" {
+                            "wiped_on_defeat"
+                        } else {
+                            "cleared_on_victory"
+                        },
+                        event.save_code
+                    ),
+                    Err(reason) => format!("CLOUD_SAVE_STATUS failed {} {reason}", event.save_code),
+                };
+                if let Some(handle) = room.upgrade() {
+                    handle.lock().unwrap().state.cloud.status = Some(status);
+                }
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "cloud_http_tests.rs"]
+mod cloud_http_tests;

@@ -172,7 +172,8 @@ impl GameConfig {
         }).or_else(|| {
             // Keep the original configuration bytes and hash for older rooms.
             static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
-                "baseChargePercent": 20, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 2
+                "baseChargePercent": 10, "chargePercent": 40,
+                "primalRewardMinUnits": 1, "primalRewardMaxUnits": 1
             }));
             match path {
                 ["sun_crit", key] => DEFAULTS.get(*key),
@@ -445,8 +446,8 @@ fn boss_multipliers_default_and_clamp_independently() {
 fn sun_crit_defaults_preserve_legacy_overrides() {
     let config = GameConfig::parse(br#"{"sun_crit":{"chargePercent":25}}"#).unwrap();
     for (key, expected) in [
-        ("baseChargePercent", 20), ("chargePercent", 25),
-        ("primalRewardMinUnits", 1), ("primalRewardMaxUnits", 2),
+        ("baseChargePercent", 10), ("chargePercent", 25),
+        ("primalRewardMinUnits", 1), ("primalRewardMaxUnits", 1),
     ] {
         assert_eq!(config.int(&["sun_crit", key], -1, 0, 100), expected);
     }

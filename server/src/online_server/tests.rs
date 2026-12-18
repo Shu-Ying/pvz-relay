@@ -142,7 +142,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     let health: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-    let mut expected_health = json!({"status":"ok", "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false,
+    let mut expected_health = json!({"status":"ok", "cloud_save_enabled":false, "profile_sync_enabled":false, "protocol_version":VERSION, "requires_password":true, "spectate_enabled":false,
         "coop_enabled":true, "coop_version":crate::coop::VERSION, "coop_capabilities":crate::coop::CAPABILITIES});
     expected_health["online_clients"] = json!(0);
     expected_health["active_rooms"] = json!(0);
@@ -197,7 +197,19 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
+    assert_eq!(VERSION, 30);
     let mut host = Peer::authenticated(&url).await;
+    assert_eq!(
+        host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
+            .await["code"],
+        "CLOUD_SAVE_DISABLED"
+    );
+    let mut invalid = create("invalid");
+    invalid["client_uid"] = json!("not-a-uuid");
+    assert_eq!(host.request(invalid).await["code"], "INVALID");
+    let mut disabled = create("disabled");
+    disabled["resume_code"] = json!("AAAA-BBBB");
+    assert_eq!(host.request(disabled).await["code"], "CLOUD_SAVE_DISABLED");
     let mut other = Peer::authenticated(&url).await;
     let mut guest = Peer::authenticated(&url).await;
     let mut extra = Peer::authenticated(&url).await;

@@ -1,6 +1,8 @@
 pub mod boss_zomboss;
 pub mod coop;
 pub mod game_config;
+#[cfg(any(feature = "online-client", feature = "online-server"))]
+mod http_wire;
 pub mod network;
 #[cfg(test)]
 mod network_tests;

@@ -10,17 +10,25 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 29;
+pub(super) const VERSION: u32 = 30;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Hello {
+        client_uid: Option<String>,
         protocol_version: u32,
         server_password: Option<String>,
     },
+    CloudSaveAuth {
+        save_key: String,
+    },
     List,
     Create {
+        client_uid: Option<String>,
+        cloud_save_key: Option<String>,
+        cloud_save_slot: Option<u8>,
+        resume_code: Option<String>,
         #[serde(default, deserialize_with = "extension_versions")]
         extensions: Vec<u64>,
         capacity: usize,
@@ -32,6 +40,7 @@ pub(crate) enum Request {
         player_name_hex: String,
     },
     Join {
+        client_uid: Option<String>,
         #[serde(default, deserialize_with = "extension_versions")]
         extensions: Vec<u64>,
         room_id: String,
@@ -44,6 +53,7 @@ pub(crate) enum Request {
         player_name_hex: String,
     },
     Resume {
+        client_uid: Option<String>,
         #[serde(default, deserialize_with = "extension_versions")]
         extensions: Vec<u64>,
         room_id: String,
@@ -72,6 +82,12 @@ pub(super) enum Reply {
         protocol_version: u32,
         join_resume_token: bool,
     },
+    CloudSaveAuthResult {
+        valid: bool,
+        error: Option<String>,
+        max_slots: u8,
+        slots: Vec<super::cloud_save_client::CloudSaveSlotSummary>,
+    },
     Rooms {
         rooms: Vec<HostedListing>,
     },
@@ -96,6 +112,8 @@ pub(super) enum Reply {
 
 #[derive(Serialize)]
 pub(super) struct Health {
+    pub cloud_save_enabled: bool,
+    pub profile_sync_enabled: bool,
     pub status: &'static str,
     pub protocol_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]

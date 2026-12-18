@@ -122,12 +122,28 @@ pub struct Peer {
     task: Option<JoinHandle<()>>,
 }
 
+#[derive(Default)]
+pub(super) struct AdmissionOptions {
+    pub uid: Option<String>,
+    pub key: Option<String>,
+    pub slot: Option<u8>,
+    pub code: Option<String>,
+}
 impl Peer {
-    fn open(address: Endpoint, password: Option<String>, cache_path: Option<PathBuf>) -> Result<Self, Code> {
+    pub(super) fn open(
+        address: Endpoint,
+        password: Option<String>,
+        cache_path: Option<PathBuf>,
+        options: AdmissionOptions,
+    ) -> Result<Self, Code> {
         let connection = Arc::new(Connection::default());
         let worker = Arc::clone(&connection);
         let task = runtime()?.spawn(async move {
-            worker.finish(run_peer(&worker, &address, password.as_deref(), cache_path).await.err());
+            worker.finish(
+                run_peer(&worker, &address, password.as_deref(), cache_path, options)
+                    .await
+                    .err(),
+            );
         });
         Ok(Self {
             connection,
@@ -135,7 +151,7 @@ impl Peer {
         })
     }
 
-    fn failure(code: Code) -> Self {
+    pub(super) fn failure(code: Code) -> Self {
         let connection = Arc::new(Connection::default());
         connection.finish(Some(code));
         Self {
@@ -162,12 +178,16 @@ async fn run_peer(
     address: &Endpoint,
     password: Option<&str>,
     cache_path: Option<PathBuf>,
+    options: AdmissionOptions,
 ) -> Result<(), Code> {
     static PEER_SLOTS: Semaphore = Semaphore::const_new(8);
     let _permit = PEER_SLOTS.try_acquire().map_err(|_| "BUSY")?;
-    let (mut ws, join_resume_token) = timeout(CONNECT_TIMEOUT, open_game(address, password, false))
-        .await
-        .map_err(|_| TIMEOUT)??;
+    let (mut ws, join_resume_token) = timeout(
+        CONNECT_TIMEOUT,
+        open_game(address, password, false, options.uid.clone()),
+    )
+    .await
+    .map_err(|_| TIMEOUT)??;
     let line = timeout(COMMAND_TIMEOUT, connection.next_command(MAX_ADMISSION))
         .await
         .map_err(|_| TIMEOUT)??;
@@ -176,7 +196,17 @@ async fn run_peer(
     let refresh_cache = Arc::clone(&cache);
     let refresh_address = address.clone();
     side_task.spawn(async move { refresh_cache.refresh(&refresh_address).await });
-    if !admit(connection, &mut ws, &line, join_resume_token, address, &cache).await? {
+    if !admit(
+        connection,
+        &mut ws,
+        &line,
+        join_resume_token,
+        address,
+        &cache,
+        options,
+    )
+    .await?
+    {
         return Ok(());
     }
     let (tickets, mut ticket_requests) = mpsc::channel(1);
@@ -197,8 +227,28 @@ async fn admit(
     join_resume_token: bool,
     address: &Endpoint,
     cache: &Cache,
+    options: AdmissionOptions,
 ) -> Result<bool, Code> {
-    let (request, expected_room) = admission_request(line, join_resume_token)?;
+    let (mut request, expected_room) = admission_request(line, join_resume_token)?;
+    let cloud = options.key.is_some() || options.code.is_some();
+    match &mut request {
+        Request::Create {
+            client_uid,
+            cloud_save_key,
+            cloud_save_slot,
+            resume_code,
+            ..
+        } => {
+            *client_uid = options.uid;
+            *cloud_save_key = options.key;
+            *cloud_save_slot = options.slot;
+            *resume_code = options.code;
+        }
+        Request::Join { client_uid, .. } | Request::Resume { client_uid, .. } if !cloud => {
+            *client_uid = options.uid
+        }
+        _ => return Err("INVALID"),
+    }
     let create = matches!(request, Request::Create { .. });
     let resuming = matches!(request, Request::Resume { .. });
     let expected_token = match &request {
@@ -215,13 +265,20 @@ async fn admit(
     }
     // After sending begins, an ambiguous result may mean the server created a room.
     let ambiguous = |code| if create { CREATE_UNCERTAIN } else { code };
-    let reply = timeout(COMMAND_TIMEOUT, async {
-        send(ws, request).await?;
-        receive(ws).await
-    })
-        .await
-        .map_err(|_| ambiguous(TIMEOUT))?
-        .map_err(ambiguous)?;
+    let reply = timeout(
+        if cloud {
+            Duration::from_secs(10)
+        } else {
+            COMMAND_TIMEOUT
+        },
+        async {
+            send(ws, request).await?;
+            receive(ws).await
+        },
+    )
+    .await
+    .map_err(|_| ambiguous(TIMEOUT))?
+    .map_err(ambiguous)?;
     match reply {
         Reply::Joined {
             room_id,
@@ -320,6 +377,10 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             player_name_hex,
         ] => Ok((
             Request::Create {
+                client_uid: None,
+                cloud_save_key: None,
+                cloud_save_slot: None,
+                resume_code: None,
                 extensions,
                 capacity: capacity.parse().map_err(|_| "CAPACITY")?,
                 difficulty: difficulty.parse().map_err(|_| "INVALID")?,
@@ -342,6 +403,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             password,
         ] => Ok((
             Request::Join {
+                client_uid: None,
                 extensions,
                 room_id,
                 watch: (*mode == "WATCH").then_some(true),
@@ -355,6 +417,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
         )),
         ["RESUME", crate::room_service::ROOM_HANDSHAKE_VERSION, room_id, resume_token] => Ok((
             Request::Resume {
+                client_uid: None,
                 extensions,
                 room_id,
                 resume_token,
@@ -502,9 +565,12 @@ pub unsafe extern "C" fn pvz_online_peer_open(
         // The caller supplies NUL-terminated strings for the duration of this call.
         let address = unsafe { endpoint_from_c(endpoint, allow_insecure) }?;
         let password = unsafe { password_from_c(password) }?;
-        let cache_path = (!cache_path.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(cache_path) })
-            .and_then(|path| path.to_str().ok()).filter(|path| !path.is_empty()).map(PathBuf::from);
-        Peer::open(address, password, cache_path)
+        let cache_path = (!cache_path.is_null())
+            .then(|| unsafe { std::ffi::CStr::from_ptr(cache_path) })
+            .and_then(|path| path.to_str().ok())
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        Peer::open(address, password, cache_path, Default::default())
     })();
     Box::into_raw(Box::new(peer.unwrap_or_else(Peer::failure)))
 }

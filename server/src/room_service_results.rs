@@ -14,14 +14,14 @@ pub(super) const RUN_RESULTS_DISPLAY: Duration = Duration::from_secs(10);
 pub(super) const DEFEAT_REPORT_WINDOW: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
-struct ResultRow {
-    name: String,
-    opted_in: bool,
-    damage: u64,
-    sun: u64,
-    cards: u64,
-    epoch: u64,
-    local_damage: u64,
+pub(super) struct ResultRow {
+    pub(super) name: String,
+    pub(super) opted_in: bool,
+    pub(super) damage: u64,
+    pub(super) sun: u64,
+    pub(super) cards: u64,
+    pub(super) epoch: u64,
+    pub(super) local_damage: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -40,9 +40,9 @@ pub(super) struct DefeatScene {
 
 #[derive(Default)]
 pub(super) struct RunResults {
-    rows: BTreeMap<SeatId, ResultRow>,
-    ice_damage: BTreeMap<(SeatId, BreachId), u64>,
-    enhanced: Option<bool>,
+    pub(super) rows: BTreeMap<SeatId, ResultRow>,
+    pub(super) ice_damage: BTreeMap<(SeatId, BreachId), u64>,
+    pub(super) enhanced: Option<bool>,
     pub(super) finish: Option<FinishReport>,
     pub(super) defeat_scene: Option<DefeatScene>,
 }

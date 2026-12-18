@@ -1,4 +1,8 @@
 {
+  "cloud_save_enabled": false,
+  "cloud_save_base_url": null,
+  "cloud_save_bearer_token": null,
+  "cloud_save_timeout_ms": 3000,
   "chat_words": "chat-words.txt",
   "chat_threshold": 3,
   "bind": "0.0.0.0:8765",

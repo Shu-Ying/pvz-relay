@@ -3,7 +3,7 @@ use rand::seq::SliceRandom;
 use std::fmt::Write;
 
 const VOTE_MS: u64 = 15_000;
-const POOLS: [&[&str]; 3] = [
+pub(super) const POOLS: [&[&str]; 3] = [
     &[
         "thick_hide",
         "reinforced_plating",
@@ -49,11 +49,11 @@ pub(super) fn tier_at(
 }
 
 pub(super) struct EnemyHexVote {
-    tier: usize,
-    candidates: [&'static str; 2],
-    votes: BTreeMap<u64, usize>,
-    deadline: Instant,
-    selected: Option<usize>,
+    pub(super) tier: usize,
+    pub(super) candidates: [&'static str; 2],
+    pub(super) votes: BTreeMap<u64, usize>,
+    pub(super) deadline: Instant,
+    pub(super) selected: Option<usize>,
 }
 
 fn online_voters(members: &[Option<Member>]) -> impl Iterator<Item = u64> + '_ {
@@ -219,17 +219,29 @@ impl RoomState {
         }
         run.active_enemy_hexes.push(id);
         if id == "steel_reinforcement" {
+            #[cfg(feature = "online-server")]
+            if !run.cloud.run_id.is_empty() {
+                super::reinforce_vote(run);
+                self.try_build_stage_checkpoint();
+                return;
+            }
             let mut rng = rand::rng();
             for stage in run.seats.iter_mut().flatten() {
                 crate::stage::reinforce_stage_waves(&mut stage.waves, &mut rng);
                 crate::stage::limit_wave_payloads(&mut stage.waves);
             }
         }
+        #[cfg(feature = "online-server")]
+        self.try_build_stage_checkpoint();
     }
 
     pub(super) fn append_enemy_hexes(&self, seat: SeatId, is_partner: bool, now: Instant, reply: &mut String) {
         let Some(run) = &self.run else { return };
-        if let Some(tier) = run.enemy_hex_tier {
+        #[cfg(feature = "online-server")]
+        let restored = run.cloud.restored;
+        #[cfg(not(feature = "online-server"))]
+        let restored = false;
+        if !restored && let Some(tier) = run.enemy_hex_tier {
             writeln!(
                 reply,
                 "ENEMY_HEX_NODE {} {tier} {}",
@@ -238,7 +250,7 @@ impl RoomState {
             )
             .expect("string writer");
         }
-        if let Some(vote) = &run.enemy_hex_vote {
+        if !restored && let Some(vote) = &run.enemy_hex_vote {
             let [a, b] = vote.candidates;
             let stage = run.stage_index + 1;
             let remaining = vote

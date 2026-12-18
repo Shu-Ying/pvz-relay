@@ -67,6 +67,17 @@ fn append_waves(reply: &mut String, waves: &[Vec<crate::stage::ZombieSpawn>]) {
 }
 
 pub(super) enum RoomCommand<'a> {
+    #[cfg(feature = "online-server")]
+    LoadoutReady {
+        run_id: &'a str,
+        stage_index: usize,
+        owned_seeds: Vec<i32>,
+        transmutation_used: bool,
+        base_seed_slots: u8,
+        bonus_slot_index: i32,
+    },
+    #[cfg(feature = "online-server")]
+    CloudSaveRetry,
     Ping,
     Sync(bool, bool),
     AckElementCredit(&'a str, &'a str, &'a str, Option<&'a str>),
@@ -99,6 +110,43 @@ pub(super) enum RoomCommand<'a> {
 impl<'a> RoomCommand<'a> {
     fn parse(parts: &'a [&'a str]) -> Self {
         match parts {
+            #[cfg(feature = "online-server")]
+            [
+                "LOADOUT_READY",
+                id,
+                index,
+                seeds,
+                used @ ("0" | "1"),
+                base,
+                bonus,
+            ] if seeds.len() <= 200 => {
+                match (
+                    index.parse(),
+                    seeds
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<Result<Vec<_>, _>>(),
+                    base.parse(),
+                    bonus.parse(),
+                ) {
+                    (
+                        Ok(stage_index),
+                        Ok(owned_seeds),
+                        Ok(base_seed_slots),
+                        Ok(bonus_slot_index),
+                    ) => Self::LoadoutReady {
+                        run_id: id,
+                        stage_index,
+                        owned_seeds,
+                        transmutation_used: *used == "1",
+                        base_seed_slots,
+                        bonus_slot_index,
+                    },
+                    _ => Self::Unknown,
+                }
+            }
+            #[cfg(feature = "online-server")]
+            ["CLOUD_SAVE_RETRY"] => Self::CloudSaveRetry,
             ["PING"] => Self::Ping,
             ["SYNC"] => Self::Sync(false, false),
             ["SYNC", "RESULTS"] => Self::Sync(true, false),
@@ -299,6 +347,10 @@ impl RoomState {
             self.try_command(connection, RoomCommand::parse(parts), now)
         };
         self.update_coop(now);
+        #[cfg(feature = "online-server")]
+        if matches!(reply, Err("EXTENSIONS_MISSING")) {
+            return format!("ERR EXTENSIONS_MISSING {}\n", self.missing_details());
+        }
         let mut reply = reply.unwrap_or_else(error_reply);
         if parts.first() == Some(&"SYNC") && !reply.starts_with("ERR ") && self.chat_identity(connection).is_some() {
             self.append_chat(connection, &mut reply);
@@ -466,6 +518,8 @@ impl RoomState {
             let primary = self.member(seat);
             if is_partner { primary.partner.as_deref().expect("attached partner") } else { primary }
         });
+        #[cfg(feature = "online-server")]
+        self.append_cloud(&mut reply, seat, viewer, observer.is_some());
         if let Some(run) = &self.run {
             if !super::supports_extensions(&viewer.extensions, &run.extensions) {
                 return error_reply("EXTENSIONS");

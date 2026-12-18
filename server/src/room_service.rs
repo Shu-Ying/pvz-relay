@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::coop;
 use crate::game_config::{GameConfig, SeatModifiers};
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{SeedableRng, rngs::StdRng};
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
@@ -22,6 +22,9 @@ use results::{
     RunResults, STAGE_CLEAR_DISPLAY,
 };
 use v4::RoomCommand;
+#[cfg(feature = "online-server")]
+#[path = "cloud_save.rs"]
+pub(crate) mod cloud_save;
 
 #[cfg(test)]
 #[path = "room_service_tests.rs"]
@@ -222,6 +225,8 @@ fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
 }
 
 struct Member {
+    #[cfg(feature = "online-server")]
+    cloud: cloud_save::MemberBuild,
     extensions: Extensions,
     partner: Option<Box<Member>>,
     observer_origin: Option<usize>,
@@ -311,6 +316,9 @@ struct SeatStage {
 }
 
 struct RunState {
+    wave_seed: u64,
+    #[cfg(feature = "online-server")]
+    cloud: cloud_save::RunCloud,
     extensions: Extensions,
     stages: Vec<StageConfig>,
     active_enemy_hexes: Vec<&'static str>,
@@ -418,6 +426,8 @@ pub(crate) struct HostedListing {
 }
 
 pub struct RoomState {
+    #[cfg(feature = "online-server")]
+    pub(crate) cloud: cloud_save::RoomCloud,
     chat_history: std::collections::VecDeque<chat::ChatMessage>,
     chat: chat::Channel,
     pub game_config: std::sync::Arc<crate::game_config::GameConfig>,
@@ -449,6 +459,83 @@ pub struct RoomState {
     kicked_identities: BTreeSet<String>,
     kicked_keys: BTreeMap<String, Option<Instant>>,
     kicked_connections: BTreeSet<u64>,
+}
+
+fn generate_waves_for_seats(
+    run: &mut RunState,
+    config: &GameConfig,
+    difficulty: Difficulty,
+    active_seats: &[SeatId],
+    late_steel: bool,
+) {
+    let mut stage_cfg = run.stages[run.stage_index];
+    let progress = stage_progress(&run.stages, run.stage_index);
+    let stage_key = (run.stage_index + 1).to_string();
+    let giant_toss_arena = run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA);
+    let full_pool = run.mutators.active_mutator_id() == Some(FULL_POOL);
+    let column_mode = run.mutators.active_mutator_id() == Some(COLUMN_LIKE_YOU_SEE_EM);
+    if full_pool {
+        stage_cfg.map = StageMap::Pool;
+    }
+    if column_mode {
+        stage_cfg.map = StageMap::Roof;
+    }
+    let lightning_night = run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT);
+    let is_boss_stage = run.stage_index + 1 == run.stages.len()
+        && config.boolean(&["boss_zomboss", "enabled"], true);
+    let wave_seed = run.wave_seed;
+    run.seats = std::array::from_fn(|_| None);
+    for (distance, &seat) in active_seats.iter().rev().enumerate() {
+        let modifiers = config.seat_modifiers(distance);
+        let mut wave_rng = StdRng::seed_from_u64(wave_seed);
+        let mut waves = if is_boss_stage {
+            Vec::new()
+        } else if column_mode {
+            generate_column_waves(&mut wave_rng, config, modifiers)
+        } else if run.mutators.active_mutator_id() == Some(crate::stage::WATERWAY_TRACKS) {
+            crate::stage::generate_waterway_tracks_waves(
+                &stage_cfg,
+                difficulty,
+                progress,
+                &mut wave_rng,
+                config,
+                modifiers,
+            )
+        } else {
+            generate_room_waves(
+                &stage_cfg,
+                &stage_key,
+                difficulty,
+                progress,
+                giant_toss_arena,
+                full_pool,
+                run.mutators.active_mutator_id() == Some(SNOW_SKATING),
+                lightning_night,
+                &mut wave_rng,
+                config,
+                modifiers,
+            )
+        };
+        if run.active_enemy_hexes.contains(&"steel_reinforcement") && !late_steel {
+            crate::stage::reinforce_stage_waves(&mut waves, &mut wave_rng);
+        }
+        if full_pool {
+            crate::stage::enforce_full_pool_waves(&mut waves);
+        }
+        crate::stage::limit_wave_payloads(&mut waves);
+        run.seats[seat - 1] = Some(SeatStage { modifiers, waves });
+    }
+    if late_steel {
+        reinforce_vote(run);
+    }
+}
+fn reinforce_vote(run: &mut RunState) {
+    // Separate stream: preserve the post-vote order after pool enforcement and payload limiting.
+    let mut rng = StdRng::seed_from_u64(run.wave_seed ^ 0x0053_5445_454c);
+    for stage in run.seats.iter_mut().flatten() {
+        crate::stage::reinforce_stage_waves(&mut stage.waves, &mut rng);
+        crate::stage::limit_wave_payloads(&mut stage.waves);
+    }
 }
 
 fn snow_interval(config: &GameConfig, difficulty: Difficulty) -> Duration {
@@ -517,6 +604,8 @@ impl RoomState {
             .take(settings.capacity)
             .collect();
         let mut room = Self {
+            #[cfg(feature = "online-server")]
+            cloud: Default::default(),
             chat_history: Default::default(),
             chat: Default::default(),
             id,
@@ -707,7 +796,12 @@ impl RoomState {
                     self.reattach(seat, connection, now);
                     return Ok(());
                 }
-                self.members[0] = Some(prepare_member(profile, true, connection, now)?);
+                let host = prepare_member(profile, true, connection, now)?;
+                #[cfg(feature = "online-server")]
+                let index = self.cloud.preferred(&host, &self.members).unwrap_or(0);
+                #[cfg(not(feature = "online-server"))]
+                let index = 0;
+                self.members[index] = Some(host);
             }
             RoomAdmission::Join {
                 profile,
@@ -748,6 +842,15 @@ impl RoomState {
                         || member.partner.as_ref().is_some_and(|p| p.key == key || p.identity == identity))
                 {
                     return Err("SESSION");
+                }
+                #[cfg(feature = "online-server")]
+                if self.cloud.pending_resume.is_some() {
+                    let player = prepare_member(profile, false, connection, now)?;
+                    if let Some(index) = self.cloud.preferred(&player, &self.members) {
+                        self.members[index] = Some(player);
+                        return Ok(());
+                    }
+                    return self.admit_observer(connection, profile, password_hex, now);
                 }
                 let vacant = self
                     .members
@@ -822,6 +925,29 @@ impl RoomState {
         let host = member.host;
         let extensions = self.run.as_ref().map_or(&[][..], |run| run.extensions.as_slice());
         match command {
+            #[cfg(feature = "online-server")]
+            RoomCommand::LoadoutReady {
+                run_id,
+                stage_index,
+                owned_seeds,
+                transmutation_used,
+                base_seed_slots,
+                bonus_slot_index,
+            } => {
+                self.confirm_loadout(
+                    seat,
+                    run_id,
+                    stage_index,
+                    cloud_save::Loadout {
+                        owned_seeds,
+                        transmutation_used,
+                        base_seed_slots,
+                        bonus_slot_index,
+                    },
+                )?;
+            }
+            #[cfg(feature = "online-server")]
+            RoomCommand::CloudSaveRetry => self.retry_cloud(host)?,
             RoomCommand::Ping => return Ok("PONG\n".into()),
             RoomCommand::Sync(results, defeat_scene) => {
                 if let Some(notice) = self.member_mut(seat).notice.take() {
@@ -873,7 +999,7 @@ impl RoomState {
                 self.require_waiting()?;
                 self.require_movable(seat)?;
                 let target = self.parse_seat(target)?;
-                if self.members[target - 1].is_some() {
+                if !self.valid_saved_seat(target - 1) || self.members[target - 1].is_some() {
                     return Err("SEAT");
                 }
                 self.clear_swap_for(seat);
@@ -948,6 +1074,11 @@ impl RoomState {
             RoomCommand::Start => {
                 self.require_waiting()?;
                 require_host(host)?;
+                #[cfg(feature = "online-server")]
+                if self.cloud.pending_resume.is_some() {
+                    self.start_resumed_run(now)?;
+                    return Ok("OK\n".into());
+                }
                 self.start(now)?;
             }
             RoomCommand::Load(id) => {
@@ -1469,7 +1600,21 @@ impl RoomState {
         Ok("OK\n".into())
     }
 
+    fn valid_saved_seat(&self, _index: usize) -> bool {
+        #[cfg(feature = "online-server")]
+        if let Some(cp) = &self.cloud.pending_resume {
+            return cp.has_seat(_index);
+        }
+        true
+    }
     fn configure(&mut self, settings: RoomSettings) -> Result<(), RoomError> {
+        #[cfg(feature = "online-server")]
+        if self.cloud.pending_resume.is_some()
+            && (settings.capacity != self.settings.capacity
+                || settings.difficulty != self.settings.difficulty)
+        {
+            return Err("SAVE_LOCKED");
+        }
         if self
             .members
             .iter()
@@ -1558,8 +1703,27 @@ impl RoomState {
                 std::array::from_fn(|i| self.members.get(i).is_some_and(Option::is_some)),
             )));
         }
-        self.run = Some(RunState {
-            extensions: self.shared_extensions(),
+        self.run = Some(self.fresh_run(stages, difficulty, self.shared_extensions()));
+        self.prepare_stage(now, true, rand::random());
+        Ok(())
+    }
+
+    fn fresh_run(
+        &self,
+        stages: Vec<StageConfig>,
+        difficulty: Difficulty,
+        extensions: Extensions,
+    ) -> RunState {
+        RunState {
+            wave_seed: 0,
+            #[cfg(feature = "online-server")]
+            cloud: cloud_save::RunCloud::new(
+                self.cloud
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| !b.finalized && !b.write_token.is_empty()),
+            ),
+            extensions,
             stages,
             active_enemy_hexes: Vec::new(),
             enemy_hex_vote: None,
@@ -1589,9 +1753,7 @@ impl RoomState {
             pending_sunflower_tier: None,
             boss: None,
             last_boss_tick: None,
-        });
-        self.prepare_stage(now, true);
-        Ok(())
+        }
     }
 
     fn occupied_seats(&self) -> impl DoubleEndedIterator<Item = SeatId> + '_ {
@@ -1606,7 +1768,7 @@ impl RoomState {
         self.game_config.seat_modifiers(distance)
     }
 
-    fn prepare_stage(&mut self, now: Instant, is_first_stage: bool) {
+    fn prepare_stage(&mut self, now: Instant, is_first_stage: bool, wave_seed: u64) {
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
         let active_seats: Vec<_> = self.occupied_seats().collect();
@@ -1615,8 +1777,6 @@ impl RoomState {
             let run = self.run.as_mut().expect("active run");
             run.results.prepare_stage();
             let mut stage_cfg = run.stages[run.stage_index];
-            let progress = stage_progress(&run.stages, run.stage_index);
-            let stage_key = (run.stage_index + 1).to_string();
             run.mutators.prepare_stage(
                 &self.stage_mutator_registry,
                 (run.stage_index + 1) as u32,
@@ -1635,37 +1795,12 @@ impl RoomState {
             if column_mode {
                 stage_cfg.map = StageMap::Roof;
             }
-            let lightning_night = run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT);
             let is_boss_stage = run.stage_index + 1 == run.stages.len()
                 && self.game_config.boolean(&["boss_zomboss", "enabled"], true);
-            let wave_seed = rng.random();
-            run.seats = std::array::from_fn(|_| None);
-            for (distance, &seat) in active_seats.iter().rev().enumerate() {
-                let modifiers = self.game_config.seat_modifiers(distance);
-                let mut wave_rng = StdRng::seed_from_u64(wave_seed);
-                let mut waves = if is_boss_stage {
-                    Vec::new()
-                } else if column_mode {
-                    generate_column_waves(&mut wave_rng, &self.game_config, modifiers)
-                } else if run.mutators.active_mutator_id() == Some(crate::stage::WATERWAY_TRACKS) {
-                    crate::stage::generate_waterway_tracks_waves(&stage_cfg, difficulty, progress,
-                        &mut wave_rng, &self.game_config, modifiers)
-                } else {
-                    generate_room_waves(
-                        &stage_cfg, &stage_key, difficulty, progress, giant_toss_arena, full_pool,
-                        run.mutators.active_mutator_id() == Some(SNOW_SKATING), lightning_night,
-                        &mut wave_rng, &self.game_config, modifiers,
-                    )
-                };
-                if run.active_enemy_hexes.contains(&"steel_reinforcement") {
-                    crate::stage::reinforce_stage_waves(&mut waves, &mut wave_rng);
-                }
-                if full_pool {
-                    crate::stage::enforce_full_pool_waves(&mut waves);
-                }
-                crate::stage::limit_wave_payloads(&mut waves);
-                run.seats[seat - 1] = Some(SeatStage { modifiers, waves });
-            }
+            run.wave_seed = wave_seed;
+            #[cfg(feature = "online-server")]
+            run.cloud.reset();
+            generate_waves_for_seats(run, &self.game_config, difficulty, &active_seats, false);
             run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
             run.enemy_hex_vote = None;
             if is_boss_stage {
@@ -1843,7 +1978,7 @@ impl RoomState {
         if let Some(run) = &mut self.run {
             run.stage_index += 1;
         }
-        self.prepare_stage(now, false);
+        self.prepare_stage(now, false, rand::random());
     }
 
     #[cfg(feature = "online-server")]
@@ -1923,7 +2058,20 @@ impl RoomState {
             // End the run and release the Board, keeping the partner's login in this room.
             self.return_to_waiting(false, now);
         }
+        #[cfg(feature = "online-server")]
+        let departing = self.cloud.binding.is_some() && self.phase == Phase::Playing;
         self.remove_member(seat, now);
+        #[cfg(feature = "online-server")]
+        if departing
+            && self
+                .combat
+                .as_ref()
+                .is_some_and(|c| c.status() == MatchStatus::Victory)
+        {
+            // Removing a board can vacuously clear the last wave. This is not a played victory.
+            self.finish(now, 'A');
+            return;
+        }
         if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
             self.return_to_waiting(false, now);
         } else if self.combat.is_some() {
@@ -1990,6 +2138,11 @@ impl RoomState {
     }
 
     fn finish(&mut self, now: Instant, result: char) {
+        #[cfg(feature = "online-server")]
+        if !self.is_empty() && (result == 'D' || (result == 'V' && !self.has_next_stage())) {
+            self.cloud
+                .finalize(if result == 'D' { "defeat" } else { "victory" });
+        }
         #[cfg(feature = "online-server")]
         if result == 'V' && self.has_next_stage() {
             if let Some(stats) = &mut self.stats {
@@ -2547,6 +2700,8 @@ impl RoomState {
             }
             member.coop_capable = true;
             member.coop_revision = version;
+            #[cfg(feature = "online-server")]
+            self.match_saved_partners();
             return Ok(format!("COOP_CAPABLE 1 {version}\n"));
         }
         if !self.member(seat).coop_capable {
@@ -2637,7 +2792,12 @@ impl RoomState {
         if let Some(index) = self.member(seat).partner.as_ref().and_then(|partner| partner.observer_origin) {
             return self.split_to_observer(seat, index);
         }
-        let vacant = self.members.iter().position(Option::is_none).ok_or("FULL")?;
+        let vacant = self
+            .members
+            .iter()
+            .enumerate()
+            .position(|(i, m)| m.is_none() && self.valid_saved_seat(i))
+            .ok_or("FULL")?;
         let member = self.member_mut(seat);
         member.ready = false;
         let mut partner = member.partner.take().expect("checked partner");
@@ -2741,6 +2901,15 @@ fn require_host(host: bool) -> Result<(), RoomError> {
     if host { Ok(()) } else { Err("NOT_HOST") }
 }
 
+#[cfg(feature = "online-server")]
+pub(crate) fn validate_online_host(profile: MemberProfile<'_>) -> Result<(), RoomError> {
+    if !valid_token(profile.identity) {
+        return Err("INVALID");
+    }
+    parse_avatar(profile.avatar)?;
+    validate_hex(profile.name_hex, MAX_NAME_BYTES, false)
+}
+
 fn prepare_member(
     profile: MemberProfile<'_>,
     host: bool,
@@ -2760,6 +2929,8 @@ fn prepare_member(
     let avatar = parse_avatar(avatar)?;
     validate_hex(name_hex, MAX_NAME_BYTES, false)?;
     Ok(Member {
+        #[cfg(feature = "online-server")]
+        cloud: Default::default(),
         extensions: extensions.to_vec(),
         partner: None,
         observer_origin: None,

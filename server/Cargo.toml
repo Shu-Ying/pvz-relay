@@ -15,8 +15,8 @@ path = "src/bin/pvz-relay-server.rs"
 required-features = ["online-server"]
 
 [features]
-online-client = ["dep:flate2", "dep:futures-util", "dep:httparse", "dep:rustls", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:url", "dep:webpki-roots"]
-online-server = ["dep:rusqlite", "dep:uuid", "dep:httparse", "dep:flate2", "dep:futures-util", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
+online-client = ["dep:uuid", "dep:flate2", "dep:futures-util", "dep:httparse", "dep:rustls", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:url", "dep:webpki-roots"]
+online-server = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:url", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:rusqlite", "dep:uuid", "dep:httparse", "dep:flate2", "dep:futures-util", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
 
 [dependencies]
 aho-corasick = "1"

@@ -1,0 +1,447 @@
+use super::*;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+const EXT: [u64; 4] = [u64::MAX, 123, 456, 789];
+
+fn join(r: &mut RoomState, id: u64, uid: String, name: &str, ext: &[u64], now: Instant) {
+    let key = format!("player-{id}");
+    let profile = MemberProfile {
+        extensions: ext,
+        key: &key,
+        identity: &key,
+        avatar: "1",
+        name_hex: name,
+    };
+    let a = if id == 1 {
+        RoomAdmission::Host(profile)
+    } else {
+        RoomAdmission::Join {
+            profile,
+            password_hex: "-",
+        }
+    };
+    r.admit_online(id, a, Some(uid), now).unwrap();
+}
+fn empty(now: Instant) -> RoomState {
+    RoomState::new(
+        "test".into(),
+        RoomSettings::hosted(4, 3, "41", "-").unwrap(),
+        now,
+    )
+}
+fn bind(r: &mut RoomState) -> UnboundedReceiver<Job> {
+    let (tx, rx) = unbounded_channel();
+    r.cloud.tx = Some(tx);
+    r.cloud.binding = Some(RoomCloudSaveBinding {
+        save_code: "AAAA-BBBB".into(),
+        slot_index: 1,
+        write_token: "sample".into(),
+        latest: 0,
+        next_snapshot_seq: 1,
+        last_failed_snapshot: None,
+        retry_available: false,
+        finalized: false,
+    });
+    rx
+}
+fn cmd(r: &mut RoomState, who: u64, line: &str, now: Instant) -> String {
+    r.command(who, &line.split_ascii_whitespace().collect::<Vec<_>>(), now)
+}
+fn uid() -> String {
+    Uuid::new_v4().to_string()
+}
+fn setup(now: Instant) -> (RoomState, UnboundedReceiver<Job>) {
+    let mut r = empty(now);
+    let rx = bind(&mut r);
+    for (id, name) in [(1, "41"), (2, "42"), (3, "43"), (4, "44")] {
+        join(&mut r, id, uid(), name, &EXT, now);
+    }
+    let p = r.members[1].take().unwrap();
+    r.member_mut(1).pair_with(p, 0);
+    for m in r.members.iter_mut().flatten() {
+        m.ready = true;
+        m.coop_capable = true;
+        m.coop_revision = 2;
+        if let Some(p) = m.partner.as_mut() {
+            p.coop_capable = true;
+            p.coop_revision = 2;
+        }
+    }
+    r.start(now).unwrap();
+    (r, rx)
+}
+fn load(r: &mut RoomState, now: Instant) {
+    for id in [1, 3, 4] {
+        assert_eq!(cmd(r, id, &format!("LOAD {}", r.match_id), now), "OK\n");
+    }
+    assert!(r.phase == Phase::Choosing);
+}
+fn confirm(r: &mut RoomState, id: u64, now: Instant) {
+    let run = r.run.as_ref().unwrap();
+    let line = format!(
+        "LOADOUT_READY {} {} 0,1,53,75,76,77 1 10 10",
+        run.cloud.run_id, run.stage_index
+    );
+    assert_eq!(cmd(r, id, &line, now), "OK\n");
+}
+fn stage_two(now: Instant) -> (RoomState, UnboundedReceiver<Job>) {
+    let (mut r, mut rx) = setup(now);
+    load(&mut r, now);
+    for m in r.members.iter_mut().flatten() {
+        m.augments[0].draft.status = 3;
+        m.progress.as_mut().unwrap().earned_experience = Difficulty::Extreme.max_experience();
+    }
+    for id in [1, 3, 4] {
+        let line = format!(
+            "LOADOUT_READY {} 0 0,1 0 6 -1",
+            r.run.as_ref().unwrap().cloud.run_id
+        );
+        assert_eq!(cmd(&mut r, id, &line, now), "OK\n");
+        assert_eq!(cmd(&mut r, id, "PICK 1", now), "OK\n");
+    }
+    assert!(rx.try_recv().is_err());
+    r.finish(now, 'V');
+    assert!(rx.try_recv().is_err());
+    r.advance_to_next_stage(now);
+    load(&mut r, now);
+    for m in r.members.iter_mut().flatten() {
+        for a in &mut m.augments {
+            a.draft.status = 3;
+        }
+        let a = &mut m.augments[0];
+        a.tier = 3;
+        a.draft.status = 1;
+        a.draft.selected = "transmutation".into();
+        a.draft.rewards = vec![
+            (3, "bottomless-pocket".into()),
+            (2, ABSOLUTE_ZERO_AUGMENT.into()),
+        ];
+    }
+    r.used_mower_rows = 0b1000101;
+    let run = r.run.as_mut().unwrap();
+    run.results.rows.get_mut(&1).unwrap().damage = 900;
+    run.mutators.remaining_weights.remove(LIGHTNING_NIGHT);
+    run.mutators.has_triggered = true;
+    run.yeti_spawned = 1;
+    run.yeti_event = Some(YetiEvent {
+        wave_index: 2,
+        target_seat: 3,
+    });
+    r.member_mut(4).connection = None;
+    for id in [1, 3, 1] {
+        confirm(&mut r, id, now);
+    }
+    assert!(rx.try_recv().is_err());
+    r.member_mut(4).connection = Some(4);
+    confirm(&mut r, 4, now);
+    confirm(&mut r, 4, now);
+    (r, rx)
+}
+fn take(rx: &mut UnboundedReceiver<Job>) -> Box<FailedSnapshotPayload> {
+    let Job::Put { payload, .. } = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(rx.try_recv().is_err());
+    payload
+}
+pub(crate) fn sample() -> Box<FailedSnapshotPayload> {
+    let (_, mut rx) = stage_two(Instant::now());
+    take(&mut rx)
+}
+fn restore(cp: &RunCheckpoint, now: Instant) -> RoomState {
+    let bytes = serde_json::to_vec(cp).unwrap();
+    assert!(bytes.len() < 65536);
+    let mut r = RoomState::from_checkpoint(
+        "test".into(),
+        empty(now).settings,
+        now,
+        GameConfig::empty(),
+        serde_json::from_slice(&bytes).unwrap(),
+        "AAAA-BBBB".into(),
+    )
+    .unwrap();
+    join(
+        &mut r,
+        1,
+        cp.seats[0].last_client_uid.clone(),
+        "58",
+        &EXT,
+        now,
+    );
+    join(&mut r, 4, uid(), "44", &EXT, now);
+    join(&mut r, 3, uid(), "59", &EXT, now);
+    assert_eq!(r.connection_seat(4), Some(4));
+    assert_eq!(r.connection_seat(3), Some(3));
+    assert_eq!(cmd(&mut r, 1, "MOVE 2", now), "ERR SEAT\n");
+    assert_eq!(cmd(&mut r, 1, "CONFIG 3 0 41 -", now), "ERR SAVE_LOCKED\n");
+    join(
+        &mut r,
+        2,
+        cp.seats[0].coop_partner_uid.clone().unwrap(),
+        "42",
+        &EXT,
+        now,
+    );
+    for id in [1, 2] {
+        assert!(cmd(&mut r, id, "COOP_CAP 1 2", now).starts_with("COOP_CAPABLE"));
+    }
+    assert_eq!(r.partner_connection_seat(2), Some(1));
+    for id in [3, 4] {
+        assert_eq!(cmd(&mut r, id, "READY 1", now), "OK\n");
+    }
+    r
+}
+fn compare(r: &RoomState, restored: &RoomState) {
+    let a = r.run.as_ref().unwrap();
+    let b = restored.run.as_ref().unwrap();
+    for i in [0, 2, 3] {
+        assert_eq!(
+            a.seats[i].as_ref().unwrap().waves,
+            b.seats[i].as_ref().unwrap().waves
+        );
+        let m = restored.member(i + 1);
+        assert_eq!(held(r.member(i + 1)), m.earned_augments);
+        assert_eq!(m.cloud.loadout.owned_seeds, [0, 1, 53, 75, 76, 77]);
+        assert!(m.augments.is_empty() && m.cloud.loadout.transmutation_used && m.has_absolute_zero);
+        assert_eq!(
+            m.progress.as_ref().unwrap().entry_experience,
+            Difficulty::Extreme.max_experience()
+        );
+        assert_eq!(m.claimed_level, 6);
+        assert_eq!(m.plant_picks, 0);
+    }
+    assert_eq!(a.results.rows[&1].damage, b.results.rows[&1].damage);
+    assert_eq!(a.yeti_event, b.yeti_event);
+    assert_eq!(a.yeti_spawned, b.yeti_spawned);
+    assert_eq!(a.mutators.remaining_weights, b.mutators.remaining_weights);
+    assert_eq!(a.active_enemy_hexes, b.active_enemy_hexes);
+    assert_eq!(r.used_mower_rows, restored.used_mower_rows);
+    assert_eq!(b.extensions, EXT);
+    assert!(b.cloud.stage_snapshot_emitted);
+}
+#[test]
+fn full_roundtrip_holes_auto_pair_and_extension_gate() {
+    let now = Instant::now();
+    let (r, mut rx) = stage_two(now);
+    let p = take(&mut rx);
+    assert_eq!(p.snapshot_seq, 1);
+    assert_eq!(p.summary.stage_index, 2);
+    assert_eq!(p.summary.seats[0].card_slot_limit, 11);
+    assert_eq!(p.checkpoint.required_extensions[0], u64::MAX.to_string());
+    let mut rr = restore(&p.checkpoint, now);
+    let mut restored_jobs = bind(&mut rr);
+    rr.member_mut(3).extensions.clear();
+    rr.member_mut(1).partner.as_mut().unwrap().extensions[2] = 0;
+    assert!(cmd(&mut rr, 1, "START", now).starts_with("ERR EXTENSIONS_MISSING "));
+    let sync = cmd(&mut rr, 1, "SYNC", now);
+    assert!(
+        sync.contains("\"missing_slots\":[2]")
+            && sync.contains("\"missing_slots\":[0,1,2,3]")
+            && sync.contains("\"is_coop_partner\":true")
+    );
+    rr.member_mut(3).extensions = EXT.to_vec();
+    assert!(cmd(&mut rr, 1, "START", now).starts_with("ERR EXTENSIONS_MISSING "));
+    rr.member_mut(1).partner.as_mut().unwrap().extensions = EXT.to_vec();
+    assert_eq!(cmd(&mut rr, 1, "START", now), "OK\n");
+    assert!(cmd(&mut rr, 1, "SYNC", now).contains("RESTORE_BUILD 1 "));
+    load(&mut rr, now);
+    compare(&r, &rr);
+    for id in [1, 3, 4] {
+        confirm(&mut rr, id, now);
+    }
+    assert!(restored_jobs.try_recv().is_err());
+}
+#[test]
+fn steel_vote_after_confirm_matches_rebuilt_waves() {
+    let now = Instant::now();
+    let (mut r, mut rx) = stage_two(now);
+    take(&mut rx);
+    r.run.as_mut().unwrap().stage_index = 9; // Extreme stage 10, first tier-three node
+    r.prepare_stage(now, false, 437);
+    load(&mut r, now);
+    for m in r.members.iter_mut().flatten() {
+        for a in &mut m.augments {
+            a.draft.status = 3;
+        }
+        m.enemy_hex_ready = true;
+    }
+    let votes = r
+        .members
+        .iter()
+        .flatten()
+        .flat_map(|m| std::iter::once(m).chain(m.partner.as_deref()))
+        .map(|m| (m.id, 0))
+        .collect();
+    r.run.as_mut().unwrap().enemy_hex_vote = Some(enemy_hex::EnemyHexVote {
+        tier: 3,
+        candidates: ["steel_reinforcement", "nano_repair"],
+        votes,
+        deadline: now,
+        selected: None,
+    });
+    for id in [1, 3, 4] {
+        r.confirm_loadout(
+            id,
+            &r.run.as_ref().unwrap().cloud.run_id.clone(),
+            9,
+            r.member(id).cloud.loadout.clone(),
+        )
+        .unwrap();
+    }
+    assert!(rx.try_recv().is_err());
+    r.tick_enemy_hex(now);
+    let p = take(&mut rx);
+    assert_eq!(
+        p.checkpoint.enemy_hex_selected.as_deref(),
+        Some("steel_reinforcement")
+    );
+    let mut rr = restore(&p.checkpoint, now);
+    rr.start_resumed_run(now).unwrap();
+    load(&mut rr, now);
+    compare(&r, &rr);
+    assert!(!rr.enemy_hex_blocks_pick());
+    assert_eq!(cmd(&mut rr, 1, "PICK 1", now), "OK\n");
+
+    // Next stage generates already-reinforced waves before limiting the payload.
+    r.advance_to_next_stage(now);
+    load(&mut r, now);
+    for m in r.members.iter_mut().flatten() {
+        for slot in &mut m.augments {
+            slot.draft.status = 3;
+        }
+    }
+    for id in [1, 3, 4] {
+        confirm(&mut r, id, now);
+    }
+    let later = take(&mut rx);
+    assert!(later.checkpoint.enemy_hex_selected.is_none());
+    let mut restored = restore(&later.checkpoint, now);
+    restored.start_resumed_run(now).unwrap();
+    compare(&r, &restored);
+}
+#[test]
+fn terminal_events_and_readonly_stats() {
+    let now = Instant::now();
+    let p = sample();
+    for (result, last, reason) in [
+        ('A', false, None),
+        ('V', false, None),
+        ('V', true, Some("victory")),
+        ('D', false, Some("defeat")),
+    ] {
+        let mut r = restore(&p.checkpoint, now);
+        let mut jobs = bind(&mut r);
+        r.start_resumed_run(now).unwrap();
+        if last {
+            r.run.as_mut().unwrap().stage_index = 11;
+        }
+        r.finish(now, result);
+        if let Some(reason) = reason {
+            let Job::Delete(e) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(e.reason, reason);
+            let b = r.cloud.binding.as_ref().unwrap();
+            assert!(b.finalized && b.write_token.is_empty() && !b.retry_available);
+            assert!(r.retry_cloud(true).is_err());
+        }
+        assert!(jobs.try_recv().is_err());
+    }
+    let mut r = restore(&p.checkpoint, now);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    r.stats_tx = Some(tx);
+    let (send, mut jobs) = unbounded_channel();
+    r.cloud.tx = Some(send);
+    r.start_resumed_run(now).unwrap();
+    r.finish(now, 'D');
+    assert!(jobs.try_recv().is_err() && rx.try_recv().is_err() && r.stats.is_none());
+    let (mut first, mut rx) = setup(now);
+    first.return_to_waiting(false, now);
+    assert!(rx.try_recv().is_err());
+}
+
+pub(crate) fn first_win(room: &mut RoomState, now: Instant) {
+    room.start(now).unwrap();
+    assert_eq!(cmd(room, 1, "LOAD 1", now), "OK\n");
+    room.member_mut(1).augments[0].draft.status = 3;
+    let id = room.run.as_ref().unwrap().cloud.run_id.clone();
+    assert_eq!(
+        cmd(room, 1, &format!("LOADOUT_READY {id} 0 0,1 0 6 -1"), now),
+        "OK\n"
+    );
+    assert_eq!(cmd(room, 1, "PICK 1", now), "OK\n");
+    room.finish(now, 'V');
+    room.advance_to_next_stage(now);
+    assert_eq!(cmd(room, 1, "LOAD 2", now), "OK\n");
+    for a in &mut room.member_mut(1).augments {
+        a.draft.status = 3;
+    }
+    assert_eq!(
+        cmd(room, 1, &format!("LOADOUT_READY {id} 1 0,1 0 6 -1"), now),
+        "OK\n"
+    );
+}
+pub(crate) fn defeat(r: &mut RoomState) {
+    r.phase = Phase::Playing;
+    r.finish(Instant::now(), 'D');
+}
+
+#[test]
+fn malformed_checkpoint_and_confirmation_are_rejected() {
+    let mut cp = sample().checkpoint;
+    let cfg = GameConfig::empty();
+    for field in [
+        "schema_version",
+        "protocol_version",
+        "run_id",
+        "stage_index",
+        "used_mower_rows",
+        "required_extensions",
+        "augment_tiers",
+    ] {
+        let mut data = json!(cp);
+        data[field] = match field {
+            "required_extensions" => json!(["18446744073709551616"]),
+            "used_mower_rows" => json!(128),
+            "run_id" => json!("broken"),
+            "augment_tiers" => json!([1, 1, 1, 1, 1, 2]),
+            _ => json!(0),
+        };
+        assert!(
+            serde_json::from_value::<RunCheckpoint>(data)
+                .unwrap()
+                .validate(&cfg)
+                .is_err()
+        );
+    }
+    cp.seats[0].build.base_seed_slots = 6;
+    assert!(cp.validate(&cfg).is_err());
+    cp.seats[0].build.base_seed_slots = 10;
+    cp.seats[0].build.bonus_slot_index = 9;
+    assert!(cp.validate(&cfg).is_err());
+    let now = Instant::now();
+    let (mut r, mut rx) = setup(now);
+    load(&mut r, now);
+    let id = r.run.as_ref().unwrap().cloud.run_id.clone();
+    r.member_mut(1).augments[0].draft.status = 3;
+    for args in [
+        "0 0,0 0 6 -1",
+        "0 999 0 6 -1",
+        "1 1,2 0 6 -1",
+        "0 1,2 0 6 6",
+    ] {
+        assert!(cmd(&mut r, 1, &format!("LOADOUT_READY {id} {args}"), now).starts_with("ERR "));
+    }
+    assert!(cmd(&mut r, 2, &format!("LOADOUT_READY {id} 0 0 0 6 -1"), now).starts_with("ERR "));
+    assert!(rx.try_recv().is_err());
+}
+#[test]
+fn summary_uses_physical_mower_slots() {
+    let mut cp = sample().checkpoint;
+    cp.used_mower_rows = 0b1100100;
+    cp.mutators.active_mutator_id = Some(FULL_POOL.into());
+    let pool = cp.summary(&GameConfig::empty());
+    assert_eq!((pool.mowers_remaining, pool.mowers_total), (4, 6));
+    cp.mutators.active_mutator_id = Some(COLUMN_LIKE_YOU_SEE_EM.into());
+    let roof = cp.summary(&GameConfig::empty());
+    assert_eq!((roof.mowers_remaining, roof.mowers_total), (4, 5));
+}

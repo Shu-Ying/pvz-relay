@@ -26,14 +26,15 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StageMutators {
     pub(crate) mutator_miss_streak: u32,
     pub(crate) last_stage_had_mutator: bool,
-    remaining_weights: HashMap<String, f32>,
-    miss_bonus_percent: u32,
-    guarantees_first_mutator: bool,
-    has_triggered: bool,
-    active_mutator_id: Option<String>,
+    pub(crate) remaining_weights: HashMap<String, f32>,
+    pub(crate) miss_bonus_percent: u32,
+    pub(crate) guarantees_first_mutator: bool,
+    pub(crate) has_triggered: bool,
+    pub(crate) active_mutator_id: Option<String>,
 }
 
 impl StageMutators {

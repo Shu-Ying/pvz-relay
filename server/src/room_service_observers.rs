@@ -195,7 +195,7 @@ impl RoomState {
             ["WATCH_PLAY", target] => {
                 self.require_waiting()?;
                 let target = self.parse_seat(target)? - 1;
-                if self.members[target].is_some() {
+                if !self.valid_saved_seat(target) || self.members[target].is_some() {
                     return Err("SEAT");
                 }
                 let mut player = self.observers[index].take().expect("attached observer");
@@ -206,6 +206,8 @@ impl RoomState {
             ["COOP_CAP", "1", revision @ ("1" | "2")] if self.coop_enabled => {
                 observer.coop_capable = true;
                 observer.coop_revision = if *revision == "2" { 2 } else { 1 };
+                #[cfg(feature = "online-server")]
+                self.match_saved_partners();
                 return Ok(format!("COOP_CAPABLE 1 {revision}\n"));
             }
             ["COOP_CAP", ..] | ["COOP_INVITE", ..] if !self.coop_enabled => {

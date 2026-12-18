@@ -13,6 +13,11 @@ const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct FileSettings {
+    cloud_save_enabled: bool,
+    profile_sync_enabled: Option<bool>,
+    cloud_save_base_url: Option<String>,
+    cloud_save_bearer_token: Option<String>,
+    cloud_save_timeout_ms: u64,
     chat_words: Option<PathBuf>,
     chat_threshold: u32,
     bind: SocketAddr,
@@ -35,6 +40,11 @@ struct FileSettings {
 impl Default for FileSettings {
     fn default() -> Self {
         Self {
+            cloud_save_enabled: false,
+            profile_sync_enabled: None,
+            cloud_save_base_url: None,
+            cloud_save_bearer_token: None,
+            cloud_save_timeout_ms: 3000,
             chat_words: None,
             chat_threshold: 3,
             bind: ([127, 0, 0, 1], 8765).into(),
@@ -57,6 +67,8 @@ impl Default for FileSettings {
 }
 
 pub(super) struct Settings {
+    pub cloud: Option<super::cloud_save_client::Client>,
+    pub profile_sync_enabled: bool,
     pub bind: SocketAddr,
     pub max_rooms: usize,
     pub empty_room_ttl: Duration,
@@ -146,7 +158,34 @@ impl Settings {
         if version_path.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err(invalid("version_file must be an absolute path"));
         }
+        let cloud_enabled = env::var("PVZ_CLOUD_SAVE_ENABLED")
+            .map_or(settings.cloud_save_enabled, |v| matches!(v.as_str(), "true" | "1"));
+        let cloud = super::cloud_save_client::Client::new(
+            cloud_enabled,
+            env::var("PVZ_CLOUD_SAVE_BASE_URL")
+                .ok()
+                .or(settings.cloud_save_base_url),
+            env::var("PVZ_CLOUD_SAVE_BEARER_TOKEN")
+                .ok()
+                .or(settings.cloud_save_bearer_token),
+            env::var("PVZ_CLOUD_SAVE_TIMEOUT_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(settings.cloud_save_timeout_ms),
+        );
+        let profile_sync_override = env::var("PVZ_PROFILE_SYNC_ENABLED")
+            .ok()
+            .and_then(|v| match v.as_str() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            })
+            .or(settings.profile_sync_enabled);
+        let profile_sync_enabled =
+            profile_sync_override.unwrap_or(cloud_enabled) && cloud.is_some();
         Ok(Self {
+            cloud,
+            profile_sync_enabled,
             bind: settings.bind,
             // Accept older configurations (including 32) without exceeding the service ceiling.
             max_rooms: settings.max_rooms.min(MAX_HOSTED_ROOMS),

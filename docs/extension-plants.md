@@ -24,7 +24,7 @@ python -B Tools/Scripts/Pack-ExtPlants.py D:/pvz2_work/plant/bloomerang/out --ic
 python -B Tools/Scripts/Pack-ExtPlants.py D:/pvz2_work/plant/bloomerang/out --base-pak build/windows/Release/ext_plants.pak --primal D:/pvz2_work/plant/primalsunflower/out
 ```
 
-原始向日葵使用 47 帧待机和 51 帧产阳动画，在约第 22 帧生成阳光并播放 FOLEY_SPAWN_SUN。配置使用 plant_health.76、primal_sunflower 和 plant_stars.primal_sunflower。自然产阳轮次每轮加一，先判定 50 升至 75，再判定产阳暴击，暴击额外掉落一颗同面额阳光。满十秒被敌人摧毁时，三星返还实付成本与 50 的较小值，不参与暴击和轮次统计。
+原始向日葵使用 47 帧待机和 51 帧产阳动画，在约第 22 帧生成阳光并播放 FOLEY_SPAWN_SUN。配置使用 plant_health.76、primal_sunflower 和 plant_stars.primal_sunflower。自然产阳与暴击充能额外掉落的阳光按实际面额累计到星级进度（阈值 300000 / 2000000 / 30000000），先判定 50 升至 75，再判定产阳暴击，暴击额外掉落一颗同面额阳光。满十秒被敌人摧毁时，三星返还实付成本与 50 的较小值，不参与暴击、充能与星级统计。
 
 增量更新原始豌豆射手时，使用已有的完整包作为基包。以下命令将原包中 primalpeashooter 目录之外的条目原样保留，替换该植物的主体、卡面、石弹、碎石和八个音效，并更新运行目录。
 

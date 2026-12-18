@@ -1,17 +1,15 @@
 use std::{
     ffi::{CStr, CString, c_char},
     fmt::Write as _,
-    io::ErrorKind,
     ptr,
     sync::{
-        Arc, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
 use futures_util::{SinkExt, StreamExt};
-use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
@@ -21,7 +19,6 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, timeout},
 };
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, client_async_with_config,
     tungstenite::{
@@ -36,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 29;
+pub(super) const VERSION: u32 = 30;
 const MAX_ROOM_COUNT: usize = 256;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
@@ -57,11 +54,24 @@ pub(super) type ServerSocket = WebSocketStream<Socket>;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Request<'a> {
     Hello {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_uid: Option<String>,
         protocol_version: u32,
         server_password: Option<&'a str>,
     },
+    CloudSaveAuth {
+        save_key: String,
+    },
     List,
     Create {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_uid: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cloud_save_key: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cloud_save_slot: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resume_code: Option<String>,
         extensions: Vec<u64>,
         capacity: usize,
         difficulty: u8,
@@ -72,6 +82,8 @@ pub(super) enum Request<'a> {
         player_name_hex: &'a str,
     },
     Join {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_uid: Option<String>,
         extensions: Vec<u64>,
         room_id: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +96,8 @@ pub(super) enum Request<'a> {
         player_name_hex: &'a str,
     },
     Resume {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_uid: Option<String>,
         extensions: Vec<u64>,
         room_id: &'a str,
         resume_token: &'a str,
@@ -103,6 +117,12 @@ pub(super) enum Reply {
         protocol_version: u32,
         #[serde(default)]
         join_resume_token: bool,
+    },
+    CloudSaveAuthResult {
+        valid: bool,
+        error: Option<String>,
+        max_slots: u8,
+        slots: Vec<serde_json::Value>,
     },
     Rooms {
         rooms: Vec<Listing>,
@@ -138,6 +158,10 @@ pub(super) struct Listing {
 
 #[derive(Deserialize)]
 struct Health {
+    #[serde(default)]
+    cloud_save_enabled: bool,
+    #[serde(default)]
+    profile_sync_enabled: bool,
     status: String,
     protocol_version: u32,
     requires_password: bool,
@@ -188,6 +212,13 @@ pub struct EndpointInput {
     id: *const c_char,
     name: *const c_char,
     source: u8,
+}
+
+#[cfg(test)]
+impl EndpointInput {
+    pub(crate) fn test_local(address: *const c_char) -> Self {
+        Self { address, ws: ptr::null(), id: ptr::null(), name: ptr::null(), source: 0 }
+    }
 }
 
 pub(super) unsafe fn text_from_c<'a>(value: *const c_char) -> Result<&'a str, Code> {
@@ -323,48 +354,7 @@ pub(super) unsafe fn password_from_c(password: *const c_char) -> Result<Option<S
     Ok((!password.is_empty()).then(|| password.to_owned()))
 }
 
-fn tls_config() -> Arc<ClientConfig> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            Arc::new(
-                ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-            )
-        })
-        .clone()
-}
-
-pub(super) async fn connect(address: &Url) -> Result<Socket, Code> {
-    let host = address.host_str().ok_or(INVALID_SERVER)?;
-    let host = host
-        .strip_prefix('[')
-        .and_then(|v| v.strip_suffix(']'))
-        .unwrap_or(host);
-    let port = address.port_or_known_default().ok_or(INVALID_SERVER)?;
-    let tcp = TcpStream::connect((host, port))
-        .await
-        .map_err(|error| match error.kind() {
-            ErrorKind::ConnectionRefused => "CONNECTION_REFUSED",
-            _ => UNAVAILABLE,
-        })?;
-    let _ = tcp.set_nodelay(true);
-    if address.scheme() == "http" {
-        return Ok(Socket::Plain(tcp));
-    }
-    let hostname = ServerName::try_from(host.to_owned()).map_err(|_| INVALID_SERVER)?;
-    TlsConnector::from(tls_config())
-        .connect(hostname, tcp)
-        .await
-        .map(Socket::Rustls)
-        .map_err(|error| match error.kind() {
-            ErrorKind::InvalidData => "TLS",
-            _ => UNAVAILABLE,
-        })
-}
-
+pub(super) use crate::http_wire::connect;
 fn websocket_error(error: WsError) -> Code {
     match error {
         WsError::Tls(_) => "TLS",
@@ -410,6 +400,7 @@ pub(super) async fn open_game(
     address: &Endpoint,
     password: Option<&str>,
     list: bool,
+    client_uid: Option<String>,
 ) -> Result<(ServerSocket, bool), Code> {
     let message_limit = if list {
         MAX_LIST_MESSAGE
@@ -420,6 +411,7 @@ pub(super) async fn open_game(
     send(
         &mut ws,
         Request::Hello {
+            client_uid,
             protocol_version: VERSION,
             server_password: password,
         },
@@ -537,7 +529,7 @@ pub(super) async fn get_resource(endpoint: &Url, accept: &str) -> Result<BufRead
     Ok(BufReader::new(socket))
 }
 
-async fn fetch_health(address: &Endpoint) -> Result<String, Code> {
+async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String, Code> {
     let started = Instant::now();
     let endpoint = address.http.join("/health").map_err(|_| INVALID_SERVER)?;
     let mut status = 0;
@@ -558,11 +550,20 @@ async fn fetch_health(address: &Endpoint) -> Result<String, Code> {
             return Err(UNAVAILABLE);
         }
         Ok(format!(
-            "OK {} {} {} {}\n",
+            "OK {} {} {} {}{}\n",
             started.elapsed().as_millis(),
             health.protocol_version,
             u8::from(health.requires_password),
-            u8::from(health.spectate_enabled)
+            u8::from(health.spectate_enabled),
+            if include_cloud {
+                format!(
+                    " {} {}",
+                    u8::from(health.cloud_save_enabled),
+                    u8::from(health.profile_sync_enabled)
+                )
+            } else {
+                String::new()
+            }
         ))
     })
     .await
@@ -585,7 +586,7 @@ async fn fetch_health(address: &Endpoint) -> Result<String, Code> {
 }
 
 async fn fetch_list(address: &Endpoint, password: Option<&str>) -> Result<String, Code> {
-    let (mut ws, _) = open_game(address, password, true).await?;
+    let (mut ws, _) = open_game(address, password, true, None).await?;
     send(&mut ws, Request::List).await?;
     match receive(&mut ws).await? {
         Reply::Rooms { rooms } => format_rooms(&rooms),
@@ -644,9 +645,17 @@ pub(super) fn status_line(frame: &Message) -> Option<String> {
     Some(format!("{text}\n"))
 }
 
-async fn lobby(address: Endpoint, password: Option<String>, tx: tokio::sync::mpsc::Sender<String>) -> Result<(), Code> {
-    let (mut ws, _) = timeout(QUERY_TIMEOUT, open_game(&address, password.as_deref(), false))
-        .await.map_err(|_| TIMEOUT)??;
+async fn lobby(
+    address: Endpoint,
+    password: Option<String>,
+    tx: tokio::sync::mpsc::Sender<String>,
+) -> Result<(), Code> {
+    let (mut ws, _) = timeout(
+        QUERY_TIMEOUT,
+        open_game(&address, password.as_deref(), false, None),
+    )
+    .await
+    .map_err(|_| TIMEOUT)??;
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
@@ -674,7 +683,7 @@ pub struct Query {
 }
 
 enum QueryOperation {
-    Health,
+    Health(bool),
     Rooms,
     LocalNetwork,
     Status,
@@ -723,7 +732,9 @@ impl Query {
                 let _permit = QUERY_SLOTS.acquire().await.map_err(|_| UNAVAILABLE)?;
                 match operation {
                     QueryOperation::Status => unreachable!(),
-                    QueryOperation::Health => fetch_health(&address).await,
+                    QueryOperation::Health(include_cloud) => {
+                        fetch_health(&address, include_cloud).await
+                    }
                     QueryOperation::Rooms => fetch_list(&address, password.as_deref()).await,
                     QueryOperation::LocalNetwork => {
                         let status = classify_local_network(&address.http).await?;
@@ -772,7 +783,8 @@ pub unsafe extern "C" fn pvz_online_query_open(
 ) -> *mut Query {
     let query = (|| {
         let operation = match op {
-            0 => QueryOperation::Health,
+            0 => QueryOperation::Health(false),
+            4 => QueryOperation::Health(true),
             1 => QueryOperation::Rooms,
             2 => QueryOperation::LocalNetwork,
             3 => QueryOperation::Status,

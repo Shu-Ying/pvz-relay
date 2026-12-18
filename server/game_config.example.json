@@ -63,7 +63,7 @@
     "normalEfficiencyPercent": 75,
     "eliteEfficiencyPercent": 50
   },
-  "sun_crit": {"missBonusBasisPoints": 200, "baseChargePercent": 20, "chargePercent": 50, "rewardMinUnits": 1, "rewardMaxUnits": 4, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 2},
+  "sun_crit": {"missBonusBasisPoints": 200, "baseChargePercent": 10, "chargePercent": 40, "rewardMinUnits": 1, "rewardMaxUnits": 2, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 1},
   "enemy_hexes": {
     "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
     "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5}
@@ -242,9 +242,9 @@
       "3": { "threshold": 25000, "ratePercent": 12, "rockControlBonus": 15, "rockHeavyDamagePercent": 20, "rockEvery": 3, "rockDirectPercent": 150, "rockSplashPercent": 40, "rockRadiusPx": 60 }
     },
     "primal_sunflower": {
-      "1": { "threshold": 300, "ratePercent": 12 },
-      "2": { "threshold": 1200, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15 },
-      "3": { "threshold": 5000, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15, "giantSunChancePercent": 25, "lossRefundTicks": 1000, "lossRefundCap": 50 }
+      "1": { "threshold": 300000, "ratePercent": 12 },
+      "2": { "threshold": 2000000, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15 },
+      "3": { "threshold": 30000000, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15, "giantSunChancePercent": 25, "lossRefundTicks": 1000, "lossRefundCap": 50 }
     },
     "iceberg_lettuce": {
       "1": { "threshold": 80, "cooldownReducePercent": 15 },

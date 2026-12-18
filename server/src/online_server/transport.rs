@@ -40,6 +40,7 @@ const HEADER_LIMIT: u64 = 8192;
 const MESSAGE_LIMIT: usize = 4096;
 const ROOM_COMMAND_LIMIT: usize = 1024;
 const MAX_REQUESTS_PER_SECOND: u16 = 128;
+const MAX_PROFILE_SYNC_BYTES: usize = 65_536;
 
 pub(super) struct Slots {
     game: Semaphore,
@@ -47,6 +48,7 @@ pub(super) struct Slots {
     coop_control: Semaphore,
     coop_frame: Semaphore,
     stats: Semaphore,
+    profile_sync: Semaphore,
 }
 
 impl Slots {
@@ -57,6 +59,7 @@ impl Slots {
             coop_control: Semaphore::new(max_rooms * 12 + 16),
             coop_frame: Semaphore::new(max_rooms * 8 + 16),
             stats: Semaphore::new(64),
+            profile_sync: Semaphore::new(24),
         }
     }
 }
@@ -181,6 +184,22 @@ async fn accept<'a>(
         write.shutdown().await?;
         return Ok(None);
     }
+    if request_line.split(|&b| b == b' ').nth(1) == Some(b"/profile/sync") {
+        let sync_slot = slots.profile_sync.try_acquire().ok();
+        drop(header_slot);
+        serve_profile_sync(
+            request_line,
+            &headers,
+            &mut reader,
+            &mut write,
+            sync_slot.is_some(),
+            settings,
+            rooms,
+        )
+        .await?;
+        write.shutdown().await?;
+        return Ok(None);
+    }
     if let Some(target) = std::str::from_utf8(request_line).ok().and_then(|line| {
         let mut fields = line.split_ascii_whitespace();
         let (method, target, version) = (fields.next()?, fields.next()?, fields.next()?);
@@ -210,6 +229,8 @@ async fn accept<'a>(
         | b"HEAD /health HTTP/1.1\r\n"
         | b"HEAD /health HTTP/1.0\r\n" => {
             let body = serde_json::to_vec(&Health {
+                cloud_save_enabled: rooms.cloud.is_some(),
+                profile_sync_enabled: settings.profile_sync_enabled && rooms.cloud.is_some(),
                 status: "ok",
                 protocol_version: VERSION,
                 release_version: maintenance::release_version(),
@@ -355,7 +376,12 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     };
     let min_protocol = settings.min_protocol();
+    let mut hello_uid = None;
     let reply = match serde_json::from_str::<Request>(&hello) {
+        Ok(Request::Hello {
+            client_uid: Some(ref id),
+            ..
+        }) if !crate::room_service::cloud_save::valid_uid(id) => Reply::Error { code: "INVALID" },
         Ok(Request::Hello {
             protocol_version, ..
         }) if protocol_version < min_protocol => Reply::Error {
@@ -365,11 +391,16 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             protocol_version, ..
         }) if protocol_version != VERSION => Reply::Error { code: "VERSION" },
         Ok(Request::Hello {
-            server_password, ..
-        }) if settings.permits(server_password.as_deref()) => Reply::Hello {
-            protocol_version: VERSION,
-            join_resume_token: true,
-        },
+            server_password,
+            client_uid,
+            ..
+        }) if settings.permits(server_password.as_deref()) => {
+            hello_uid = client_uid;
+            Reply::Hello {
+                protocol_version: VERSION,
+                join_resume_token: true,
+            }
+        }
         Ok(Request::Hello { .. }) => Reply::Error {
             code: "SERVER_PASSWORD",
         },
@@ -421,13 +452,20 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             break;
         }
         let reply = match frame {
-            Message::Text(text) => {
-                serde_json::from_str(&text)
-                    .map_err(|_| "INVALID")
-                    .and_then(|request| {
-                        dispatch(rooms, &mut membership, connection, request, now, spectate)
-                    })
-            }
+            Message::Text(text) => match serde_json::from_str::<Request>(&text) {
+                Ok(mut request) => {
+                    match &mut request {
+                        Request::Create { client_uid, .. }
+                        | Request::Join { client_uid, .. }
+                        | Request::Resume { client_uid, .. } if client_uid.is_none() => {
+                            *client_uid = hello_uid.clone();
+                        }
+                        _ => {}
+                    }
+                    dispatch(rooms, &mut membership, connection, request, now, spectate).await
+                }
+                Err(_) => Err("INVALID"),
+            },
             Message::Ping(_) => {
                 if !timeout(WRITE_TIMEOUT, ws.flush())
                     .await
@@ -462,7 +500,7 @@ async fn wait_for_revocation(membership: &mut Option<Membership>) {
     }
 }
 
-fn dispatch(
+async fn dispatch(
     rooms: &Rooms,
     membership: &mut Option<Membership>,
     connection: u64,
@@ -471,6 +509,26 @@ fn dispatch(
     spectate: Option<&spectate::Service>,
 ) -> Result<Reply, RoomError> {
     let (room_id, token, member) = match request {
+        Request::Create {
+            client_uid: Some(ref id),
+            ..
+        }
+        | Request::Join {
+            client_uid: Some(ref id),
+            ..
+        }
+        | Request::Resume {
+            client_uid: Some(ref id),
+            ..
+        } if !crate::room_service::cloud_save::valid_uid(id) => return Err("INVALID"),
+        Request::CloudSaveAuth { save_key } => {
+            return Ok(rooms
+                .cloud
+                .as_ref()
+                .ok_or("CLOUD_SAVE_DISABLED")?
+                .auth(save_key)
+                .await);
+        }
         Request::Hello { .. } => return Err("HELLO_ALREADY_ACCEPTED"),
         Request::List => {
             return Ok(Reply::Rooms {
@@ -511,6 +569,10 @@ fn dispatch(
         Request::Create { .. } if maintenance::pending().is_some_and(|p| p.draining) =>
             return Err("MAINTENANCE_DRAINING"),
         Request::Create {
+            client_uid,
+            cloud_save_key,
+            cloud_save_slot,
+            resume_code,
             capacity,
             difficulty,
             name_hex,
@@ -534,10 +596,27 @@ fn dispatch(
                 avatar: &avatar.to_string(),
                 name_hex: &player_name_hex,
             };
-            let (id, member) = rooms.create(connection, settings, profile, now)?;
+            let mut creation =
+                if cloud_save_key.is_some() || cloud_save_slot.is_some() || resume_code.is_some() {
+                    let client = rooms.cloud.as_ref().ok_or("CLOUD_SAVE_DISABLED")?;
+                    rooms.check_capacity()?;
+                    crate::room_service::validate_online_host(profile)?;
+                    let config = rooms.config.latest();
+                    let mut options = client
+                        .prepare(cloud_save_key, cloud_save_slot, resume_code, &config)
+                        .await?;
+                    options.config = Some(config);
+                    options
+                } else {
+                    Default::default()
+                };
+            creation.uid = client_uid;
+            let (id, member) =
+                rooms.create_online(connection, settings, profile, Instant::now(), creation)?;
             (id, token, member)
         }
         Request::Join {
+            client_uid,
             room_id,
             watch,
             resume_token,
@@ -564,21 +643,35 @@ fn dispatch(
                 name_hex: &player_name_hex,
             };
             let password_hex = room_password_hex.as_deref().unwrap_or("-");
-            let admission = if watch { RoomAdmission::Watch { profile, password_hex } }
-                else { RoomAdmission::Join { profile, password_hex } };
-            let member = rooms.attach(&room_id, connection, admission, now)?;
+            let admission = if watch {
+                RoomAdmission::Watch {
+                    profile,
+                    password_hex,
+                }
+            } else {
+                RoomAdmission::Join {
+                    profile,
+                    password_hex,
+                }
+            };
+            let member = rooms.attach_online(&room_id, connection, admission, now, client_uid)?;
             (room_id, token, member)
         }
         Request::Resume {
+            client_uid,
             extensions,
             room_id,
             resume_token,
         } => {
-            let member = rooms.attach(
+            let member = rooms.attach_online(
                 &room_id,
                 connection,
-                RoomAdmission::Resume { key: &resume_token, extensions: &extensions },
+                RoomAdmission::Resume {
+                    key: &resume_token,
+                    extensions: &extensions,
+                },
                 now,
+                client_uid,
             )?;
             (room_id, resume_token, member)
         }
@@ -650,4 +743,239 @@ async fn serve_config(
     );
     write.write_all(response.as_bytes()).await?;
     write.write_all(&body).await
+}
+
+fn http_status_line(code: u16) -> Option<&'static str> {
+    match code {
+        200 => Some("200 OK"),
+        400 => Some("400 Bad Request"),
+        401 => Some("401 Unauthorized"),
+        403 => Some("403 Forbidden"),
+        405 => Some("405 Method Not Allowed"),
+        413 => Some("413 Payload Too Large"),
+        429 => Some("429 Too Many Requests"),
+        502 => Some("502 Bad Gateway"),
+        503 => Some("503 Service Unavailable"),
+        504 => Some("504 Gateway Timeout"),
+        _ => None,
+    }
+}
+
+async fn write_json_response(
+    write: &mut OwnedWriteHalf,
+    status: &str,
+    extra_headers: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\n{extra_headers}Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    write.write_all(head.as_bytes()).await?;
+    write.write_all(body).await
+}
+
+async fn serve_profile_sync(
+    request_line: &[u8],
+    headers: &[u8],
+    reader: &mut BufReader<OwnedReadHalf>,
+    write: &mut OwnedWriteHalf,
+    has_slot: bool,
+    settings: &Settings,
+    rooms: &Rooms,
+) -> io::Result<()> {
+    let valid_method = matches!(
+        request_line,
+        b"POST /profile/sync HTTP/1.1\r\n" | b"POST /profile/sync HTTP/1.0\r\n"
+    );
+    if !valid_method {
+        return write_json_response(
+            write,
+            "405 Method Not Allowed",
+            "Allow: POST\r\n",
+            br#"{"error":"method_not_allowed"}"#,
+        )
+        .await;
+    }
+    if !has_slot {
+        return write_json_response(
+            write,
+            "503 Service Unavailable",
+            "",
+            br#"{"error":"service_busy"}"#,
+        )
+        .await;
+    }
+    let Some(cloud) = rooms
+        .cloud
+        .as_ref()
+        .filter(|_| settings.profile_sync_enabled)
+    else {
+        return write_json_response(
+            write,
+            "503 Service Unavailable",
+            "",
+            br#"{"error":"profile_sync_disabled"}"#,
+        )
+        .await;
+    };
+
+    let Ok(header_text) = std::str::from_utf8(headers) else {
+        return write_json_response(
+            write,
+            "400 Bad Request",
+            "",
+            br#"{"error":"invalid_payload"}"#,
+        )
+        .await;
+    };
+    let mut content_length: Option<usize> = None;
+    let mut server_password: Option<&str> = None;
+    let mut bad_headers = false;
+    for line in header_text.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("Content-Length") {
+            if content_length.is_some() {
+                bad_headers = true;
+                break;
+            }
+            match value.parse::<usize>() {
+                Ok(n) if value.bytes().all(|b| b.is_ascii_digit()) => content_length = Some(n),
+                _ => {
+                    bad_headers = true;
+                    break;
+                }
+            }
+        } else if name.eq_ignore_ascii_case("Transfer-Encoding") {
+            bad_headers = true;
+            break;
+        } else if name.eq_ignore_ascii_case("X-Pvz-Server-Password") {
+            server_password = Some(value);
+        }
+    }
+    if !settings.permits(server_password) {
+        return write_json_response(
+            write,
+            "401 Unauthorized",
+            "",
+            br#"{"error":"server_password"}"#,
+        )
+        .await;
+    }
+    let Some(len) = content_length.filter(|_| !bad_headers) else {
+        return write_json_response(
+            write,
+            "400 Bad Request",
+            "",
+            br#"{"error":"invalid_payload"}"#,
+        )
+        .await;
+    };
+    if len == 0 {
+        return write_json_response(
+            write,
+            "400 Bad Request",
+            "",
+            br#"{"error":"invalid_payload"}"#,
+        )
+        .await;
+    }
+    if len > MAX_PROFILE_SYNC_BYTES {
+        return write_json_response(
+            write,
+            "413 Payload Too Large",
+            "",
+            br#"{"error":"payload_too_large"}"#,
+        )
+        .await;
+    }
+
+    let mut body = vec![0u8; len];
+    if reader.read_exact(&mut body).await.is_err() {
+        return write_json_response(
+            write,
+            "400 Bad Request",
+            "",
+            br#"{"error":"invalid_payload"}"#,
+        )
+        .await;
+    }
+    let valid_json = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .is_some_and(|v| {
+            let Some(obj) = v.as_object() else {
+                return false;
+            };
+            let key_ok = obj
+                .get("save_key")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
+            let uid_ok = obj
+                .get("client_uid")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 64 && !s.chars().any(char::is_control));
+            let ver_ok = obj
+                .get("schema_version")
+                .and_then(|v| v.as_i64())
+                == Some(1);
+            let prof_ok = obj.get("profile").is_some_and(|v| v.is_object());
+            key_ok && uid_ok && ver_ok && prof_ok
+        });
+    if !valid_json {
+        return write_json_response(
+            write,
+            "400 Bad Request",
+            "",
+            br#"{"error":"invalid_payload"}"#,
+        )
+        .await;
+    }
+
+    match cloud.sync_profile(&body).await {
+        Ok(resp) => {
+            if let Some(status) = http_status_line(resp.status) {
+                let extra = resp
+                    .retry_after
+                    .as_deref()
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+                    .map(|s| format!("Retry-After: {s}\r\n"))
+                    .unwrap_or_default();
+                let resp_body = if resp.body.is_empty() {
+                    b"{}".as_slice()
+                } else {
+                    resp.body.as_slice()
+                };
+                write_json_response(write, status, &extra, resp_body).await
+            } else {
+                write_json_response(
+                    write,
+                    "502 Bad Gateway",
+                    "",
+                    br#"{"error":"upstream_unavailable"}"#,
+                )
+                .await
+            }
+        }
+        Err(super::cloud_save_client::ProfileSyncUpstreamError::Timeout) => {
+            write_json_response(
+                write,
+                "504 Gateway Timeout",
+                "",
+                br#"{"error":"upstream_timeout"}"#,
+            )
+            .await
+        }
+        Err(super::cloud_save_client::ProfileSyncUpstreamError::Unavailable) => {
+            write_json_response(
+                write,
+                "502 Bad Gateway",
+                "",
+                br#"{"error":"upstream_unavailable"}"#,
+            )
+            .await
+        }
+    }
 }

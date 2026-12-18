@@ -1,3 +1,4 @@
+mod cloud_save_settings;
 mod coop;
 mod game_config;
 mod net;
@@ -8,4 +9,13 @@ mod spectate;
 mod update;
 
 #[cfg(all(test, feature = "online-server"))]
-pub(crate) use net::pvz_online_protocol_version;
+pub(crate) use {
+    cloud_save_settings::{
+        pvz_online_cloud_get_profile_meta, pvz_online_cloud_load,
+        pvz_online_cloud_set_profile_meta, pvz_online_profile_sync_open,
+    },
+    net::{
+        EndpointInput, Query, pvz_online_protocol_version, pvz_online_query_free,
+        pvz_online_query_open, pvz_online_query_poll,
+    },
+};

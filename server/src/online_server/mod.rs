@@ -1,3 +1,4 @@
+pub(crate) mod cloud_save_client;
 mod maintenance;
 mod stats_http;
 pub(crate) fn release_version() -> Option<String> {
@@ -16,6 +17,8 @@ mod transport;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "online-client"))]
+mod profile_sync_tests;
 
 use std::{
     io,
@@ -78,8 +81,13 @@ async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
 async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Option<crate::stats::Service>) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
-    let rooms = Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl)
-        .with_stats(stats).with_coop(settings.coop_pair_rate.is_some()).with_game_config(crate::game_config::config_path()?));
+    let rooms = Arc::new(
+        Rooms::new(settings.max_rooms, settings.empty_room_ttl)
+            .with_cloud(settings.cloud.clone())
+            .with_stats(stats)
+            .with_coop(settings.coop_pair_rate.is_some())
+            .with_game_config(crate::game_config::config_path()?),
+    );
     rooms.config.latest();
     let burst = settings.spectate.map_or(0, |limits| limits.max_frame_bytes() + spectate::FRAME_HEADER)
         .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });

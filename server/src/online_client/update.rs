@@ -23,13 +23,12 @@ use tokio::{
 use url::{Position, Url};
 
 use super::{
-    net::{Code, INVALID_RESPONSE, Socket, TIMEOUT, UNAVAILABLE, connect, error_line, runtime},
+    net::{Code, INVALID_RESPONSE, TIMEOUT, UNAVAILABLE, connect, error_line, runtime},
     settings::METADATA_ORIGIN,
 };
 
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_IDLE_WINDOW: Duration = Duration::from_secs(60);
-const MAX_VERSION_HEADERS: usize = 16 * 1024;
 const MAX_VERSION_BODY: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
@@ -61,166 +60,7 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub(super) struct HttpHead {
-    pub status: u16,
-    pub length: Option<u64>,
-    pub chunked: bool,
-    pub location: Option<String>,
-    pub config_hash: Option<String>,
-    pub gzip: bool,
-}
-
-pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<HttpHead, Code> {
-    let mut head = Vec::new();
-    loop {
-        let start = head.len();
-        (&mut *reader).take((MAX_VERSION_HEADERS + 1 - start) as u64)
-            .read_until(b'\n', &mut head)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if head.len() > MAX_VERSION_HEADERS {
-            return Err(INVALID_RESPONSE);
-        }
-        if head.len() == start || !head.ends_with(b"\n") {
-            return Err(UNAVAILABLE);
-        }
-        if &head[start..] == b"\r\n" {
-            break;
-        }
-    }
-    let mut headers = [httparse::EMPTY_HEADER; 64];
-    let mut parsed = httparse::Response::new(&mut headers);
-    if !parsed.parse(&head).is_ok_and(|status| status.is_complete()) {
-        return Err(INVALID_RESPONSE);
-    }
-    let status = parsed.code.ok_or(INVALID_RESPONSE)?;
-    let mut length = None;
-    let mut chunked = false;
-    let mut location = None;
-    let mut config_hash = None;
-    let mut gzip = false;
-    for header in parsed.headers {
-        if header.name.eq_ignore_ascii_case("Content-Length") {
-            if length.is_some() {
-                return Err(INVALID_RESPONSE);
-            }
-            let value = std::str::from_utf8(header.value)
-                .ok()
-                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-                .and_then(|value| value.parse::<u64>().ok())
-                .ok_or(INVALID_RESPONSE)?;
-            length = Some(value);
-        } else if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
-            if chunked || !header.value.eq_ignore_ascii_case(b"chunked") {
-                return Err(INVALID_RESPONSE);
-            }
-            chunked = true;
-        } else if header.name.eq_ignore_ascii_case("X-Config-Hash") {
-            config_hash = std::str::from_utf8(header.value).ok().map(str::to_owned);
-        } else if header.name.eq_ignore_ascii_case("Content-Encoding") {
-            gzip = header.value.eq_ignore_ascii_case(b"gzip");
-        } else if header.name.eq_ignore_ascii_case("Location") {
-            location = std::str::from_utf8(header.value)
-                .ok()
-                .map(|value| value.trim().to_owned());
-        }
-    }
-    if chunked && length.is_some() {
-        return Err(INVALID_RESPONSE);
-    }
-    Ok(HttpHead { status, length, chunked, location, config_hash, gzip })
-}
-
-pub(super) async fn read_body_limited(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    length: Option<u64>,
-    chunked: bool,
-    max_bytes: usize,
-) -> Result<Vec<u8>, Code> {
-    if chunked {
-        let mut body = Vec::new();
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            (&mut *reader).take(129)
-                .read_until(b'\n', &mut line)
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-            if line.len() > 128 {
-                return Err(INVALID_RESPONSE);
-            }
-            if !line.ends_with(b"\n") {
-                return Err(UNAVAILABLE);
-            }
-            let Ok(httparse::Status::Complete((_, size))) = httparse::parse_chunk_size(&line)
-            else {
-                return Err(INVALID_RESPONSE);
-            };
-            if size > (max_bytes - body.len()) as u64 {
-                return Err(INVALID_RESPONSE);
-            }
-            if size == 0 {
-                let mut remaining = MAX_VERSION_HEADERS;
-                loop {
-                    line.clear();
-                    (&mut *reader).take((remaining + 1) as u64)
-                        .read_until(b'\n', &mut line)
-                        .await
-                        .map_err(|_| UNAVAILABLE)?;
-                    if line.len() > remaining {
-                        return Err(INVALID_RESPONSE);
-                    }
-                    if !line.ends_with(b"\n") {
-                        return Err(UNAVAILABLE);
-                    }
-                    if !line.ends_with(b"\r\n") {
-                        return Err(INVALID_RESPONSE);
-                    }
-                    if line == b"\r\n" {
-                        return Ok(body);
-                    }
-                    remaining -= line.len();
-                }
-            }
-            let start = body.len();
-            body.resize(start + size as usize, 0);
-            reader
-                .read_exact(&mut body[start..])
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-            let mut ending = [0; 2];
-            reader
-                .read_exact(&mut ending)
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-            if ending != *b"\r\n" {
-                return Err(INVALID_RESPONSE);
-            }
-        }
-    } else if let Some(length) = length {
-        if length > max_bytes as u64 {
-            return Err(INVALID_RESPONSE);
-        }
-        let mut body = vec![0; length as usize];
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        Ok(body)
-    } else {
-        let mut body = Vec::new();
-        reader
-            .take((max_bytes + 1) as u64)
-            .read_to_end(&mut body)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if body.len() > max_bytes {
-            return Err(INVALID_RESPONSE);
-        }
-        Ok(body)
-    }
-}
-
+pub(super) use crate::http_wire::{HttpHead, read_body_limited, read_http_head};
 async fn fetch_version_manifest(address: &Url) -> Result<String, Code> {
     let endpoint = address.join("/version.json").map_err(|_| UNAVAILABLE)?;
     let mut socket = connect(address).await?;
