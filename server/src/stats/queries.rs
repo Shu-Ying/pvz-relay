@@ -38,12 +38,12 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
     match q.endpoint {
         Endpoint::Meta => {
             let (date, count) = tx.query_row(
-                "SELECT db_since,(SELECT count(*) FROM matches) FROM schema_version WHERE version=1",
+                "SELECT db_since,(SELECT count(*) FROM matches) FROM schema_version WHERE version=2",
                 [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )?;
             v = json!({
                 "plant_names": names::EXTENSION_PLANTS.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
-                "db_since": date, "schema_version": 1, "server_version": version(),
+                "db_since": date, "schema_version": super::db::CURRENT_SCHEMA_VERSION, "server_version": version(),
                 "current_config_hash": hash, "total_matches_all_time": count, "cached_at": now,
                 "collected_fields": [
                     "匿名对局及各关结果与时长", "模式、难度、关卡、开局席位与合作席位数",
@@ -98,38 +98,107 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
             v["top_killer_zombies"] = json!(items);
         }
         Endpoint::Hexes => {
-            // Offer counts include refreshes. Win rate counts each run only once.
+            // Direct picks and rewards share a carry set, but only choices are offers.
             let mut stmt = tx.prepare(
-                "SELECT hex_id, count(*), sum(was_picked),
-                        count(DISTINCT m.match_id) FILTER (WHERE was_picked=1),
-                        count(DISTINCT m.match_id) FILTER (WHERE was_picked=1 AND result='win'),
-                        CAST(round(avg(decision_ms) FILTER (WHERE was_picked=1)) AS INTEGER)
-                   FROM matches m JOIN match_hex_choices USING(match_id)
-                  WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2) AND hex_type='player'
-                  GROUP BY hex_id ORDER BY 2 DESC,1",
+                "WITH events AS (
+                    SELECT match_id,hex_id,tier,1 AS offered,was_picked AS picked,decision_ms
+                    FROM match_hex_choices WHERE hex_type='player'
+                    UNION ALL
+                    SELECT match_id,target_hex_id,target_tier,0,0,NULL FROM hex_transmutations
+                 )
+                 SELECT hex_id,tier,sum(offered),sum(picked),
+                    count(DISTINCT match_id) FILTER (WHERE picked OR NOT offered),
+                    count(DISTINCT match_id) FILTER (WHERE (picked OR NOT offered) AND result='win'),
+                    CAST(round(avg(decision_ms) FILTER (WHERE picked)) AS INTEGER),
+                    sum(1-offered),
+                    count(DISTINCT match_id) FILTER (WHERE NOT offered),
+                    count(DISTINCT match_id) FILTER (WHERE NOT offered AND result='win')
+                 FROM events JOIN matches USING(match_id)
+                 WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
+                 GROUP BY hex_id,tier ORDER BY 3 DESC,1,2",
             )?;
             let mut rows = stmt.query(args)?;
-            let mut filtered = 0;
             let mut items = vec![];
+            let mut tiers = super::db::TIERS.map(|tier| {
+                json!({
+                    "hex_id":names::key("transmutation",tier),"name":"质变","tier":tier,
+                    "is_transmutation":true,"offers":0,"picks":0,"pick_rate":0.0,
+                    "carry_matches":0,"carry_wins":0,"carry_win_rate":null
+                })
+            });
+            let mut outputs = vec![];
+            let (mut triggers, mut total, mut filtered) = (0i64, 0i64, 0);
+            let mut legacy = 0i64;
             while let Some(r) = rows.next()? {
-                let offers: i64 = r.get(1)?;
-                if offers < i64::from(q.min) {
-                    filtered += 1;
+                let id: String = r.get(0)?;
+                let offers: i64 = r.get(2)?;
+                let Some(tier) = r.get::<_, Option<String>>(1)? else {
+                    legacy += offers;
+                    continue;
+                };
+                let source = id == names::key("transmutation", &tier);
+                let base = if source {
+                    "transmutation"
+                } else {
+                    id.strip_suffix(&format!("_{tier}")).unwrap_or(&id)
+                };
+                let name = names::perk(base).map_or(base, |p| p.1);
+                let picks = r.get(3)?;
+                let held = r.get(4)?;
+                let wins = r.get(5)?;
+                let win_rate = (held > 0).then(|| rate(wins, held));
+                let item = json!({
+                    "hex_id":id,"tier":tier,"name":name,"is_transmutation":source,
+                    "offers":offers,"picks":picks,"pick_rate":rate(picks,offers),
+                    "carry_matches":held,"carry_wins":wins,"carry_win_rate":win_rate,
+                    "win_rate_when_picked":win_rate,"avg_decision_ms":r.get::<_,Option<i64>>(6)?
+                });
+                if source {
+                    triggers += picks;
+                    let idx = super::db::TIERS
+                        .iter()
+                        .position(|t| *t == tier)
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
+                    tiers[idx] = item;
                     continue;
                 }
-                let id: String = r.get(0)?;
-                let name = names::perk(&id).map_or(id.as_str(), |p| p.1);
-                let picks = r.get(2)?;
-                let held: i64 = r.get(3)?;
-                let wins = r.get(4)?;
-                items.push(json!({
-                    "hex_id": id, "name": name, "offers": offers, "picks": picks,
-                    "pick_rate": rate(picks,offers),
-                    "win_rate_when_picked": (held>0).then(||rate(wins,held)),
-                    "avg_decision_ms": r.get::<_,Option<i64>>(5)?
-                }));
+                let count: i64 = r.get(7)?;
+                if count > 0 {
+                    total += count;
+                    let matches = r.get(8)?;
+                    let wins = r.get(9)?;
+                    let output = json!({
+                        "hex_id":id,"tier":tier,"name":name,"is_transmutation":false,"count":count,
+                        "carry_matches":matches,"carry_wins":wins,"carry_win_rate":rate(wins,matches)
+                    });
+                    outputs.push((count, matches, wins, id.clone(), output));
+                }
+                if offers < i64::from(q.min) {
+                    filtered += 1;
+                } else {
+                    items.push(item);
+                }
             }
+            outputs.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| {
+                        (i128::from(b.2) * i128::from(a.1))
+                            .cmp(&(i128::from(a.2) * i128::from(b.1)))
+                    })
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+            let top: Vec<_> = outputs
+                .into_iter()
+                .take(10)
+                .map(|(n, _, _, _, mut item)| {
+                    item["share"] = json!(rate(n, total));
+                    item
+                })
+                .collect();
+            v["transmutation"] = json!({"total_triggers":triggers,"total_outputs":total,"by_tier":tiers,"top_outputs":top});
+            v["legacy_unclassified_offers"] = json!(legacy);
             v["min_offers"] = json!(q.min);
+            v["filtered_count"] = json!(filtered);
             v["filtered_low_sample_count"] = json!(filtered);
             v["items"] = json!(items);
         }
@@ -189,6 +258,7 @@ pub fn filter_hexes(base: &Value, min_offers: u32) -> std::sync::Arc<str> {
         filtered = (total - items.len()) as u64;
     }
     out["min_offers"] = json!(min_offers);
+    out["filtered_count"] = json!(filtered);
     out["filtered_low_sample_count"] = json!(filtered);
     out.to_string().into()
 }

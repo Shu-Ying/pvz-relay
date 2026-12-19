@@ -14,6 +14,7 @@ pub struct Choice {
     pub round: usize,
     pub enemy: bool,
     pub id: &'static str,
+    pub tier: u8,
     pub decision: Option<u64>,
 }
 #[derive(Default)]
@@ -39,6 +40,7 @@ pub struct MatchStatsEvent {
     pub seats: [Option<Seat>; 4],
     pub stages: Vec<Stage>,
     pub choices: Vec<Choice>,
+    pub outputs: Vec<(u8, u8, &'static str)>,
     pub mowers: Option<u32>,
     pub result: &'static str,
     drafts: HashMap<(usize, usize), Draft>,
@@ -58,6 +60,7 @@ impl MatchStatsEvent {
             seats: occupied.map(|b| b.then(Seat::default)),
             stages: vec![],
             choices: vec![],
+            outputs: vec![],
             mowers: None,
             result: "error",
             drafts: HashMap::new(),
@@ -74,6 +77,11 @@ impl MatchStatsEvent {
             killer: None,
         });
     }
+    pub fn output(&mut self, source: u8, target: u8, id: &str) {
+        if let Some((id, _)) = names::perk(id) {
+            self.outputs.push((source, target, id));
+        }
+    }
     // Only called on accepted revisions. A refresh changes exactly one slot.
     pub fn offer(
         &mut self,
@@ -82,6 +90,7 @@ impl MatchStatsEvent {
         slot: usize,
         options: &[&str],
         selected: Option<&str>,
+        tier: u8,
     ) {
         let enemy = seat == 4;
         let draft = self.drafts.entry((seat, slot)).or_insert_with(|| {
@@ -110,6 +119,7 @@ impl MatchStatsEvent {
                     stage: self.stages.len(),
                     round: draft.round,
                     enemy,
+                    tier,
                     id,
                     decision: None,
                 });

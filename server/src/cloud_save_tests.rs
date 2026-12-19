@@ -200,6 +200,7 @@ fn compare(r: &RoomState, restored: &RoomState) {
         );
         let m = restored.member(i + 1);
         assert_eq!(held(r.member(i + 1)), m.earned_augments);
+        assert!(m.earned_augments.iter().any(|h| h.id == "bottomless-pocket" && h.from_transmutation));
         assert_eq!(m.cloud.loadout.owned_seeds, [0, 1, 53, 75, 76, 77]);
         assert!(m.augments.is_empty() && m.cloud.loadout.transmutation_used && m.has_absolute_zero);
         assert_eq!(
@@ -466,4 +467,22 @@ fn summary_uses_physical_mower_slots() {
     cp.mutators.active_mutator_id = Some(COLUMN_LIKE_YOU_SEE_EM.into());
     let roof = cp.summary(&GameConfig::empty());
     assert_eq!((roof.mowers_remaining, roof.mowers_total), (4, 5));
+}
+
+#[test]
+fn legacy_held_augments_default_to_direct() {
+    let mut data = json!(sample().checkpoint);
+    let mut count = 0;
+    for seat in data["seats"].as_array_mut().unwrap() {
+        for held in seat["held_augments"].as_array_mut().unwrap() {
+            *held = json!([held["tier"], held["id"]]);
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+    let cp: RunCheckpoint = serde_json::from_value(data).unwrap();
+    cp.validate(&GameConfig::empty()).unwrap();
+    assert!(cp.seats.iter().flat_map(|s| &s.held_augments).all(|h| !h.from_transmutation));
+    let direct: HeldAugment = serde_json::from_str(r#"{"tier":2,"id":"haste"}"#).unwrap();
+    assert!(!direct.from_transmutation);
 }

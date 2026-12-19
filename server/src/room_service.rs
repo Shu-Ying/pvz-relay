@@ -51,7 +51,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "35";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "36";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -204,7 +204,7 @@ impl PlayerProgress {
     }
 }
 
-// Wire order is fixed by seed ID (53, 75, 76, 77, 78). Zero means unavailable.
+// Wire order is fixed by seed ID (53, 75, 76, 77, 78, 79). Zero means unavailable.
 pub(crate) const MAX_EXTENSIONS: usize = 64;
 type Extensions = Vec<u64>;
 
@@ -233,6 +233,7 @@ fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
         75 => extensions.get(1).copied().unwrap_or(0) != 0,
         76 => extensions.get(2).copied().unwrap_or(0) != 0,
         77 => extensions.get(3).copied().unwrap_or(0) != 0,
+        79 => extensions.get(5).copied().unwrap_or(0) != 0,
         78 => extensions.get(4).copied().unwrap_or(0) != 0,
         _ => seed <= 49,
     }
@@ -268,7 +269,7 @@ struct Member {
     loadout_preview: Option<String>,
     plant_preview: Option<(u8, Vec<u8>)>,
     augments: Vec<AugmentSlot>,
-    earned_augments: Vec<(u8, String)>,
+    earned_augments: Vec<HeldAugment>,
     enemy_hex_ready: bool,
     has_colony_resonance: bool,
     has_absolute_zero: bool,
@@ -289,12 +290,22 @@ struct AugmentSlot {
     draft: AugmentDraft,
 }
 
+// Serde also accepts legacy two-element sequences in checkpoints.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct HeldAugment {
+    tier: u8,
+    id: String,
+    #[serde(default)]
+    from_transmutation: bool,
+}
+
 impl AugmentSlot {
-    fn earned(&self) -> impl Iterator<Item = (u8, String)> + '_ {
+    fn earned(&self) -> impl Iterator<Item = HeldAugment> + '_ {
         let draft = &self.draft;
         let ordinary = draft.status == 1 && draft.selected != "transmutation" && draft.rewards.is_empty();
         ordinary.then(|| (self.tier, draft.selected.clone())).into_iter()
             .chain(draft.rewards.iter().filter(move |_| draft.status == 1).cloned())
+            .map(move |(tier, id)| HeldAugment { tier, id, from_transmutation: !ordinary })
     }
 }
 
@@ -1153,6 +1164,7 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
+                let reed_enabled = allowed_seed(extensions, 79) && self.game_config.int(&["lightning_reed", "draft_weight"], 100, 0, 10000) > 0;
                 let bonk_enabled = allowed_seed(extensions, 78) && self.game_config.int(&["bonkchoy", "draft_weight"], 100, 0, 10000) > 0;
                 let rock_enabled = extensions.get(3).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_peashooter", "draft_weight"], 100, 0, 10000) > 0;
                 let primal_enabled = extensions.get(2).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_sunflower", "draft_weight"], 100, 0, 10000) > 0;
@@ -1171,7 +1183,7 @@ impl RoomState {
                     let mut preview = Vec::with_capacity(seeds.len());
                     for seed in seeds {
                         let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
-                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled)) || preview.contains(&seed) {
+                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled) || (seed == 79 && reed_enabled)) || preview.contains(&seed) {
                             return Err("INVALID");
                         }
                         preview.push(seed);

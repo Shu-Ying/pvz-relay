@@ -11,18 +11,87 @@
       "offers": 12,
       "pick_rate": 0.6667,
       "picks": 8,
-      "win_rate_when_picked": 0.75
+      "win_rate_when_picked": 0.75,
+      "tier": "prismatic",
+      "is_transmutation": false,
+      "carry_matches": 8,
+      "carry_wins": 6,
+      "carry_win_rate": 0.75
     },
     {
       "avg_decision_ms": 3950,
-      "hex_id": "stats",
+      "hex_id": "stats_gold",
       "name": "数值",
       "offers": 12,
       "pick_rate": 0.3333,
       "picks": 4,
-      "win_rate_when_picked": 0.0
+      "win_rate_when_picked": 0.0,
+      "tier": "gold",
+      "is_transmutation": false,
+      "carry_matches": 4,
+      "carry_wins": 0,
+      "carry_win_rate": 0.0
     }
   ],
   "min_offers": 10,
-  "window_days": 7
+  "window_days": 7,
+  "filtered_count": 1,
+  "legacy_unclassified_offers": 0,
+  "transmutation": {
+    "total_triggers": 1,
+    "total_outputs": 1,
+    "by_tier": [
+      {
+        "hex_id": "transmute_silver",
+        "tier": "silver",
+        "name": "质变",
+        "is_transmutation": true,
+        "offers": 2,
+        "picks": 1,
+        "pick_rate": 0.5,
+        "carry_matches": 1,
+        "carry_wins": 1,
+        "carry_win_rate": 1.0,
+        "avg_decision_ms": 920,
+        "win_rate_when_picked": 1.0
+      },
+      {
+        "hex_id": "transmute_gold",
+        "tier": "gold",
+        "name": "质变",
+        "is_transmutation": true,
+        "offers": 0,
+        "picks": 0,
+        "pick_rate": 0.0,
+        "carry_matches": 0,
+        "carry_wins": 0,
+        "carry_win_rate": null
+      },
+      {
+        "hex_id": "transmute_prismatic",
+        "tier": "prismatic",
+        "name": "质变",
+        "is_transmutation": true,
+        "offers": 0,
+        "picks": 0,
+        "pick_rate": 0.0,
+        "carry_matches": 0,
+        "carry_wins": 0,
+        "carry_win_rate": null
+      }
+    ],
+    "top_outputs": [
+      {
+        "hex_id": "critical-rhythm",
+        "tier": "gold",
+        "name": "暴击律动",
+        "is_transmutation": false,
+        "count": 1,
+        "share": 1.0,
+        "carry_matches": 1,
+        "carry_wins": 1,
+        "carry_win_rate": 1.0
+      }
+    ]
+  }
 }

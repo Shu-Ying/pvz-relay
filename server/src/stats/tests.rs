@@ -9,17 +9,25 @@ fn sample(result: &'static str, hash: &str, age: i64) -> Box<MatchStatsEvent> {
     let t = Instant::now();
     let mut e = MatchStatsEvent::new(t, hash, 1, 0, [true, true, false, false]);
     e.stage(t, "day");
-    e.offer(t, 0, 1, &["stats", "haste", "unregistered"], None);
-    e.offer(t, 0, 1, &["stats", "production", "unregistered"], None);
+    e.offer(t, 0, 1, &["stats", "haste", "unregistered"], None, 2);
+    e.offer(t, 0, 1, &["stats", "production", "unregistered"], None, 2);
     e.offer(
         t + Duration::from_secs(3),
         0,
         1,
         &["stats", "production", "unregistered"],
         Some("stats"),
+        2,
     );
     if result == "win" {
-        e.offer(t + Duration::from_secs(1), 1, 1, &["stats"], Some("stats"));
+        e.offer(
+            t + Duration::from_secs(1),
+            1,
+            1,
+            &["stats"],
+            Some("stats"),
+            2,
+        );
     }
     e.end_stage(t + Duration::from_secs(50), "win", None);
     e.stage(t + Duration::from_secs(50), "night");
@@ -195,8 +203,16 @@ fn cache_expiry_and_dimension_isolation() {
     assert_eq!(filtered["min_offers"], 3);
     assert_eq!(filtered["filtered_low_sample_count"], 1);
     assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
-    assert!(cache.get(&(Endpoint::Hexes, Some(7), true, "abcd1235".into())).is_none());
-    assert!(cache.get(&(Endpoint::Hexes, Some(30), true, "abcd1234".into())).is_none());
+    assert!(
+        cache
+            .get(&(Endpoint::Hexes, Some(7), true, "abcd1235".into()))
+            .is_none()
+    );
+    assert!(
+        cache
+            .get(&(Endpoint::Hexes, Some(30), true, "abcd1234".into()))
+            .is_none()
+    );
     cache.0.lock().unwrap().get_mut(&key).unwrap().0 -= Duration::from_secs(61);
     assert!(cache.get(&key).is_none());
 }
@@ -209,9 +225,137 @@ fn every_configured_perk_has_a_stats_name() {
     ] {
         let root: serde_json::Value = serde_json::from_str(config).unwrap();
         for id in root["perks"].as_object().unwrap().keys() {
-            let (canonical, name) = names::perk(id).unwrap_or_else(|| panic!("missing stats name for {id}"));
+            let (canonical, name) =
+                names::perk(id).unwrap_or_else(|| panic!("missing stats name for {id}"));
             assert_eq!(canonical, id.as_str());
             assert!(!name.trim().is_empty(), "empty stats name for {id}");
         }
     }
+}
+
+#[test]
+fn migrate_real_v1_and_reopen() {
+    let path = path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(include_str!("schema.sql")).unwrap();
+    c.execute_batch("UPDATE schema_version SET db_since='2024-01-01';
+        INSERT INTO matches(match_id,started_at,ended_at,duration_sec,server_version,config_hash,mode,level_id,player_count,difficulty,coop_count,result)
+        VALUES('legacy',1,101,100,'old','12345678','relay_roguelike','day',1,1,0,'win');
+        INSERT INTO match_hex_choices(match_id,stage,stage_index,hex_type,hex_id,was_picked,decision_ms)
+        VALUES('legacy',1,1,'player','haste',1,500),('legacy',1,1,'player','critical-rhythm',0,NULL);").unwrap();
+    drop(c);
+    for _ in 0..2 {
+        let mut c = db::open(&path).unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM schema_version WHERE version=2 AND db_since='2024-01-01'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        let n:i64=c.query_row("SELECT count(*) FROM matches JOIN match_hex_choices USING(match_id)
+            WHERE match_id='legacy' AND result='win' AND duration_sec=100 AND
+            ((hex_id='haste' AND was_picked=1 AND decision_ms=500 AND tier IS NULL)
+            OR (hex_id='critical-rhythm' AND was_picked=0 AND decision_ms IS NULL AND tier='gold'))",[],|r|r.get(0)).unwrap();
+        assert_eq!(n, 2);
+        let v = queries::run(
+            &mut c,
+            Query {
+                min: 0,
+                days: None,
+                ..query(Endpoint::Hexes)
+            },
+            "12345678",
+            101,
+        )
+        .unwrap();
+        assert_eq!(v["legacy_unclassified_offers"], 1);
+        assert_eq!(v["items"][0]["offers"], 1);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn transmutation_outputs_are_carries_only() {
+    let mut c = db::open(Path::new(":memory:")).unwrap();
+    let q = Query {
+        min: 0,
+        ..query(Endpoint::Hexes)
+    };
+    let hash = "12345678";
+    let empty = queries::run(&mut c, q, hash, unix()).unwrap();
+    let t = &empty["transmutation"];
+    assert_eq!(t["total_triggers"], 0);
+    assert_eq!(t["total_outputs"], 0);
+    assert_eq!(t["top_outputs"], serde_json::json!([]));
+    let now = Instant::now();
+    for (cfg, age) in [(hash, 0), ("other", 0), (hash, 9 * 86400)] {
+        let mut e = MatchStatsEvent::new(now, cfg, 1, 0, [true, true, false, false]);
+        e.stage(now, "day");
+        for tier in 1..=3 {
+            e.offer(now, 0, usize::from(tier), &["haste"], Some("haste"), tier);
+        }
+        e.offer(now, 0, 4, &["transmutation"], Some("transmutation"), 3);
+        e.output(3, 2, "haste");
+        e.output(3, 2, "critical-rhythm");
+        e.offer(now, 1, 1, &["transmutation"], Some("transmutation"), 1);
+        e.output(1, 2, "haste");
+        e.finish(now, "win", None);
+        e.ended -= age;
+        db::write(&mut c, &e).unwrap();
+    }
+    let v = queries::run(&mut c, q, hash, unix()).unwrap();
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert!(items.iter().all(|x| x["is_transmutation"] == false));
+    for tier in db::TIERS {
+        let h = items
+            .iter()
+            .find(|x| x["hex_id"] == format!("haste_{tier}"))
+            .unwrap();
+        assert_eq!(h["name"], "急速");
+        for k in ["offers", "picks", "carry_matches", "carry_wins"] {
+            assert_eq!(h[k], 1);
+        }
+    }
+    let output = items
+        .iter()
+        .find(|x| x["hex_id"] == "critical-rhythm")
+        .unwrap();
+    assert_eq!(output["offers"], 0);
+    assert_eq!(output["picks"], 0);
+    assert_eq!(output["carry_wins"], 1);
+    let t = &v["transmutation"];
+    assert_eq!(t["total_triggers"], 2);
+    assert_eq!(t["total_outputs"], 3);
+    for (i, tier) in db::TIERS.iter().enumerate() {
+        let h = &t["by_tier"][i];
+        assert_eq!(h["tier"], *tier);
+        assert_eq!(h["is_transmutation"], true);
+        for k in ["offers", "picks", "carry_matches", "carry_wins"] {
+            assert_eq!(h[k], i64::from(i != 1));
+        }
+    }
+    let top = &t["top_outputs"][0];
+    assert_eq!(top["hex_id"], "haste_gold");
+    assert_eq!(top["count"], 2);
+    assert_eq!(top["share"], 0.6667);
+    assert_eq!(top["carry_matches"], 1);
+    assert_eq!(top["carry_wins"], 1);
+    let filtered: serde_json::Value = serde_json::from_str(&queries::filter_hexes(&v, 2)).unwrap();
+    assert_eq!(filtered["filtered_count"], 4);
+    assert_eq!(&filtered["transmutation"], t);
+    let all = queries::run(
+        &mut c,
+        Query {
+            current: false,
+            ..q
+        },
+        hash,
+        unix(),
+    )
+    .unwrap();
+    assert_eq!(all["transmutation"]["total_outputs"], 6);
 }

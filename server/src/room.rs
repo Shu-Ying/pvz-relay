@@ -45,7 +45,7 @@ pub struct GiftCard {
 }
 
 pub(crate) fn is_imitater_target(seed: u8) -> bool {
-    matches!(seed, 0..=47 | 53 | 75..=78)
+    matches!(seed, 0..=47 | 53 | 75..=79)
 }
 
 impl GiftCard {
@@ -156,7 +156,7 @@ impl ElementReactions {
             .all(|(&value, max)| value <= max)
             && self.shock_cd_ticks <= 6000
             && self.pyro_accumulator <= 99
-            && matches!(self.pyro_source, -1..=48 | 53 | 75 | 76 | 77 | 78)
+            && matches!(self.pyro_source, -1..=48 | 53 | 75..=79)
             && (self.pyro_owner == -1 || (1..=4).contains(&self.pyro_owner))
             && (self.has_pyro_dot()
                 || (self.pyro_accumulator == 0 && self.pyro_source == -1 && self.pyro_owner == -1))
@@ -381,7 +381,7 @@ impl ElementState {
             || self.gauge_bp > 10_000
             || self.decay_ticks > 200
             || self.poison_extended_ticks > MAX_POISON_EXTENSION
-            || !matches!(self.trigger_plant, -1..=48 | 53 | 75 | 76 | 77 | 78)
+            || !matches!(self.trigger_plant, -1..=48 | 53 | 75..=79)
             || self.owner != -1
                 && (self.owner < 1
                     || self.owner > 4

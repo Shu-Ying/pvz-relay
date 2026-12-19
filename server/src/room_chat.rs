@@ -151,16 +151,50 @@ fn valid_id(id: &str) -> bool {
 fn reject(reason: &str, ms: u128) -> String {
     format!("CHAT_REJECTED {reason} {ms}\n")
 }
+// Member names are validated UTF-8 hex. Keep the label a single wire token.
+fn nickname(hex: &str) -> String {
+    let bytes = hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|p| Some(hex_nibble(p[0]).ok()? * 16 + hex_nibble(p[1]).ok()?))
+        .collect::<Vec<_>>();
+    let name: String = String::from_utf8_lossy(&bytes)
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' |
+            '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+        .collect();
+    // The role suffix keeps the token nonempty. Each client localizes a missing name.
+    name.trim().replace(char::is_whitespace, "\u{a0}")
+}
+
 impl RoomState {
     pub(super) fn chat_identity(&self, c: u64) -> Option<(u64, String)> {
         if let Some(s) = self.partner_connection_seat(c) {
-            return Some((self.member(s).partner.as_ref()?.id, format!("{s}-2P")));
+            let partner = self.member(s).partner.as_ref()?;
+            return Some((
+                partner.id,
+                format!("{}(座位{s}·2P)", nickname(&partner.name)),
+            ));
         }
         if let Some(i) = self.observer_connection(c) {
-            return Some((self.observers[i].as_ref()?.id, format!("V{}", i + 1)));
+            let viewer = self.observers[i].as_ref()?;
+            return Some((
+                viewer.id,
+                format!("{}(观战{})", nickname(&viewer.name), i + 1),
+            ));
         }
         let s = self.connection_seat(c)?;
-        Some((self.member(s).id, format!("{s}-1P")))
+        let member = self.member(s);
+        let role = if member.partner.is_some() { "·1P" } else { "" };
+        Some((
+            member.id,
+            format!("{}(座位{s}{role})", nickname(&member.name)),
+        ))
     }
     pub(super) fn append_chat(&mut self, c: u64, out: &mut String) {
         let Some(cursor) = self.chat.cursors.get_mut(&c) else {
@@ -201,7 +235,9 @@ impl RoomState {
             ["CHAT", "text", hex] if validate_hex(hex, 192, false).is_ok() => {
                 let bytes = hex
                     .as_bytes()
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|p| hex_nibble(p[0]).unwrap() * 16 + hex_nibble(p[1]).unwrap())
                     .collect::<Vec<_>>();
                 let text = std::str::from_utf8(&bytes).unwrap();
@@ -279,4 +315,10 @@ fn dictionary() {
     for bad in ["", "A", "-", "中文", &"x".repeat(33)] {
         assert!(!valid_id(bad))
     }
+}
+
+#[test]
+fn clean_names() {
+    assert_eq!(nickname("20e2808b0920"), "");
+    assert_eq!(nickname("2041204220"), "A\u{a0}B");
 }

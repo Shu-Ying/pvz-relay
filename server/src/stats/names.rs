@@ -1,3 +1,12 @@
+pub fn key(id: &str, tier: &str) -> String {
+    match id {
+        "transmutation" => format!("transmute_{tier}"),
+        "stats" | "production" | "haste" | "intensity" | "reserve" | "slot-machine"
+        | "double_magazine" => format!("{id}_{tier}"),
+        _ => id.to_owned(),
+    }
+}
+
 pub fn perk(id: &str) -> Option<(&'static str, &'static str)> {
     Some(match id {
         "family-pea-burn" => ("family-pea-burn", "豌豆家族·灼烧"),
@@ -118,4 +127,11 @@ pub const ZOMBIES: [(&str, &str); 33] = [
     ("redeye_gargantuar", "红眼巨人僵尸"),
 ];
 
-pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[("bloomerang", "回旋镖射手"), ("iceberg_lettuce", "冰山莴苣"), ("primal_sunflower", "原始向日葵"), ("primal_peashooter", "原始豌豆射手"), ("bonkchoy", "菜问")];
+pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[
+    ("bloomerang", "回旋镖射手"),
+    ("iceberg_lettuce", "冰山莴苣"),
+    ("primal_sunflower", "原始向日葵"),
+    ("primal_peashooter", "原始豌豆射手"),
+    ("bonkchoy", "菜问"),
+    ("lightning_reed", "闪电芦苇"),
+];

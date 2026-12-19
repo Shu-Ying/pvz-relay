@@ -56,7 +56,7 @@ struct SavedSeat {
     claimed_level: usize,
     #[serde(flatten)]
     build: Loadout,
-    held_augments: Vec<(u8, String)>,
+    held_augments: Vec<HeldAugment>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedResultRow {
@@ -123,7 +123,7 @@ struct SavedSeatSummary {
     level: usize,
     card_slot_limit: u8,
     unlocked_plant_count: usize,
-    core_hexes: Vec<(u8, String)>,
+    core_hexes: Vec<HeldAugment>,
 }
 #[derive(Serialize)]
 struct MissingExtensionInfo {
@@ -230,7 +230,7 @@ fn nickname(m: &Member) -> String {
         .collect::<Vec<_>>();
     String::from_utf8_lossy(&bytes).into_owned()
 }
-fn held(m: &Member) -> Vec<(u8, String)> {
+fn held(m: &Member) -> Vec<HeldAugment> {
     m.earned_augments
         .iter()
         .cloned()
@@ -249,14 +249,14 @@ impl Loadout {
         &self,
         extensions: &[u64],
         level: usize,
-        aug: &[(u8, String)],
+        aug: &[HeldAugment],
         mode: Option<&str>,
     ) -> bool {
         let base = (5 + level).min(10) as u8;
         // Relay variants keep the normal chooser (including vase_drop and column mode).
         let pocket = aug
             .iter()
-            .any(|(tier, id)| *tier == 3 && id == "bottomless-pocket");
+            .any(|h| h.tier == 3 && h.id == "bottomless-pocket");
         let usable = mode.is_none_or(valid_id);
         self.base_seed_slots == base
             && self.bonus_slot_index
@@ -266,7 +266,7 @@ impl Loadout {
                     -1
                 }
             && !self.owned_seeds.is_empty()
-            && self.owned_seeds.len() <= 54
+            && self.owned_seeds.len() <= 55
             && self.owned_seeds.iter().collect::<HashSet<_>>().len() == self.owned_seeds.len()
             && self
                 .owned_seeds
@@ -358,7 +358,7 @@ impl RunCheckpoint {
                 || s.held_augments.len() > 256
                 || s.held_augments
                     .iter()
-                    .any(|(tier, id)| !(1..=3).contains(tier) || !valid_id(id))
+                    .any(|h| !(1..=3).contains(&h.tier) || !valid_id(&h.id))
                 || s.last_avatar_id >= 5
                 || s.last_nickname.len() > MAX_NAME_BYTES
                 || s.coop_partner_nickname
@@ -429,7 +429,7 @@ impl RunCheckpoint {
                 .iter()
                 .map(|s| {
                     let mut core_hexes = s.held_augments.clone();
-                    core_hexes.sort_by_key(|v| std::cmp::Reverse(v.0));
+                    core_hexes.sort_by_key(|v| std::cmp::Reverse(v.tier));
                     SavedSeatSummary {
                         seat_id: s.seat_index + 1,
                         last_nickname: s.last_nickname.clone(),
@@ -958,7 +958,7 @@ impl RoomState {
             m.picked = false;
             m.enemy_hex_ready = true;
             m.notice = None;
-            let has = |t, id: &str| m.earned_augments.iter().any(|(q, v)| *q == t && v == id);
+            let has = |t, id: &str| m.earned_augments.iter().any(|h| h.tier == t && h.id == id);
             m.has_colony_resonance = has(2, COLONY_RESONANCE_AUGMENT);
             m.has_absolute_zero = has(2, ABSOLUTE_ZERO_AUGMENT);
             m.has_glacial_epoch = has(3, GLACIAL_EPOCH_AUGMENT);

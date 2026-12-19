@@ -157,14 +157,48 @@ def stage_primal_pea(source, folder):
             stage_wave(path, folder / "sounds", name)
 
 
+def stage_reed_bolts(work, dest):
+    # Atlas coordinates are physical pixels, not PAM logical dimensions.
+    rects = (
+        (185, 645, 190, 55), (1, 361, 191, 82), (1, 445, 190, 81), (1, 770, 191, 49),
+        (193, 488, 190, 81), (275, 165, 190, 106), (1, 121, 272, 118), (1, 241, 272, 118),
+    )
+    if not (dest / "LightningReed.reanim").is_file():
+        raise ValueError("Missing Lightning Reed in base pak")
+    output = work / "bolt_fx_2x"
+    output.mkdir(exist_ok=True)
+    with Image.open(work / "PLANTLIGHTNINGREED_1536_00.png") as atlas:
+        if atlas.mode != "RGBA" or atlas.size != (512, 1024):
+            raise ValueError("Expected 512x1024 RGBA atlas")
+        for i, (x, y, w, h) in enumerate(rects):
+            name = f"lr_{'ult_' if i >= 4 else ''}bolt_{i % 4 + 1}.png"
+            tile = atlas.crop((x, y, x + w, y + h))
+            box = tile.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+            if not box:
+                raise ValueError(f"Empty bolt: {name}")
+            left, top, right, bottom = box
+            # Pillow's right and bottom are exclusive. Round out to the
+            # even canvas required by ImageLib::ExtensionImage, never resize.
+            left, right = max(0, left - 2), min(w, right + 1)
+            height = 2 * ((bottom - top) // 2) + 8
+            width = right - left
+            canvas = Image.new("RGBA", (width + width % 2, height))
+            canvas.paste(tile.crop((left, 0, right, h)), (0, (height - top - bottom + 1) // 2))
+            canvas.save(output / name)
+            shutil.copyfile(output / name, dest / name)
+            print(name, canvas.size)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
+    parser.add_argument("--reed-bolts", action="store_true", help="Refresh only the eight bolts from the Lightning Reed atlas")
     parser.add_argument("--sounds", type=Path, help="Directory containing hit_1..2 and throw_1..3 WAVs")
     parser.add_argument("--iceberg", type=Path, help="Iceberg Lettuce conversion output")
     parser.add_argument("--freeze", type=Path, help="Override the source freeze WAV")
     parser.add_argument("--primal", type=Path, help="Primal Sunflower conversion output")
     parser.add_argument("--primal-pea", type=Path, help="Primal Peashooter conversion output")
+    parser.add_argument("--lightning-reed", type=Path, help="Pre-scaled Lightning Reed conversion (requires --base-pak)")
     parser.add_argument("--bonkchoy", type=Path, help="Bonk Choy multi-action output (requires --base-pak)")
     parser.add_argument("--base-pak", type=Path, help="Replace the selected unit in an existing extension pak")
     parser.add_argument("--runtime-dir", type=Path, help="Copy only to this runtime instead of Release and local resource folders")
@@ -173,6 +207,10 @@ if __name__ == "__main__":
     work = args.source.resolve()
     if work.is_relative_to(repo):
         parser.error("Use an external conversion directory")
+    if args.reed_bolts and (not args.base_pak or args.lightning_reed or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
+        parser.error("--reed-bolts requires --base-pak and one target only")
+    if args.lightning_reed and (not args.base_pak or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
+        parser.error("--lightning-reed requires a complete --base-pak and one target only")
     if args.bonkchoy and (not args.base_pak or args.primal or args.primal_pea or args.iceberg):
         parser.error("--bonkchoy requires a complete --base-pak and one target only")
     output = work / "ext_plants.pak"
@@ -185,11 +223,23 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         folder = Path(tmp) / "ext_plants/bloomerang"
         primal = args.primal or work.parent.parent / "primalsunflower/out"
-        if args.base_pak:
+        if args.reed_bolts:
+            retain_assets(args.base_pak, Path(tmp), "")
+            stage_reed_bolts(work, folder.parent / "lightningreed")
+        elif args.base_pak:
             if args.primal_pea and args.primal:
                 parser.error("Choose one unit per incremental update")
             replace = "bonkchoy" if args.bonkchoy else "primalpeashooter" if args.primal_pea else "primalsunflower"
+            if args.lightning_reed:
+                replace = "lightningreed"
             retain_assets(args.base_pak, Path(tmp), replace)
+            if args.lightning_reed:
+                dest = folder.parent / replace
+                stage(args.lightning_reed, dest, ("LightningReed",), 60, 30, 1.0)
+                if (args.lightning_reed.parent / "PLANTLIGHTNINGREED_1536_00.png").exists():
+                    stage_reed_bolts(args.lightning_reed.parent, dest)
+                for name in ("shoot_1.wav", "shoot_2.wav", "shoot_3.wav"):
+                    stage_wave(args.lightning_reed.parent / "sounds_selected" / name, dest / "sounds", name)
             if args.bonkchoy:
                 dest = folder.parent / replace
                 stage(args.bonkchoy, dest, ("BonkChoy",), 30, 10, 0.80, (
@@ -203,7 +253,7 @@ if __name__ == "__main__":
         pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
         if args.primal_pea or (not args.base_pak and pea.is_dir()):
             stage_primal_pea(pea, folder.parent / "primalpeashooter")
-        if (args.base_pak and not args.primal_pea and not args.bonkchoy) or (not args.base_pak and (args.primal or primal.is_dir())):
+        if (args.base_pak and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
             stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
         if not args.base_pak and (args.iceberg or iceberg.is_dir()):

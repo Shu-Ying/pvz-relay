@@ -2,6 +2,12 @@ use super::{MatchStatsEvent, version};
 use rusqlite::{Connection, OpenFlags, Result, params};
 use std::path::Path;
 
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const TIERS: [&str; 3] = ["silver", "gold", "prismatic"];
+fn tier(q: u8) -> &'static str {
+    TIERS[usize::from(q) - 1]
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     let mut c = Connection::open(path)?;
     c.execute_batch("PRAGMA busy_timeout=3000;PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;")?;
@@ -11,16 +17,34 @@ pub fn open(path: &Path) -> Result<Connection> {
         [],
         |r| r.get(0),
     )?;
-    if exists
-        && tx.query_row(
+    let version = if exists {
+        tx.query_row(
             "SELECT coalesce(max(version),0) FROM schema_version",
             [],
             |r| r.get::<_, i64>(0),
-        )? > 1
-    {
-        return Err(rusqlite::Error::InvalidQuery);
+        )?
+    } else {
+        tx.execute_batch(include_str!("schema.sql"))?;
+        1
+    };
+    match version {
+        1 => {
+            let has_tier: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('match_hex_choices') WHERE name='tier')",
+                [], |r| r.get(0),
+            )?;
+            if !has_tier {
+                tx.execute_batch("ALTER TABLE match_hex_choices ADD COLUMN tier TEXT CHECK(tier IN ('silver','gold','prismatic'))")?;
+            }
+            tx.execute_batch(include_str!("v2.sql"))?;
+            tx.execute(
+                "UPDATE schema_version SET version=? WHERE version=1",
+                [CURRENT_SCHEMA_VERSION],
+            )?;
+        }
+        CURRENT_SCHEMA_VERSION => (),
+        _ => return Err(rusqlite::Error::InvalidQuery),
     }
-    tx.execute_batch(include_str!("schema.sql"))?;
     tx.commit()?;
     Ok(c)
 }
@@ -53,8 +77,8 @@ pub fn write(c: &mut Connection, e: &MatchStatsEvent) -> Result<()> {
     }
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO match_hex_choices(match_id,stage,stage_index,hex_type,hex_id,was_picked,decision_ms)
-             VALUES(?,?,?,?,?,?,?)"
+            "INSERT INTO match_hex_choices(match_id,stage,stage_index,hex_type,hex_id,was_picked,decision_ms,tier)
+             VALUES(?,?,?,?,?,?,?,?)"
         )?;
         for h in &e.choices {
             stmt.execute(params![
@@ -62,11 +86,20 @@ pub fn write(c: &mut Connection, e: &MatchStatsEvent) -> Result<()> {
                 h.round,
                 h.stage,
                 if h.enemy { "enemy" } else { "player" },
-                h.id,
+                if h.enemy {
+                    h.id.to_owned()
+                } else {
+                    super::names::key(h.id, tier(h.tier))
+                },
                 h.decision.is_some(),
-                h.decision
+                h.decision,
+                (!h.enemy).then(|| tier(h.tier))
             ])?;
         }
+    }
+    for &(source, target, perk) in &e.outputs {
+        tx.execute("INSERT INTO hex_transmutations(match_id,source_hex_id,source_tier,target_hex_id,target_tier) VALUES(?,?,?,?,?)",
+            params![id,super::names::key("transmutation",tier(source)),tier(source),super::names::key(perk,tier(target)),tier(target)])?;
     }
     for (i, s) in e.seats.iter().enumerate() {
         if let Some(s) = s {

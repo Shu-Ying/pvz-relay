@@ -392,7 +392,7 @@ pub unsafe extern "C" fn pvz_online_loadout_ready(
     let Ok(id) = (unsafe { text_from_c(run) }) else {
         return false;
     };
-    if !valid_uid(id) || seeds.is_null() || !(1..=54).contains(&count) {
+    if !valid_uid(id) || seeds.is_null() || !(1..=55).contains(&count) {
         return false;
     }
     let csv = unsafe { std::slice::from_raw_parts(seeds, count) }
@@ -458,10 +458,10 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             .unwrap();
         let msg = socket.next().await.unwrap().unwrap();
         let hello: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        assert_eq!(hello["protocol_version"], 31);
+        assert_eq!(hello["protocol_version"], 32);
         socket
             .send(Message::Text(
-                serde_json::json!({"type":"hello","protocol_version":31,"join_resume_token":true})
+                serde_json::json!({"type":"hello","protocol_version":32,"join_resume_token":true})
                     .to_string()
                     .into(),
             ))

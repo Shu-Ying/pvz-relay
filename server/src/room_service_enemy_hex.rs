@@ -181,7 +181,7 @@ impl RoomState {
             let candidates: [&'static str; 2] = pool[..2].try_into().expect("two candidates per node");
             #[cfg(feature = "online-server")]
             if let Some(stats) = &mut self.stats {
-                stats.offer(now, 4, 0, &candidates, None);
+                stats.offer(now, 4, 0, &candidates, None, 0);
             }
             run.enemy_hex_vote = Some(EnemyHexVote {
                 tier,
@@ -215,7 +215,7 @@ impl RoomState {
         let id = vote.candidates[selected];
         #[cfg(feature = "online-server")]
         if let Some(stats) = &mut self.stats {
-            stats.offer(now, 4, 0, &vote.candidates, Some(id));
+            stats.offer(now, 4, 0, &vote.candidates, Some(id), 0);
         }
         run.active_enemy_hexes.push(id);
         if id == "steel_reinforcement" {

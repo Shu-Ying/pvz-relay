@@ -197,7 +197,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 31);
+    assert_eq!(VERSION, 32);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -747,6 +747,32 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
+    assert_eq!(VERSION, 32);
+    let mut partner = Peer::authenticated(&url).await;
+    let mut other = Peer::authenticated(&url).await;
+    assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");
+    for peer in [&mut host2, &mut partner] {
+        peer.command("COOP_CAP 1 2").await;
+    }
+    let roster = host2.command("SYNC").await;
+    let id = |seat: usize| roster.lines().find_map(|line| {
+        line.strip_prefix(&format!("MEMBER {seat} ")).and_then(|tail| tail.split_ascii_whitespace().next())
+    }).unwrap();
+    assert_eq!(host2.command(&format!("COOP_INVITE 2 {}", id(2))).await, "OK\n");
+    assert_eq!(partner.command(&format!("COOP_REPLY 1 {}", id(1))).await, "OK\n");
+    let mut req = join(&room2, "other-2", "-");
+    req["watch"] = json!(true);
+    assert_eq!(other.request(req).await["type"], "joined");
+    for peer in [&mut host2, &mut partner, &mut watcher, &mut other] {
+        peer.command("CHAT SYNC").await;
+    }
+    assert_eq!(watcher.command("CHAT text 6869").await, "CHAT_OK text\n");
+    assert_eq!(watcher.command("CHAT emoji wave").await, "CHAT_OK emoji\n");
+    assert!(watcher.command("CHAT emoji wave").await.starts_with("CHAT_REJECTED EMOJI "));
+    for peer in [&mut host2, &mut partner, &mut watcher, &mut other] {
+        let sync = peer.command("SYNC").await;
+        assert!(sync.contains("W(观战1) text 6869") && sync.contains("W(观战1) emoji wave"));
+    }
 
     assert_eq!(host2.command("CONFIG 2 1 0 4e -").await, "OK\n");
 

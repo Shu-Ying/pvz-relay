@@ -181,6 +181,7 @@ def prepare(source, ttf, output, refresh=False):
                 raise ValueError(f"unexpected font resource name: {name}")
             original = read_entry(f"data/{name}", "cp1252")
             write_font(data / name, original, ttf, characters)
+    shutil.copyfile(ttf, data / "zh-CN-font.ttf")
     return len(font_names), len(characters)
 
 

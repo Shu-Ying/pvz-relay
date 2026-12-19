@@ -17,7 +17,7 @@
     "聊天记录、房间标识与密码"
   ],
   "purpose": "仅用于关卡难度、海克斯与植物平衡性优化，数据通过群机器人公开透明展示。",
-  "schema_version": 1,
+  "schema_version": 2,
   "server_version": "0.1.0",
   "total_matches_all_time": 13
 }

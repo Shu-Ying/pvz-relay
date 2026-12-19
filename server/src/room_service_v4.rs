@@ -13,15 +13,15 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return Some(Vec::new());
         }
         let seeds: Vec<u8> = text.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
-        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75 | 76 | 77 | 78))).then_some(seeds)
+        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75..=79))).then_some(seeds)
     }
     let capacity: usize = slots.parse().ok()?;
-    if !(1..=11).contains(&capacity) || pool.len() > 162 || picked.len() > capacity * 6 - 1 {
+    if !(1..=11).contains(&capacity) || pool.len() > 165 || picked.len() > capacity * 6 - 1 {
         return None;
     }
-    let plants = seed_list(pool, 54)?;
+    let plants = seed_list(pool, 55)?;
     let cards = seed_list(picked, capacity * 2)?;
-    let mut owned = [false; 79];
+    let mut owned = [false; 80];
     for plant in plants {
         if plant == 49 { return None; }
         let flag = owned.get_mut(plant as usize)?;
@@ -29,7 +29,7 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return None;
         }
     }
-    let mut selected = [false; 79];
+    let mut selected = [false; 80];
     if cards.len() % 2 != 0 {
         return None;
     }
@@ -193,10 +193,10 @@ impl<'a> RoomCommand<'a> {
 
 fn append_held_augments(reply: &mut String, match_id: u64, member: &super::Member) {
     write!(reply, "HELD_AUGMENTS {match_id} {}", member.id).expect("string writer");
-    for (quality, id) in member.earned_augments.iter().cloned()
+    for h in member.earned_augments.iter().cloned()
         .chain(member.augments.iter().flat_map(|slot| slot.earned()))
     {
-        write!(reply, " {quality}:{id}").expect("string writer");
+        write!(reply, " {}:{}:{}", h.tier, u8::from(h.from_transmutation), h.id).expect("string writer");
     }
     reply.push('\n');
 }
@@ -374,10 +374,10 @@ impl RoomState {
             .chain(member.augments.iter().enumerate()
                 .filter(|(index, _)| index + 1 != round)
                 .flat_map(|(_, slot)| slot.earned()));
-        let has_bottomless_pocket = held_augments().any(|(_, id)| id == "bottomless-pocket");
+        let has_bottomless_pocket = held_augments().any(|h| h.id == "bottomless-pocket");
         let reserve_qualities = held_augments()
-            .filter(|(_, id)| id == "reserve")
-            .fold(0u8, |mask, (quality, _)| mask | (1 << quality));
+            .filter(|h| h.id == "reserve")
+            .fold(0u8, |mask, h| mask | (1 << h.tier));
         let Some(slot) = round
             .checked_sub(1)
             .and_then(|idx| self.member_mut(seat).augments.get_mut(idx))
@@ -495,8 +495,13 @@ impl RoomState {
             *old = update;
         }
         #[cfg(feature = "online-server")]
+        let outputs = self.member(seat).augments[round - 1].draft.rewards.clone();
+        #[cfg(feature = "online-server")]
         if let Some(stats) = &mut self.stats {
-            stats.offer(_now, seat - 1, round, candidates, (status == 1).then_some(*selected));
+            stats.offer(_now, seat - 1, round, candidates, (status == 1).then_some(*selected), tier);
+            for (quality, id) in &outputs {
+                stats.output(tier, *quality, id);
+            }
         }
         Ok(())
     }
