@@ -127,6 +127,9 @@ impl Rooms {
         state.coop_enabled = self.coop_enabled;
         state.cloud.binding = creation.binding;
         state.admit_online(connection, RoomAdmission::Host(host), creation.uid, now)?;
+        if creation.qq_avatar.is_some() {
+            state.set_connection_qq_avatar(connection, creation.qq_avatar);
+        }
         let worker = if state.cloud.binding.is_some() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             state.cloud.tx = Some(tx);
@@ -172,7 +175,7 @@ impl Rooms {
         admission: RoomAdmission<'_>,
         now: Instant,
     ) -> Result<Membership, RoomError> {
-        self.attach_online(room_id, connection, admission, now, None)
+        self.attach_online(room_id, connection, admission, now, None, None)
     }
     pub fn attach_online(
         &self,
@@ -181,6 +184,7 @@ impl Rooms {
         admission: RoomAdmission<'_>,
         now: Instant,
         uid: Option<String>,
+        qq_avatar: Option<(String, u32)>,
     ) -> Result<Membership, RoomError> {
         let room = self
             .rooms
@@ -189,12 +193,16 @@ impl Rooms {
             .get(room_id)
             .cloned()
             .ok_or("NOT_FOUND")?;
+        let is_resume = matches!(admission, RoomAdmission::Resume { .. });
         let revoked = {
             let mut entry = room.lock().unwrap();
             if entry.retired {
                 return Err("NOT_FOUND");
             }
             let result = entry.state.admit_online(connection, admission, uid, now);
+            if result.is_ok() && !is_resume {
+                entry.state.set_connection_qq_avatar(connection, qq_avatar);
+            }
             entry.update(now);
             result?;
             let (sender, receiver) = oneshot::channel();
@@ -206,6 +214,18 @@ impl Rooms {
             connection,
             revoked,
         })
+    }
+
+    pub fn evict_avatar_token(&self, token: &str) -> usize {
+        let rooms: Vec<_> = self.rooms.lock().unwrap().values().cloned().collect();
+        let mut cleared = 0;
+        for room in rooms {
+            let mut entry = room.lock().unwrap();
+            if !entry.retired {
+                cleared += entry.state.clear_avatar_token(token);
+            }
+        }
+        cleared
     }
 
     pub fn active_count(&self) -> usize {
@@ -267,6 +287,13 @@ impl Membership {
     pub fn command(&self, parts: &[&str], now: Instant) -> String {
         let mut room = self.room.lock().unwrap();
         let text = room.state.command(self.connection, parts, now);
+        room.update(now);
+        text
+    }
+
+    pub fn command_avatar(&self, avatar: &str, qq_avatar: Option<(String, u32)>, now: Instant) -> String {
+        let mut room = self.room.lock().unwrap();
+        let text = room.state.set_avatar_with_qq(self.connection, avatar, qq_avatar, now);
         room.update(now);
         text
     }

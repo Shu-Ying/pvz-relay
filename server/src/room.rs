@@ -625,6 +625,7 @@ struct GiftReceipt {
 }
 
 pub struct Room {
+    explorer_enabled: bool,
     #[cfg(feature = "online-server")]
     pub(crate) stats_leaks: [u64; 4],
     game_config: std::sync::Arc<crate::game_config::GameConfig>,
@@ -639,10 +640,14 @@ pub struct Room {
 
 impl Room {
     pub fn new(layout: &[u8]) -> Result<Self, Error> {
-        Self::with_game_config(layout, crate::game_config::GameConfig::empty())
+        Self::with_game_config(layout, crate::game_config::GameConfig::empty(), &[])
     }
 
-    pub(crate) fn with_game_config(layout: &[u8], game_config: std::sync::Arc<crate::game_config::GameConfig>) -> Result<Self, Error> {
+    pub(crate) fn with_game_config(
+        layout: &[u8],
+        game_config: std::sync::Arc<crate::game_config::GameConfig>,
+        extensions: &[u64],
+    ) -> Result<Self, Error> {
         if layout.is_empty() || layout.iter().any(|rows| !matches!(rows, 5 | 6)) {
             return Err(Error::InvalidLayout);
         }
@@ -665,6 +670,7 @@ impl Room {
             .collect();
         Ok(Self {
             game_config,
+            explorer_enabled: crate::stage::has_explorer(extensions),
             seats,
             receipts: BTreeMap::new(),
             gifts: BTreeMap::new(),
@@ -719,7 +725,7 @@ impl Room {
             && (first_slot.kind == 0 && second_slot.kind == 0
                 || zombie.element.state != 0 || zombie.element.gauge_bp == 0);
         let valid_blind_box = zombie.blind_box.is_none_or(|bb| {
-            bb.shell_hp > 0
+            bb.real_kind != crate::stage::ZOMBIE_EXPLORER && bb.shell_hp > 0
                 && bb.shell_hp <= self.game_config.blind_box_health()
                 && bb.real_helm <= 4
                 && bb.real_extra_helm <= 4
@@ -737,7 +743,11 @@ impl Room {
                     && (zombie.thrown.cooldown_ticks == 0 || zombie.thrown.ally_throws > 0),
                 _ => zombie.thrown.ally_throws == 0 && zombie.thrown.cooldown_ticks == 0,
             };
-        if zombie.row >= self.seats[from].rows
+        let valid_explorer = zombie.kind != crate::stage::ZOMBIE_EXPLORER
+            || (self.explorer_enabled && ((zombie.flags >> 16) & 0x3fff) <= 7
+                && zombie.helmet_hp == 0 && zombie.shield_hp == 0 && zombie.blind_box.is_none()
+                && zombie.armor.is_none_or(|a| a.extra_helm_hp == 0));
+        if !valid_explorer || zombie.row >= self.seats[from].rows
             || !valid_throw
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000
@@ -847,7 +857,7 @@ impl Room {
             if max_children == 0 || child == 0 {
                 return Err(Error::UnknownDelivery);
             }
-            let amount = crate::stage::kill_experience_with_armor(kind, bonus).ok_or(Error::InvalidZombie)?;
+            let amount = crate::stage::configured_kill_xp(&self.game_config, kind, bonus).ok_or(Error::InvalidZombie)?;
             let has_capacity = receipt.element_children.len() < max_children;
             let (original_kind, original_bonus, credit) = match receipt.element_children.entry(child) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -863,7 +873,7 @@ impl Room {
         } else {
             let kind = receipt.zombie.kind;
             let bonus = receipt.zombie.armor.map_or(0, |armor| armor.initial_armor_experience);
-            let amount = crate::stage::kill_experience_with_armor(kind, bonus).ok_or(Error::InvalidZombie)?;
+            let amount = crate::stage::configured_kill_xp(&self.game_config, kind, bonus).ok_or(Error::InvalidZombie)?;
             (kind, amount, &mut receipt.element_kill)
         };
         let (experience, star) = credit.award(report);

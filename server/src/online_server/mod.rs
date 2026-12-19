@@ -1,4 +1,5 @@
 pub(crate) mod cloud_save_client;
+mod avatar_cache;
 mod maintenance;
 mod stats_http;
 pub(crate) fn release_version() -> Option<String> {
@@ -19,6 +20,8 @@ mod transport;
 mod tests;
 #[cfg(all(test, feature = "online-client"))]
 mod profile_sync_tests;
+#[cfg(all(test, feature = "online-client"))]
+mod avatar_tests;
 
 use std::{
     io,
@@ -81,6 +84,11 @@ async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
 async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Option<crate::stats::Service>) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
+    let avatar_cache = Arc::new(avatar_cache::AvatarCache::new(
+        settings.avatar_cache_max_entries,
+        settings.avatar_cache_max_bytes,
+        settings.avatar_cache_ttl,
+    ));
     let rooms = Arc::new(
         Rooms::new(settings.max_rooms, settings.empty_room_ttl)
             .with_cloud(settings.cloud.clone())
@@ -135,10 +143,11 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
                 let settings = Arc::clone(&settings);
                 let rooms = Arc::clone(&rooms);
                 let slots = Arc::clone(&slots);
+                let avatar_cache = Arc::clone(&avatar_cache);
                 let spectate = spectate.clone();
                 let global = global.clone();
                 tokio::spawn(async move {
-                    transport::handle(socket, connection, permit, &slots, &settings, &rooms, spectate.as_deref(), global).await;
+                    transport::handle(socket, connection, permit, &slots, &settings, &rooms, &avatar_cache, spectate.as_deref(), global).await;
                 });
             }
         }

@@ -112,6 +112,8 @@ pub(super) async fn admin(
     ip: IpAddr,
     headers: &[u8],
     reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    rooms: &super::rooms::Rooms,
+    avatar_cache: &super::avatar_cache::AvatarCache,
 ) -> Result<Vec<u8>, &'static str> {
     use tokio::io::AsyncReadExt;
     let bad = "400 Bad Request";
@@ -148,6 +150,26 @@ pub(super) async fn admin(
     let command = match (req.method, req.path) {
         (Some("GET"), Some("/admin/version/latest")) => {
             return fs::read(state("version.json")).map_err(|_| "404 Not Found");
+        }
+        (Some("POST"), Some("/admin/avatar/evict")) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct EvictRequest {
+                avatar_token: String,
+            }
+            let parsed: EvictRequest = serde_json::from_slice(&body).map_err(|_| bad)?;
+            if !super::cloud_save_client::valid_avatar_token(&parsed.avatar_token) {
+                return Err(bad);
+            }
+            avatar_cache.evict(&parsed.avatar_token);
+            let cleared_members = rooms.evict_avatar_token(&parsed.avatar_token);
+            return Ok(serde_json::json!({
+                "ok": true,
+                "evicted_cache": true,
+                "cleared_members": cleared_members,
+            })
+            .to_string()
+            .into_bytes());
         }
         (Some("POST"), Some("/admin/update/now")) => "trigger_now",
         (Some("POST"), Some("/admin/update/cancel")) => "cancel",

@@ -52,6 +52,7 @@ pub(super) struct Creation {
     pub uid: Option<String>,
     pub resume: Option<(String, RunCheckpoint)>,
     pub binding: Option<RoomCloudSaveBinding>,
+    pub qq_avatar: Option<(String, u32)>,
 }
 pub(super) struct ProfileSyncUpstreamResponse {
     pub status: u16,
@@ -62,6 +63,32 @@ pub(super) struct ProfileSyncUpstreamResponse {
 pub(super) enum ProfileSyncUpstreamError {
     Timeout,
     Unavailable,
+}
+
+pub(super) enum AvatarUpstreamResult {
+    Ok { bytes: Vec<u8>, etag: Option<String> },
+    NotModified,
+    Forbidden,
+    NotFound,
+    BadGateway,
+}
+
+#[derive(Deserialize)]
+struct AvatarBindResponse {
+    avatar_token: String,
+    avatar_rev: u32,
+}
+
+pub(super) const MAX_AVATAR_BYTES: usize = 32 * 1024;
+const AVATAR_BIND_TIMEOUT: Duration = Duration::from_millis(1500);
+const AVATAR_FETCH_TIMEOUT: Duration = Duration::from_millis(4000);
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+pub(super) fn valid_avatar_token(token: &str) -> bool {
+    (16..=40).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 const DOWN: RoomError = "CLOUD_SAVE_UNAVAILABLE";
@@ -163,6 +190,116 @@ impl Client {
     ) -> Result<ProfileSyncUpstreamResponse, ProfileSyncUpstreamError> {
         self.raw_request("POST", "/internal/pvz/profile/sync", payload_json)
             .await
+    }
+
+    pub async fn bind_avatar(&self, save_key: &str) -> Option<(String, u32)> {
+        if !key_ok(save_key) {
+            return None;
+        }
+        let data = serde_json::to_vec(&json!({ "save_key": save_key })).ok()?;
+        let exchange = async {
+            let host = &self.base[Position::BeforeHost..Position::AfterPort];
+            let prefix = self.base.path().trim_end_matches('/');
+            let head = format!(
+                "POST {prefix}/internal/pvz/avatar/bind HTTP/1.1\r\n\
+                 Host: {host}\r\nAuthorization: Bearer {}\r\n\
+                 Connection: close\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n",
+                self.token,
+                data.len()
+            );
+            let mut stream = connect(&self.base).await.ok()?;
+            stream.write_all(head.as_bytes()).await.ok()?;
+            stream.write_all(&data).await.ok()?;
+            stream.flush().await.ok()?;
+            let mut reader = BufReader::new(stream);
+            let h = read_http_head(&mut reader).await.ok()?;
+            if h.status != 200 {
+                eprintln!("[avatar] bind upstream status={}", h.status);
+                return None;
+            }
+            let body = read_body_limited(&mut reader, h.length, h.chunked, 4096)
+                .await
+                .ok()?;
+            let parsed: AvatarBindResponse = serde_json::from_slice(&body).ok()?;
+            if !valid_avatar_token(&parsed.avatar_token) || parsed.avatar_rev < 1 {
+                eprintln!("[avatar] bind invalid payload");
+                return None;
+            }
+            Some((parsed.avatar_token, parsed.avatar_rev))
+        };
+        match timeout(AVATAR_BIND_TIMEOUT, exchange).await {
+            Ok(result) => result,
+            Err(_) => {
+                eprintln!("[avatar] bind upstream timeout");
+                None
+            }
+        }
+    }
+
+    pub async fn fetch_avatar(
+        &self,
+        avatar_token: &str,
+        if_none_match: Option<&str>,
+    ) -> AvatarUpstreamResult {
+        if !valid_avatar_token(avatar_token) {
+            return AvatarUpstreamResult::NotFound;
+        }
+        let exchange = async {
+            let host = &self.base[Position::BeforeHost..Position::AfterPort];
+            let prefix = self.base.path().trim_end_matches('/');
+            let inm = if_none_match
+                .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+                .map(|v| format!("If-None-Match: {v}\r\n"))
+                .unwrap_or_default();
+            let head = format!(
+                "GET {prefix}/internal/pvz/avatar/{avatar_token} HTTP/1.1\r\n\
+                 Host: {host}\r\nAuthorization: Bearer {}\r\n\
+                 {inm}Connection: close\r\n\r\n",
+                self.token,
+            );
+            let Ok(mut stream) = connect(&self.base).await else {
+                return AvatarUpstreamResult::BadGateway;
+            };
+            if stream.write_all(head.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+                return AvatarUpstreamResult::BadGateway;
+            }
+            let mut reader = BufReader::new(stream);
+            let Ok(h) = read_http_head(&mut reader).await else {
+                return AvatarUpstreamResult::BadGateway;
+            };
+            match h.status {
+                304 => AvatarUpstreamResult::NotModified,
+                403 => AvatarUpstreamResult::Forbidden,
+                404 => AvatarUpstreamResult::NotFound,
+                200 => {
+                    let is_png_ct = h.content_type.as_deref().is_some_and(|ct| {
+                        ct.split(';')
+                            .next()
+                            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("image/png"))
+                    });
+                    if !is_png_ct {
+                        return AvatarUpstreamResult::BadGateway;
+                    }
+                    let Ok(bytes) =
+                        read_body_limited(&mut reader, h.length, h.chunked, MAX_AVATAR_BYTES).await
+                    else {
+                        return AvatarUpstreamResult::BadGateway;
+                    };
+                    if !bytes.starts_with(PNG_MAGIC) {
+                        return AvatarUpstreamResult::BadGateway;
+                    }
+                    AvatarUpstreamResult::Ok {
+                        bytes,
+                        etag: h.etag,
+                    }
+                }
+                _ => AvatarUpstreamResult::BadGateway,
+            }
+        };
+        timeout(AVATAR_FETCH_TIMEOUT, exchange)
+            .await
+            .unwrap_or(AvatarUpstreamResult::BadGateway)
     }
 
     async fn request<T: DeserializeOwned>(

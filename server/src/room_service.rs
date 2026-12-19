@@ -51,7 +51,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "36";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "37";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -156,6 +156,7 @@ impl PlayerProgress {
         &mut self,
         sequence: u64,
         payload: Option<(u32, u32)>,
+        config: &GameConfig,
         playing: bool,
         difficulty: Difficulty,
     ) -> Result<KillReceipt, RoomError> {
@@ -173,7 +174,7 @@ impl PlayerProgress {
         }
         self.last_kill_sequence = sequence;
         let Some((kind, experience)) = payload.and_then(|(kind, armor)| {
-            kill_experience_with_armor(kind, armor).map(|experience| (kind, experience))
+            crate::stage::configured_kill_xp(config, kind, armor).map(|experience| (kind, experience))
         }) else {
             return Ok(KillReceipt::Skipped);
         };
@@ -223,8 +224,11 @@ pub(crate) fn split_extensions<'a, 'b>(parts: &'a [&'b str]) -> Result<(Extensio
     Ok((versions, rest))
 }
 
-fn supports_extensions(local: &[u64], required: &[u64]) -> bool {
-    required.iter().enumerate().all(|(i, &want)| want == 0 || local.get(i) == Some(&want))
+fn supports_extensions(local: &[u64], required: &[u64], observer: bool) -> bool {
+    required.iter().enumerate().all(|(i, &want)| {
+        want == 0 || local.get(i) == Some(&want)
+            || (observer && i == crate::stage::EXPLORER_SLOT && !crate::stage::has_explorer(local))
+    })
 }
 
 fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
@@ -257,6 +261,8 @@ struct Member {
     key: String,
     identity: String,
     avatar: u8,
+    avatar_token: Option<String>,
+    avatar_rev: u32,
     name: String,
     host: bool,
     connection: Option<u64>,
@@ -532,6 +538,7 @@ fn generate_waves_for_seats(
             generate_room_waves(
                 &stage_cfg,
                 &stage_key,
+                &run.extensions,
                 difficulty,
                 progress,
                 giant_toss_arena,
@@ -782,7 +789,14 @@ impl RoomState {
             RoomAdmission::Resume { extensions, .. } => *extensions,
         };
         if extensions.len() > MAX_EXTENSIONS { return Err("INVALID"); }
-        if self.run.as_ref().is_some_and(|run| !supports_extensions(extensions, &run.extensions)) {
+        // WATCH may reconnect a former observer who is now a playing partner.
+        let observer = match &admission {
+            RoomAdmission::Watch { profile, .. } => self.partner_matching(|m| m.key == profile.key).is_none(),
+            RoomAdmission::Resume { key, .. } => self.observer_matching(|m| m.key == *key).is_some(),
+            RoomAdmission::Join { profile, .. } => self.observer_matching(|m| m.key == profile.key).is_some(),
+            RoomAdmission::Host(_) => false,
+        };
+        if self.run.as_ref().is_some_and(|run| !supports_extensions(extensions, &run.extensions, observer)) {
             return Err("EXTENSIONS");
         }
         let result = self.attach_member(connection, admission, now);
@@ -1261,6 +1275,7 @@ impl RoomState {
                 self.return_to_waiting(false, now);
             }
             RoomCommand::Match(id, combat) => {
+                let explorer_enabled = crate::stage::has_explorer(extensions);
                 if matches!(combat, ["CLEAR", ..]) && self.run.as_ref()
                     .and_then(|run| run.boss.as_ref()).is_some_and(|boss| !boss.is_dead())
                 {
@@ -1357,8 +1372,10 @@ impl RoomState {
                 }
                 if let ["KILL", sequence, kind, bonus @ ..] = combat {
                     let sequence = sequence.parse().map_err(|_| "INVALID")?;
+                    let config = self.game_config.clone();
                     let payload = kind.parse::<u32>().ok().zip(parse_armor_experience(bonus).ok())
-                        .filter(|(kind, _)| *kind != crate::stage::ZOMBIE_BOSS);
+                        .filter(|(kind, _)| *kind != crate::stage::ZOMBIE_BOSS &&
+                            (*kind != crate::stage::ZOMBIE_EXPLORER || explorer_enabled));
                     let playing = self.phase == Phase::Playing;
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
                     let progress = self
@@ -1366,7 +1383,7 @@ impl RoomState {
                         .progress
                         .as_mut()
                         .expect("active match");
-                    let killed_yeti = match progress.record_kill(sequence, payload, playing, difficulty)? {
+                    let killed_yeti = match progress.record_kill(sequence, payload, &config, playing, difficulty)? {
                         KillReceipt::Accepted { yeti } => yeti,
                         KillReceipt::Skipped => return Ok(format!("KILLSKIPPED {sequence}\n")),
                         KillReceipt::Expected(next) => return Ok(format!("KILLRESYNC {sequence} {next}\n")),
@@ -1478,7 +1495,10 @@ impl RoomState {
                     let stage_index: usize = stage_index.parse().map_err(|_| "INVALID")?;
                     let kind = kind.parse().map_err(|_| "INVALID")?;
                     let armor_xp = armor_xp.parse().map_err(|_| "INVALID")?;
-                    let xp_amount = crate::stage::kill_experience_with_armor(kind, armor_xp).ok_or("INVALID")?;
+                    if kind == crate::stage::ZOMBIE_EXPLORER && !explorer_enabled {
+                        return Err("INVALID");
+                    }
+                    let xp_amount = crate::stage::configured_kill_xp(&self.game_config, kind, armor_xp).ok_or("INVALID")?;
                     if sequence == 0
                         || target_seat == 0
                         || target_seat > self.settings.capacity
@@ -1918,7 +1938,8 @@ impl RoomState {
         }
         let rows = stage_cfg.map.rows();
         let layout = vec![rows; self.members.len()];
-        let mut combat = Room::with_game_config(&layout, self.game_config.clone()).expect("valid stage rows");
+        let extensions = &self.run.as_ref().expect("stage requires an active run").extensions;
+        let mut combat = Room::with_game_config(&layout, self.game_config.clone(), extensions).expect("valid stage rows");
         let stage_clear_tiers: Vec<u8> = if is_first_stage {
             Vec::new()
         } else {
@@ -2527,7 +2548,7 @@ impl RoomState {
         (self.phase == Phase::Playing).then(|| {
             let players = std::array::from_fn(|index| {
                 self.viewer_member(index)
-                    .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(&m.extensions, &r.extensions)))
+                    .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(&m.extensions, &r.extensions, (PLAYER_SEATS..PARTNER_VIEWER_OFFSET).contains(&index))))
                     .and_then(|member| member.connection)
             });
             (self.match_id, players)
@@ -2945,6 +2966,81 @@ impl RoomState {
             Err("MATCH")
         }
     }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn set_connection_qq_avatar(
+        &mut self,
+        connection: u64,
+        qq_avatar: Option<(String, u32)>,
+    ) {
+        let (token, rev) = match qq_avatar {
+            Some((t, r)) if r >= 1 => (Some(t), r),
+            _ => (None, 0),
+        };
+        for member in self.members.iter_mut().flatten() {
+            if member.connection == Some(connection) {
+                member.avatar_token = token;
+                member.avatar_rev = rev;
+                return;
+            }
+            if let Some(partner) = member.partner.as_mut()
+                && partner.connection == Some(connection)
+            {
+                partner.avatar_token = token;
+                partner.avatar_rev = rev;
+                return;
+            }
+        }
+        for observer in self.observers.iter_mut().flatten() {
+            if observer.connection == Some(connection) {
+                observer.avatar_token = token;
+                observer.avatar_rev = rev;
+                return;
+            }
+        }
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn set_avatar_with_qq(
+        &mut self,
+        connection: u64,
+        avatar: &str,
+        qq_avatar: Option<(String, u32)>,
+        now: Instant,
+    ) -> String {
+        let reply = self.command(connection, &["AVATAR", avatar], now);
+        if reply == "OK\n" {
+            self.set_connection_qq_avatar(connection, qq_avatar);
+        }
+        reply
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn clear_avatar_token(&mut self, token: &str) -> usize {
+        let mut cleared = 0;
+        for member in self.members.iter_mut().flatten() {
+            if member.avatar_token.as_deref() == Some(token) {
+                member.avatar_token = None;
+                member.avatar_rev = 0;
+                cleared += 1;
+            }
+            if let Some(partner) = member.partner.as_mut()
+                && partner.avatar_token.as_deref() == Some(token)
+            {
+                partner.avatar_token = None;
+                partner.avatar_rev = 0;
+                cleared += 1;
+            }
+        }
+        for observer in self.observers.iter_mut().flatten() {
+            if observer.avatar_token.as_deref() == Some(token) {
+                observer.avatar_token = None;
+                observer.avatar_rev = 0;
+                cleared += 1;
+            }
+        }
+        cleared
+    }
 }
 
 fn require_host(host: bool) -> Result<(), RoomError> {
@@ -2995,6 +3091,8 @@ fn prepare_member(
         key: key.into(),
         identity: identity.into(),
         avatar,
+        avatar_token: None,
+        avatar_rev: 0,
         name: name_hex.into(),
         host,
         connection: Some(connection),

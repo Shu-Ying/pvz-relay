@@ -65,6 +65,8 @@ pub(super) struct HttpHead {
     pub location: Option<String>,
     pub config_hash: Option<String>,
     pub retry_after: Option<String>,
+    pub etag: Option<String>,
+    pub content_type: Option<String>,
     pub gzip: bool,
 }
 
@@ -98,6 +100,8 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
     let mut location = None;
     let mut config_hash = None;
     let mut retry_after = None;
+    let mut etag = None;
+    let mut content_type = None;
     let mut gzip = false;
     for header in parsed.headers {
         if header.name.eq_ignore_ascii_case("Content-Length") {
@@ -128,6 +132,16 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
                 .ok()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty());
+        } else if header.name.eq_ignore_ascii_case("ETag") {
+            etag = std::str::from_utf8(header.value)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+        } else if header.name.eq_ignore_ascii_case("Content-Type") {
+            content_type = std::str::from_utf8(header.value)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
         }
     }
     if chunked && length.is_some() {
@@ -140,6 +154,8 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
         location,
         config_hash,
         retry_after,
+        etag,
+        content_type,
         gzip,
     })
 }

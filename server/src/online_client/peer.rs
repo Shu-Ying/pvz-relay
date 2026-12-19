@@ -128,6 +128,8 @@ pub(super) struct AdmissionOptions {
     pub slot: Option<u8>,
     pub code: Option<String>,
     pub allow_spectate: bool,
+    pub use_qq_avatar: bool,
+    pub avatar_save_key: Option<String>,
 }
 
 impl Default for AdmissionOptions {
@@ -138,6 +140,8 @@ impl Default for AdmissionOptions {
             slot: None,
             code: None,
             allow_spectate: true,
+            use_qq_avatar: false,
+            avatar_save_key: None,
         }
     }
 }
@@ -250,6 +254,8 @@ async fn admit(
             cloud_save_slot,
             resume_code,
             allow_spectate,
+            use_qq_avatar,
+            avatar_save_key,
             ..
         } => {
             *client_uid = options.uid;
@@ -257,8 +263,20 @@ async fn admit(
             *cloud_save_slot = options.slot;
             *resume_code = options.code;
             *allow_spectate = *allow_spectate && options.allow_spectate;
+            *use_qq_avatar = options.use_qq_avatar;
+            *avatar_save_key = options.avatar_save_key;
         }
-        Request::Join { client_uid, .. } | Request::Resume { client_uid, .. } if !cloud => {
+        Request::Join {
+            client_uid,
+            use_qq_avatar,
+            avatar_save_key,
+            ..
+        } if !cloud => {
+            *client_uid = options.uid;
+            *use_qq_avatar = options.use_qq_avatar;
+            *avatar_save_key = options.avatar_save_key;
+        }
+        Request::Resume { client_uid, .. } if !cloud => {
             *client_uid = options.uid
         }
         _ => return Err("INVALID"),
@@ -316,7 +334,15 @@ async fn admit(
                 Err(code) => {
                     // Admission already succeeded. Release the allocated seat on failure.
                     let _ = timeout(COMMAND_TIMEOUT, async {
-                        send(ws, Request::Command { line: "LEAVE" }).await?;
+                        send(
+                            ws,
+                            Request::Command {
+                                line: "LEAVE",
+                                use_qq_avatar: false,
+                                avatar_save_key: None,
+                            },
+                        )
+                        .await?;
                         receive(ws).await
                     })
                     .await;
@@ -354,7 +380,15 @@ async fn resumed_room_config(
             sleep(CONFIG_RETRY_DELAY).await;
             // Renew the admitted seat before another HTTP attempt and consume the
             // reply here so it cannot interfere with the command queue.
-            send(ws, Request::Command { line: "PING" }).await?;
+            send(
+                ws,
+                Request::Command {
+                    line: "PING",
+                    use_qq_avatar: false,
+                    avatar_save_key: None,
+                },
+            )
+            .await?;
             match receive(ws).await? {
                 Reply::Command { text } if text == "PONG\n" => {}
                 Reply::Command { text } if text == "ERR SESSION\n" => return Err(UNAVAILABLE),
@@ -405,6 +439,8 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
                 identity,
                 avatar: avatar.parse().map_err(|_| "INVALID")?,
                 player_name_hex,
+                use_qq_avatar: false,
+                avatar_save_key: None,
             },
             None,
         )),
@@ -428,6 +464,8 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
                 identity,
                 avatar: avatar.parse().map_err(|_| "INVALID")?,
                 player_name_hex,
+                use_qq_avatar: false,
+                avatar_save_key: None,
             },
             Some(room_id),
         )),
@@ -504,9 +542,37 @@ async fn serve_commands(
             }
             command = paced_command(connection, next_send), if replies.len() < MAX_PENDING => {
                 let line = command?;
-                let line = hosted_command(&line);
                 next_send = Instant::now() + COMMAND_SPACING;
-                send(ws, Request::Command { line: &line }).await?;
+                if let Some(rest) = line.strip_prefix("AVATAR_QQ ") {
+                    let mut parts = rest.split_ascii_whitespace();
+                    let avatar = parts.next().ok_or("INVALID")?;
+                    let use_qq = parts.next().ok_or("INVALID")? == "1";
+                    let key = parts
+                        .next()
+                        .filter(|k| *k != "-" && !k.is_empty())
+                        .map(str::to_owned);
+                    let cmd = format!("AVATAR {avatar}");
+                    send(
+                        ws,
+                        Request::Command {
+                            line: &cmd,
+                            use_qq_avatar: use_qq,
+                            avatar_save_key: key,
+                        },
+                    )
+                    .await?;
+                } else {
+                    let line = hosted_command(&line);
+                    send(
+                        ws,
+                        Request::Command {
+                            line: &line,
+                            use_qq_avatar: false,
+                            avatar_save_key: None,
+                        },
+                    )
+                    .await?;
+                }
                 replies.push_back(PendingReply::RoomCommand(Instant::now() + COMMAND_TIMEOUT));
             }
             ticket = paced_ticket(ticket_requests, next_send), if tickets_open && !ticket_in_flight && replies.len() < MAX_PENDING => {

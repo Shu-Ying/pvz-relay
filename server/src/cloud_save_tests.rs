@@ -242,6 +242,14 @@ fn full_roundtrip_holes_auto_pair_and_extension_gate() {
     rr.member_mut(3).extensions = EXT.to_vec();
     assert!(cmd(&mut rr, 1, "START", now).starts_with("ERR EXTENSIONS_MISSING "));
     rr.member_mut(1).partner.as_mut().unwrap().extensions = EXT.to_vec();
+    // Every new participant owns Explorer; rebuilding must still use the old checkpoint pool.
+    for member in rr.members.iter_mut().flatten() {
+        member.extensions.resize(7, 123);
+        if let Some(partner) = member.partner.as_mut() {
+            partner.extensions.resize(7, 123);
+        }
+    }
+    assert!(crate::stage::has_explorer(&rr.shared_extensions()));
     assert_eq!(cmd(&mut rr, 1, "START", now), "OK\n");
     assert!(cmd(&mut rr, 1, "SYNC", now).contains("RESTORE_BUILD 1 "));
     load(&mut rr, now);
@@ -251,6 +259,31 @@ fn full_roundtrip_holes_auto_pair_and_extension_gate() {
     }
     assert!(restored_jobs.try_recv().is_err());
 }
+#[test]
+fn explorer_checkpoint_requires_matching_partner_and_restores_breach_capability() {
+    let now = Instant::now();
+    let (_, mut rx) = stage_two(now);
+    let mut cp = take(&mut rx).checkpoint;
+    cp.required_extensions.extend(["0".to_string(), "0".to_string(), "123".to_string()]);
+    let mut rr = restore(&cp, now);
+    let _jobs = bind(&mut rr);
+    assert!(cmd(&mut rr, 1, "START", now).contains("EXTENSIONS_MISSING"));
+    for member in rr.members.iter_mut().flatten() {
+        member.extensions.resize(7, 123);
+    }
+    let partner = rr.member_mut(1).partner.as_mut().unwrap();
+    partner.extensions.resize(7, 456);
+    assert!(cmd(&mut rr, 1, "START", now).contains("EXTENSIONS_MISSING"));
+    rr.member_mut(1).partner.as_mut().unwrap().extensions[6] = 123;
+    assert_eq!(cmd(&mut rr, 1, "START", now), "OK\n");
+    load(&mut rr, now);
+    for id in [1, 3, 4] {
+        confirm(&mut rr, id, now);
+        assert_eq!(cmd(&mut rr, id, "PICK 1", now), "OK\n");
+    }
+    assert_eq!(cmd(&mut rr, 1, "M 1 BREACH 1 33 0 450 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now), "BREACHED 1\n");
+}
+
 #[test]
 fn steel_vote_after_confirm_matches_rebuilt_waves() {
     let now = Instant::now();

@@ -525,7 +525,7 @@ impl RoomState {
             if is_partner { primary.partner.as_deref().expect("attached partner") } else { primary }
         });
         if let Some(run) = &self.run {
-            if !super::supports_extensions(&viewer.extensions, &run.extensions) {
+            if !super::supports_extensions(&viewer.extensions, &run.extensions, observer.is_some()) {
                 return error_reply("EXTENSIONS");
             }
             reply.push_str("EXTENSIONS");
@@ -572,19 +572,45 @@ impl RoomState {
                 write!(reply, " LOADOUT {preview} {}", u8::from(member.picked)).expect("string writer");
             }
             let modifiers = self.seat_modifiers(index + 1);
-            writeln!(
+            write!(
                 reply, " SEAT_MODIFIERS {} {} {} {}",
                 modifiers.budget_mult, modifiers.elite_weight_mult, modifiers.bonus_sun, modifiers.seed_cd_reduction,
             ).expect("string writer");
+            if self.settings.port.is_none() {
+                writeln!(
+                    reply,
+                    " {} {}",
+                    member.avatar_token.as_deref().unwrap_or("-"),
+                    member.avatar_rev
+                )
+                .expect("string writer");
+            } else {
+                reply.push('\n');
+            }
             if coop && let Some(partner) = &member.partner {
                 let link_offline = self.combat.as_ref().and_then(|_| self.coop_hub.partner_offline_since(index + 1));
                 let offline_since = partner.disconnected_at.into_iter().chain(link_offline).min();
                 let takeover = offline_since.is_some_and(|at| now >= at + super::PARTNER_TAKEOVER);
-                writeln!(reply, "COOP_SEAT {} 1 {} {} {} {} {}", index + 1, partner.id,
+                write!(reply, "COOP_SEAT {} 1 {} {} {} {} {}", index + 1, partner.id,
                     u8::from(partner.online() && offline_since.is_none()), u8::from(takeover), partner.avatar, partner.name
                 ).expect("string writer");
+                if self.settings.port.is_none() {
+                    writeln!(
+                        reply,
+                        " {} {}",
+                        partner.avatar_token.as_deref().unwrap_or("-"),
+                        partner.avatar_rev
+                    )
+                    .expect("string writer");
+                } else {
+                    reply.push('\n');
+                }
             } else if coop && member.coop_capable {
-                writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 -", index + 1).expect("string writer");
+                if self.settings.port.is_none() {
+                    writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 - - 0", index + 1).expect("string writer");
+                } else {
+                    writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 -", index + 1).expect("string writer");
+                }
             }
         }
         let (swap_from, swap_to) = if observer.is_some() { (0, 0) } else { self.swap_for(seat).unwrap_or((0, 0)) };

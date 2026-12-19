@@ -1,5 +1,9 @@
 {
   "cloud_save_enabled": false,
+  "qq_avatar_enabled": false,
+  "avatar_cache_max_entries": 512,
+  "avatar_cache_max_bytes": 16777216,
+  "avatar_cache_ttl_sec": 86400,
   "cloud_save_base_url": null,
   "cloud_save_bearer_token": null,
   "cloud_save_timeout_ms": 3000,

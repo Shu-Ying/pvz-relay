@@ -32,6 +32,12 @@ pub const ZOMBIE_WALLNUT_HEAD: u32 = 27;
 pub const ZOMBIE_JALAPENO_HEAD: u32 = 28;
 pub const ZOMBIE_TALLNUT_HEAD: u32 = 31;
 pub const ZOMBIE_REDEYE_GARGANTUAR: u32 = 32;
+pub const ZOMBIE_EXPLORER: u32 = 33;
+pub(crate) const EXPLORER_SLOT: usize = 6;
+
+pub(crate) fn has_explorer(extensions: &[u64]) -> bool {
+    extensions.get(EXPLORER_SLOT).copied().unwrap_or_default() != 0
+}
 
 pub const MAX_DIFFICULTY: u8 = 3;
 pub const MAX_MOWER_MASK: u8 = 0x7F;
@@ -204,6 +210,7 @@ pub struct ZombieSpawn {
 }
 
 pub const ZOMBIE_REGISTRY: &[ZombieConfig] = &[
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_EXPLORER, cost: 5, weight: 1400, min_wave: 4, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_FLAG, cost: 1, weight: 0, min_wave: 10, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_NORMAL, cost: 1, weight: 4000, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_TRAFFIC_CONE, cost: 2, weight: 3500, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
@@ -236,7 +243,7 @@ pub fn zombie_config(id: u32) -> Option<&'static ZombieConfig> {
 pub fn is_breachable_zombie(kind: u32) -> bool {
     matches!(
         kind,
-        ZOMBIE_NORMAL..=ZOMBIE_POGO | ZOMBIE_LADDER..=ZOMBIE_IMP | ZOMBIE_REDEYE_GARGANTUAR
+        ZOMBIE_NORMAL..=ZOMBIE_POGO | ZOMBIE_LADDER..=ZOMBIE_IMP | ZOMBIE_REDEYE_GARGANTUAR | ZOMBIE_EXPLORER
     )
 }
 
@@ -251,6 +258,7 @@ pub fn kill_experience(kind: u32) -> Option<u32> {
         // Keep progression independent of the reduced giant spawn costs.
         ZOMBIE_YETI | ZOMBIE_GARGANTUAR => Some(100),
         ZOMBIE_REDEYE_GARGANTUAR => Some(150),
+        ZOMBIE_EXPLORER => Some(50),
         ZOMBIE_DUCKY_TUBE => Some(10),
         0..=ZOMBIE_REDEYE_GARGANTUAR => {
             if let Some(cfg) = zombie_config(kind) {
@@ -273,6 +281,15 @@ pub fn kill_experience_with_armor(kind: u32, armor_experience: u32) -> Option<u3
         return None;
     }
     Some(kill_experience(kind)? + armor_experience)
+}
+
+pub(crate) fn configured_kill_xp(config: &GameConfig, kind: u32, armor: u32) -> Option<u32> {
+    let xp = kill_experience_with_armor(kind, armor)?;
+    Some(if kind == ZOMBIE_EXPLORER {
+        config.int(&["waves", "zombies", "33", "killXp"], xp as i32, 1, 100_000) as u32
+    } else {
+        xp
+    })
 }
 
 pub fn row_to_mower_slot(row: u8, is_six_row: bool) -> Option<u8> {
@@ -499,6 +516,7 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
     let mixed_zombies = [ZOMBIE_DUCKY_TUBE, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER];
     let added = mixed_zombies.iter().filter(|id| mixed_water && !pool.contains(id));
     let base = pool.iter().chain(added).filter_map(|&id| zombie_config(id)).filter(|z| {
+        (z.id != ZOMBIE_EXPLORER || !mixed_water) &&
         (z.row_type != RowConstraint::WaterOnly || stage.map.is_six_row() || mixed_water) &&
             (z.id != ZOMBIE_DIGGER || waterway_tracks || waterways.is_none_or(|cells| cells.iter().any(|row| row[0] == 0)))
     }).map(|&z| {
@@ -507,6 +525,7 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
             cost: config.int(&["waves", "zombies", &key, "cost"], z.cost as i32, 1, 10_000) as u32,
             weight: config.int(&["waves", "zombies", &key, "weight"], z.weight as i32, 0, 1_000_000) as u32,
             min_wave: config.int(&["waves", "zombies", &key, "minWave"], z.min_wave as i32, 1, 100) as u32,
+            is_elite: if z.id == ZOMBIE_EXPLORER { config.boolean(&["waves", "zombies", "33", "elite"], true) } else { z.is_elite },
             ..z
         }
     });
@@ -558,6 +577,7 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
             if z.cost <= 6 { armored_decay } else { 0.0 }
         } else {
             match z.id {
+                ZOMBIE_EXPLORER => config.float(&["waves", "zombies", "33", "decay"], 0.0, 0.0, 1.0),
                 ZOMBIE_NORMAL => 0.80,
                 ZOMBIE_TRAFFIC_CONE => 0.70,
                 ZOMBIE_NEWSPAPER => 0.65,
@@ -640,7 +660,7 @@ fn seat_elite_weight(zombie: ZombieConfig, weight: u64, seat: SeatModifiers) -> 
 }
 
 pub(crate) fn generate_room_waves(
-    stage_cfg: &StageConfig, stage_key: &str, difficulty: Difficulty, progress: f32, giant_toss_arena: bool, full_pool: bool, snow_skating: bool, lightning_night: bool, rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
+    stage_cfg: &StageConfig, stage_key: &str, extensions: &[u64], difficulty: Difficulty, progress: f32, giant_toss_arena: bool, full_pool: bool, snow_skating: bool, lightning_night: bool, rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
     let mut diff = difficulty.config();
     let key = difficulty.config_key();
@@ -679,7 +699,17 @@ pub(crate) fn generate_room_waves(
             }
             Some(ids)
         });
-    let base_pool = custom_pool.as_deref().unwrap_or(stage_cfg.zombie_pool);
+    // Parse the complete configured pool before capability filtering. Old checkpoints
+    // keep their recorded capability set, even when all new peers own more units.
+    let mut selected = custom_pool.unwrap_or_else(|| {
+        let mut pool = stage_cfg.zombie_pool.to_vec();
+        pool.push(ZOMBIE_EXPLORER);
+        pool
+    });
+    if stage_key == "1" || !has_explorer(extensions) {
+        selected.retain(|&id| id != ZOMBIE_EXPLORER);
+    }
+    let base_pool = selected.as_slice();
     if lightning_night && stage_cfg.map != StageMap::Roof && !base_pool.contains(&ZOMBIE_DIGGER) {
         let mut expanded = base_pool.to_vec();
         expanded.push(ZOMBIE_DIGGER);
@@ -1022,6 +1052,28 @@ mod progression_tests {
     use rand::{SeedableRng, rngs::StdRng};
 
     #[test]
+    fn explorer_is_filtered_before_sampling_without_resetting_custom_pool() {
+        let stage = StageConfig { map: StageMap::Night, flags: 2, base: 32.0, step: 1.0, zombie_pool: FAST_NIGHT_POOL };
+        let config = GameConfig::parse(br#"{"waves":{"stages":{"fast":{"1":{"zombiePool":[0,33]},"2":{"zombiePool":[0,33]}}}}}"#).unwrap();
+        let sample = |key, ext: &[u64], full| generate_room_waves(
+            &stage, key, ext, Difficulty::Fast, 0.0, false, full, false, false,
+            &mut StdRng::seed_from_u64(42), &config, SeatModifiers::STANDARD);
+        let enabled = [1; 7];
+        let waves = sample("2", &enabled, false);
+        assert!(waves.iter().skip(3).flatten().any(|z| z.kind == ZOMBIE_EXPLORER && z.armor == NO_SPAWN_ARMOR));
+        assert!(waves.iter().take(3).flatten().all(|z| z.kind != ZOMBIE_EXPLORER));
+        for waves in [sample("1", &enabled, false), sample("2", &[], false), sample("2", &[0; 7], false)] {
+            assert!(waves.iter().flatten().all(|z| matches!(z.kind, ZOMBIE_NORMAL | ZOMBIE_FLAG)));
+        }
+        assert!(sample("2", &enabled, true).iter().flatten().all(|z| z.kind != ZOMBIE_EXPLORER));
+        assert!(stage_candidates(&stage, &[33], Difficulty::Fast.config(), 0.0, &config, true)
+            .iter().all(|(z, _)| z.id != ZOMBIE_EXPLORER));
+        assert_eq!(configured_kill_xp(&config, ZOMBIE_EXPLORER, 0), Some(50));
+        let custom = GameConfig::parse(br#"{"waves":{"zombies":{"33":{"killXp":88}}}}"#).unwrap();
+        assert_eq!(configured_kill_xp(&custom, ZOMBIE_EXPLORER, 0), Some(88));
+    }
+
+    #[test]
     fn seat_elite_weight_leaves_tier_two_and_a_half_and_redeyes_at_baseline() {
         let config = GameConfig::parse(br#"{"variants":[null,{"elite":true}]}"#).unwrap();
         let seat = config.seat_modifiers(3);
@@ -1036,7 +1088,7 @@ mod progression_tests {
         assert_eq!(seat_elite_weight(*recipe, *weight, seat), *weight);
 
         let mut rng = StdRng::seed_from_u64(1);
-        let waves = generate_room_waves(stage, "1", Difficulty::Hard, 0.0, false, false, false, false,
+        let waves = generate_room_waves(stage, "1", &[], Difficulty::Hard, 0.0, false, false, false, false,
             &mut rng, &config, seat);
         assert!(!waves[0].is_empty());
         assert!(waves[0].iter().all(|spawn| {
@@ -1049,7 +1101,7 @@ mod progression_tests {
         let mut rng = StdRng::seed_from_u64(67);
         for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
             for stage in stages_for_difficulty(difficulty) {
-                let mut waves = generate_room_waves(stage, "2", difficulty, 0.75, true, false, false, false, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
+                let mut waves = generate_room_waves(stage, "2", &[], difficulty, 0.75, true, false, false, false, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
                 reinforce_stage_waves(&mut waves, &mut rng);
                 limit_wave_payloads(&mut waves);
                 for (index, wave) in waves.iter().enumerate() {
@@ -1175,7 +1227,7 @@ mod progression_tests {
     fn full_pool_converts_flag_waves_and_preserves_duck_armor() {
         let mut rng = StdRng::seed_from_u64(41);
         let stage = StageConfig { map: StageMap::Pool, ..HARD_STAGES[0] };
-        let mut waves = generate_room_waves(&stage, "1", Difficulty::Hard, 0.5, false, true, false, false, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
+        let mut waves = generate_room_waves(&stage, "1", &[], Difficulty::Hard, 0.5, false, true, false, false, &mut rng, &GameConfig::empty(), SeatModifiers::STANDARD);
         let armored = SpawnArmor { helm_type: Some(BUCKET), extra_helm_type: Some(CONE), shield_type: None };
         waves[0].push(ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: armored });
         enforce_full_pool_waves(&mut waves);
@@ -1208,11 +1260,11 @@ mod progression_tests {
         let mut rng = StdRng::seed_from_u64(99);
         let config = GameConfig::parse(br#"{"waves":{"zombies":{"17":{"weight":1000000}}}}"#).unwrap();
         let day_stage = StageConfig { map: StageMap::Day, ..NORMAL_STAGES[0] };
-        let day_waves = generate_room_waves(&day_stage, "1", Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
+        let day_waves = generate_room_waves(&day_stage, "1", &[], Difficulty::Normal, 0.5, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
         assert!(day_waves.iter().skip(4).flatten().any(|z| z.kind == ZOMBIE_DIGGER));
 
         let roof_stage = StageConfig { map: StageMap::Roof, ..NORMAL_STAGES[5] };
-        let roof_waves = generate_room_waves(&roof_stage, "1", Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
+        let roof_waves = generate_room_waves(&roof_stage, "1", &[], Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
         assert!(roof_waves.iter().flatten().all(|z| z.kind != ZOMBIE_DIGGER));
     }
 }

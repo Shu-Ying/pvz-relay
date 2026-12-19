@@ -355,17 +355,27 @@ pub unsafe extern "C" fn pvz_online_create_room_ex(
     slot: u8,
     code: *const c_char,
     allow_spectate: bool,
+    use_qq_avatar: std::ffi::c_int,
+    avatar_save_key: *const c_char,
 ) -> *mut Peer {
     let p = (|| {
         let address = unsafe { endpoint_from_c(endpoint, insecure) }?;
         let password = unsafe { password_from_c(password) }?;
         let cache = unsafe { optional(cache) }?.map(PathBuf::from);
+        let use_qq = use_qq_avatar != 0;
+        let avatar_key = if use_qq {
+            unsafe { optional(avatar_save_key) }?.filter(|v| valid_key(v))
+        } else {
+            None
+        };
         let options = AdmissionOptions {
             uid: unsafe { optional(uid) }?,
             key: unsafe { optional(key) }?,
             slot: (slot != 0).then_some(slot),
             code: unsafe { optional(code) }?,
             allow_spectate,
+            use_qq_avatar: use_qq && avatar_key.is_some(),
+            avatar_save_key: avatar_key,
         };
         if options.uid.as_deref().is_some_and(|v| !valid_uid(v))
             || options.key.as_deref().is_some_and(|v| !valid_key(v))
@@ -377,6 +387,32 @@ pub unsafe extern "C" fn pvz_online_create_room_ex(
         Peer::open(address, password, cache, options)
     })();
     Box::into_raw(Box::new(p.unwrap_or_else(Peer::failure)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_send_avatar(
+    peer: *mut Peer,
+    avatar: u8,
+    use_qq_avatar: std::ffi::c_int,
+    avatar_save_key: *const c_char,
+) -> bool {
+    if avatar >= 5 {
+        return false;
+    }
+    let use_qq = use_qq_avatar != 0;
+    let key = if use_qq {
+        unsafe { optional(avatar_save_key) }
+            .ok()
+            .flatten()
+            .filter(|v| valid_key(v) && !v.bytes().any(|b| b.is_ascii_whitespace()))
+    } else {
+        None
+    };
+    let line = match key {
+        Some(k) => format!("AVATAR_QQ {avatar} 1 {k}\n"),
+        None => format!("AVATAR_QQ {avatar} 0 -\n"),
+    };
+    unsafe { pvz_online_peer_send(peer, line.as_ptr(), line.len()) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pvz_online_loadout_ready(
@@ -458,10 +494,10 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             .unwrap();
         let msg = socket.next().await.unwrap().unwrap();
         let hello: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        assert_eq!(hello["protocol_version"], 32);
+        assert_eq!(hello["protocol_version"], 34);
         socket
             .send(Message::Text(
-                serde_json::json!({"type":"hello","protocol_version":32,"join_resume_token":true})
+                serde_json::json!({"type":"hello","protocol_version":34,"join_resume_token":true})
                     .to_string()
                     .into(),
             ))
@@ -476,6 +512,8 @@ async fn ffi_bridges_create_options_and_extension_tail() {
         assert!(admission["cloud_save_key"] == "sample");
         assert_eq!(admission["resume_code"], "AAAA-BBBB");
         assert_eq!(admission["extensions"], serde_json::json!([123, 456]));
+        assert_eq!(admission["use_qq_avatar"], true);
+        assert_eq!(admission["avatar_save_key"], "sample");
     });
     let peer = unsafe {
         pvz_online_create_room_ex(
@@ -488,6 +526,8 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             2,
             c"AAAA-BBBB".as_ptr(),
             false,
+            1,
+            c"sample".as_ptr(),
         )
     };
     let line = b"CREATE 4 2 41 - guest 0 41 ext=123,456\n";

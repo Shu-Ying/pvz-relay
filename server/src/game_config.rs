@@ -180,7 +180,22 @@ impl GameConfig {
                 "ult_range_px": 56, "ult_front_range_px": 116,
                 "ult_area_back_px": 120, "ult_area_front_px": 150
             }));
+            static EXPLORER: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "speed_multiplier": 1.35, "burn_plant_cooldown_ticks": 30, "throw_min_distance_tiles": 1.5,
+                "throw_interval_ticks": 600, "throw_stop_ticks": 35, "throw_max_count": 3,
+                "throw_direct_damage": 50, "throw_fire_gauge_percent": 100, "charmed_bite_fire_gauge_percent": 20
+            }));
+            static EXPLORER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(450));
+            static UMBRELLA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "acid_rain_damage_per_sec": 2.0, "basketball_damage": 5,
+                "bungee_damage": 20, "gargantuar_throw_damage": 20, "torch_damage": 10
+            }));
+            static FIRE_GAUGE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(25));
             match path {
+                ["zombie_health", "33"] => Some(&EXPLORER_HEALTH),
+                ["zombie_mechanics", "explorer", key] => EXPLORER.get(*key),
+                ["plant_mechanics", "umbrella_leaf", key] => UMBRELLA.get(*key),
+                ["zombie_mechanics", "iron_door", "fire_burn_gauge_percent"] => Some(&FIRE_GAUGE),
                 ["sun_crit", key] => DEFAULTS.get(*key),
                 ["bonkchoy", key] => BONK_REACH.get(*key),
                 _ => None,
@@ -386,6 +401,45 @@ mod client_api {
 }
 
 #[test]
+fn explorer_defaults_match_shipped_config() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    assert_eq!(shipped.values["zombie_health"]["33"], 450);
+    assert_eq!(empty.int(&["zombie_health", "33"], -1, 1, 100_000), 450);
+    let mechanics = shipped.values["zombie_mechanics"]["explorer"].as_object().unwrap();
+    assert_eq!(mechanics.len(), 9);
+    for (key, value) in mechanics {
+        assert_eq!(empty.value(&["zombie_mechanics", "explorer", key]), Some(value));
+    }
+    for stages in shipped.values["waves"]["stages"].as_object().unwrap().values() {
+        for (index, stage) in stages.as_object().unwrap() {
+            assert_eq!(stage["zombiePool"].as_array().unwrap().contains(&Value::from(33)), index != "1");
+        }
+    }
+}
+
+#[test]
+fn umbrella_and_reflection_defaults_match_shipped_config() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    for (key, expected) in [
+        ("acid_rain_damage_per_sec", Value::from(2.0)),
+        ("basketball_damage", Value::from(5)),
+        ("bungee_damage", Value::from(20)),
+        ("gargantuar_throw_damage", Value::from(20)),
+        ("torch_damage", Value::from(10)),
+    ] {
+        assert_eq!(empty.value(&["plant_mechanics", "umbrella_leaf", key]), Some(&expected));
+        assert_eq!(shipped.values["plant_mechanics"]["umbrella_leaf"][key], expected);
+    }
+    let path = ["zombie_mechanics", "iron_door", "fire_burn_gauge_percent"];
+    assert_eq!(empty.int(&path, -1, 0, 100), 25);
+    assert_eq!(shipped.values["zombie_mechanics"]["iron_door"]["fire_burn_gauge_percent"], 25);
+    let invalid = GameConfig::parse(br#"{"zombie_mechanics":{"iron_door":{"fire_burn_gauge_percent":101}}}"#).unwrap();
+    assert_eq!(invalid.int(&path, 25, 0, 100), 25);
+}
+
+#[test]
 fn bonk_reach_defaults_match_config_and_preserve_legacy_overrides() {
     let empty = GameConfig::parse(b"{}").unwrap();
     let shipped = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
@@ -429,6 +483,7 @@ fn boss_multipliers_default_and_clamp_independently() {
     assert_eq!(empty.boss_element_interrupt_buildup_multiplier(), 0.5);
 
     let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    assert_eq!(shipped.values["zombie_mechanics"]["iron_door"]["fire_damage"], 40);
     assert_eq!(shipped.boss_element_buildup_multiplier(), 0.05);
     assert_eq!(shipped.boss_element_interrupt_buildup_multiplier(), 0.5);
     let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();

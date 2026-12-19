@@ -10,7 +10,7 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 32;
+pub(super) const VERSION: u32 = 34;
 
 fn default_true() -> bool {
     true
@@ -44,6 +44,10 @@ pub(crate) enum Request {
         identity: String,
         avatar: u8,
         player_name_hex: String,
+        #[serde(default)]
+        use_qq_avatar: bool,
+        #[serde(default)]
+        avatar_save_key: Option<String>,
     },
     Join {
         client_uid: Option<String>,
@@ -57,6 +61,10 @@ pub(crate) enum Request {
         identity: String,
         avatar: u8,
         player_name_hex: String,
+        #[serde(default)]
+        use_qq_avatar: bool,
+        #[serde(default)]
+        avatar_save_key: Option<String>,
     },
     Resume {
         client_uid: Option<String>,
@@ -67,6 +75,10 @@ pub(crate) enum Request {
     },
     Command {
         line: String,
+        #[serde(default)]
+        use_qq_avatar: bool,
+        #[serde(default)]
+        avatar_save_key: Option<String>,
     },
     SpectateTicket {
         match_id: u64,
@@ -120,6 +132,7 @@ pub(super) enum Reply {
 pub(super) struct Health {
     pub cloud_save_enabled: bool,
     pub profile_sync_enabled: bool,
+    pub qq_avatar_enabled: bool,
     pub status: &'static str,
     pub protocol_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -935,7 +935,7 @@ impl RoomState {
         } else {
             run.current_stage().map.rows()
         };
-        let mut combat = Room::with_game_config(&vec![rows; cp.capacity], self.game_config.clone())
+        let mut combat = Room::with_game_config(&vec![rows; cp.capacity], self.game_config.clone(), &run.extensions)
             .map_err(|_| INVALID)?;
         for (i, m) in self.members.iter().enumerate() {
             if m.is_none() {

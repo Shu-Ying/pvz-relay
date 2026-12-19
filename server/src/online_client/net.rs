@@ -33,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 32;
+pub(super) const VERSION: u32 = 34;
 
 fn default_true() -> bool {
     true
@@ -85,6 +85,10 @@ pub(super) enum Request<'a> {
         identity: &'a str,
         avatar: u8,
         player_name_hex: &'a str,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        use_qq_avatar: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        avatar_save_key: Option<String>,
     },
     Join {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +103,10 @@ pub(super) enum Request<'a> {
         identity: &'a str,
         avatar: u8,
         player_name_hex: &'a str,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        use_qq_avatar: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        avatar_save_key: Option<String>,
     },
     Resume {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,6 +117,10 @@ pub(super) enum Request<'a> {
     },
     Command {
         line: &'a str,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        use_qq_avatar: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        avatar_save_key: Option<String>,
     },
     SpectateTicket {
         match_id: u64,
@@ -169,6 +181,8 @@ struct Health {
     cloud_save_enabled: bool,
     #[serde(default)]
     profile_sync_enabled: bool,
+    #[serde(default)]
+    qq_avatar_enabled: bool,
     status: String,
     protocol_version: u32,
     requires_password: bool,
@@ -564,9 +578,10 @@ async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String,
             u8::from(health.spectate_enabled),
             if include_cloud {
                 format!(
-                    " {} {}",
+                    " {} {} {}",
                     u8::from(health.cloud_save_enabled),
-                    u8::from(health.profile_sync_enabled)
+                    u8::from(health.profile_sync_enabled),
+                    u8::from(health.qq_avatar_enabled),
                 )
             } else {
                 String::new()
@@ -858,4 +873,39 @@ pub unsafe extern "C" fn pvz_online_query_poll(
 #[unsafe(no_mangle)]
 pub extern "C" fn pvz_online_protocol_version() -> u32 {
     VERSION
+}
+
+const ANNOUNCE_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ANNOUNCE_BODY: usize = 16 * 1024;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_announce_fetch_open(url: *const c_char) -> *mut Query {
+    let q = (|| {
+        let raw = unsafe { text_from_c(url) }?;
+        let parsed = Url::parse(raw.trim()).map_err(|_| INVALID_SERVER)?;
+        let scheme_ok = parsed.scheme() == "https"
+            || (parsed.scheme() == "http"
+                && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")));
+        if !scheme_ok || parsed.host().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(INVALID_SERVER);
+        }
+        Query::spawn(async move {
+            let exchange = async {
+                let mut reader = get_json(&parsed).await?;
+                let head = read_http_head(&mut reader).await?;
+                if head.status != 200 {
+                    return Ok(error_line(&format!("HTTP_{}", head.status)));
+                }
+                let body =
+                    read_body_limited(&mut reader, head.length, head.chunked, MAX_ANNOUNCE_BODY)
+                        .await?;
+                let text = String::from_utf8(body).map_err(|_| INVALID_RESPONSE)?;
+                Ok(format!("OK\n{text}"))
+            };
+            timeout(ANNOUNCE_TOTAL_TIMEOUT, exchange)
+                .await
+                .unwrap_or(Err(TIMEOUT))
+        })
+    })();
+    Box::into_raw(Box::new(q.unwrap_or_else(Query::failure)))
 }

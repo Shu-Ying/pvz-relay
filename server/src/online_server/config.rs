@@ -15,6 +15,10 @@ const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 struct FileSettings {
     cloud_save_enabled: bool,
     profile_sync_enabled: Option<bool>,
+    qq_avatar_enabled: Option<bool>,
+    avatar_cache_max_entries: usize,
+    avatar_cache_max_bytes: usize,
+    avatar_cache_ttl_sec: u64,
     cloud_save_base_url: Option<String>,
     cloud_save_bearer_token: Option<String>,
     cloud_save_timeout_ms: u64,
@@ -42,6 +46,10 @@ impl Default for FileSettings {
         Self {
             cloud_save_enabled: false,
             profile_sync_enabled: None,
+            qq_avatar_enabled: None,
+            avatar_cache_max_entries: 512,
+            avatar_cache_max_bytes: 16 * 1024 * 1024,
+            avatar_cache_ttl_sec: 86_400,
             cloud_save_base_url: None,
             cloud_save_bearer_token: None,
             cloud_save_timeout_ms: 3000,
@@ -69,6 +77,10 @@ impl Default for FileSettings {
 pub(super) struct Settings {
     pub cloud: Option<super::cloud_save_client::Client>,
     pub profile_sync_enabled: bool,
+    pub qq_avatar_enabled: bool,
+    pub avatar_cache_max_entries: usize,
+    pub avatar_cache_max_bytes: usize,
+    pub avatar_cache_ttl: Duration,
     pub bind: SocketAddr,
     pub max_rooms: usize,
     pub empty_room_ttl: Duration,
@@ -183,9 +195,37 @@ impl Settings {
             .or(settings.profile_sync_enabled);
         let profile_sync_enabled =
             profile_sync_override.unwrap_or(cloud_enabled) && cloud.is_some();
+        let qq_avatar_override = env::var("PVZ_QQ_AVATAR_ENABLED")
+            .ok()
+            .and_then(|v| match v.as_str() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            })
+            .or(settings.qq_avatar_enabled);
+        let qq_avatar_enabled = qq_avatar_override.unwrap_or(cloud_enabled) && cloud.is_some();
+        let avatar_cache_max_entries = env::var("PVZ_AVATAR_CACHE_MAX_ENTRIES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(settings.avatar_cache_max_entries);
+        let avatar_cache_max_bytes = env::var("PVZ_AVATAR_CACHE_MAX_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(settings.avatar_cache_max_bytes);
+        let avatar_cache_ttl_sec = env::var("PVZ_AVATAR_CACHE_TTL_SEC")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(settings.avatar_cache_ttl_sec);
+        if avatar_cache_max_entries == 0 || avatar_cache_max_bytes == 0 || avatar_cache_ttl_sec == 0 {
+            return Err(invalid("avatar cache limits and ttl must be positive"));
+        }
         Ok(Self {
             cloud,
             profile_sync_enabled,
+            qq_avatar_enabled,
+            avatar_cache_max_entries,
+            avatar_cache_max_bytes,
+            avatar_cache_ttl: Duration::from_secs(avatar_cache_ttl_sec),
             bind: settings.bind,
             // Accept older configurations (including 32) without exceeding the service ceiling.
             max_rooms: settings.max_rooms.min(MAX_HOSTED_ROOMS),

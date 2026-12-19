@@ -26,6 +26,8 @@ use tokio_tungstenite::{
 use crate::room_service::{MemberProfile, RoomAdmission, RoomError, RoomSettings};
 
 use super::{
+    avatar_cache::{AvatarCache, AvatarServeResult},
+    cloud_save_client::valid_avatar_token,
     config::Settings,
     protocol::{Health, Reply, Request, VERSION},
     rooms::{Membership, Rooms},
@@ -49,6 +51,7 @@ pub(super) struct Slots {
     coop_frame: Semaphore,
     stats: Semaphore,
     profile_sync: Semaphore,
+    avatar: Semaphore,
 }
 
 impl Slots {
@@ -60,6 +63,7 @@ impl Slots {
             coop_frame: Semaphore::new(max_rooms * 8 + 16),
             stats: Semaphore::new(64),
             profile_sync: Semaphore::new(24),
+            avatar: Semaphore::new(32),
         }
     }
 }
@@ -93,6 +97,7 @@ pub(super) async fn handle(
     slots: &Slots,
     settings: &Settings,
     rooms: &Rooms,
+    avatar_cache: &AvatarCache,
     spectate: Option<&spectate::Service>,
     global: Arc<Mutex<GlobalBudget>>,
 ) {
@@ -100,7 +105,7 @@ pub(super) async fn handle(
         return;
     }
     let Ok(Ok(Some((mut ws, route, _slot, updates)))) =
-        timeout(HTTP_TIMEOUT, accept(socket, settings, rooms, slots, header_slot)).await
+        timeout(HTTP_TIMEOUT, accept(socket, settings, rooms, avatar_cache, slots, header_slot)).await
     else {
         return;
     };
@@ -127,6 +132,7 @@ async fn accept<'a>(
     socket: TcpStream,
     settings: &Settings,
     rooms: &Rooms,
+    avatar_cache: &AvatarCache,
     slots: &'a Slots,
     header_slot: OwnedSemaphorePermit,
 ) -> io::Result<Option<(Socket, Route, SemaphorePermit<'a>, bool)>> {
@@ -210,8 +216,24 @@ async fn accept<'a>(
         serve_config(&mut write, target, &headers, rooms).await?;
         return Ok(None);
     }
+    if request_line.split(|&b| b == b' ').nth(1).is_some_and(|p| p.starts_with(b"/avatar/")) {
+        drop(header_slot);
+        serve_avatar(
+            ip,
+            request_line,
+            &headers,
+            &mut write,
+            slots,
+            settings,
+            rooms,
+            avatar_cache,
+        )
+        .await?;
+        write.shutdown().await?;
+        return Ok(None);
+    }
     if request_line.split(|&b| b == b' ').nth(1).is_some_and(|p| p.starts_with(b"/admin/")) {
-        let (status, body) = match maintenance::admin(ip, &headers, &mut reader).await {
+        let (status, body) = match maintenance::admin(ip, &headers, &mut reader, rooms, avatar_cache).await {
             Ok(body) => ("200 OK", body),
             Err(status) => (status, maintenance::error(status)),
         };
@@ -231,6 +253,7 @@ async fn accept<'a>(
             let body = serde_json::to_vec(&Health {
                 cloud_save_enabled: rooms.cloud.is_some(),
                 profile_sync_enabled: settings.profile_sync_enabled && rooms.cloud.is_some(),
+                qq_avatar_enabled: settings.qq_avatar_enabled && rooms.cloud.is_some(),
                 status: "ok",
                 protocol_version: VERSION,
                 release_version: maintenance::release_version(),
@@ -467,7 +490,7 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         _ => {}
                     }
-                    dispatch(rooms, &mut membership, connection, request, now, spectate).await
+                    dispatch(settings, rooms, &mut membership, connection, request, now, spectate).await
                 }
                 Err(_) => Err("INVALID"),
             },
@@ -503,7 +526,25 @@ async fn wait_for_revocation(membership: &mut Option<Membership>) -> Option<Room
     }
 }
 
+async fn resolve_qq_avatar(
+    settings: &Settings,
+    rooms: &Rooms,
+    use_qq_avatar: bool,
+    avatar_save_key: Option<String>,
+) -> Option<(String, u32)> {
+    let key = avatar_save_key.filter(|k| !k.trim().is_empty())?;
+    if !settings.qq_avatar_enabled || !use_qq_avatar {
+        drop(key);
+        return None;
+    }
+    let client = rooms.cloud.as_ref()?;
+    let result = client.bind_avatar(&key).await;
+    drop(key);
+    result
+}
+
 async fn dispatch(
+    settings: &Settings,
     rooms: &Rooms,
     membership: &mut Option<Membership>,
     connection: u64,
@@ -538,13 +579,24 @@ async fn dispatch(
                 rooms: rooms.list(),
             });
         }
-        Request::Command { line } => {
+        Request::Command {
+            line,
+            use_qq_avatar,
+            avatar_save_key,
+        } => {
             let member = membership.as_ref().ok_or("SESSION")?;
             if line.len() > ROOM_COMMAND_LIMIT || line.chars().any(char::is_control) {
                 return Err("INVALID");
             }
             let parts: Vec<_> = line.split_ascii_whitespace().collect();
-            let text = member.command(&parts, now);
+            let text = if let ["AVATAR", avatar] = parts.as_slice() {
+                let qq_avatar =
+                    resolve_qq_avatar(settings, rooms, use_qq_avatar, avatar_save_key).await;
+                member.command_avatar(avatar, qq_avatar, now)
+            } else {
+                drop(avatar_save_key);
+                member.command(&parts, now)
+            };
             if text == "LEFT\n" {
                 *membership = None;
             }
@@ -585,8 +637,10 @@ async fn dispatch(
             avatar,
             player_name_hex,
             extensions,
+            use_qq_avatar,
+            avatar_save_key,
         } => {
-            let settings = RoomSettings::hosted_with_spectate(
+            let room_settings = RoomSettings::hosted_with_spectate(
                 capacity,
                 difficulty,
                 allow_spectate,
@@ -616,8 +670,10 @@ async fn dispatch(
                     Default::default()
                 };
             creation.uid = client_uid;
+            creation.qq_avatar =
+                resolve_qq_avatar(settings, rooms, use_qq_avatar, avatar_save_key).await;
             let (id, member) =
-                rooms.create_online(connection, settings, profile, Instant::now(), creation)?;
+                rooms.create_online(connection, room_settings, profile, Instant::now(), creation)?;
             (id, token, member)
         }
         Request::Join {
@@ -630,6 +686,8 @@ async fn dispatch(
             avatar,
             player_name_hex,
             extensions,
+            use_qq_avatar,
+            avatar_save_key,
         } => {
             let token = match resume_token {
                 Some(token)
@@ -640,6 +698,8 @@ async fn dispatch(
                 Some(_) => return Err("INVALID"),
                 None => format!("{:032x}", rand::random::<u128>()),
             };
+            let qq_avatar =
+                resolve_qq_avatar(settings, rooms, use_qq_avatar, avatar_save_key).await;
             let profile = MemberProfile {
                 extensions: &extensions,
                 key: &token,
@@ -659,7 +719,8 @@ async fn dispatch(
                     password_hex,
                 }
             };
-            let member = rooms.attach_online(&room_id, connection, admission, now, client_uid)?;
+            let member =
+                rooms.attach_online(&room_id, connection, admission, Instant::now(), client_uid, qq_avatar)?;
             (room_id, token, member)
         }
         Request::Resume {
@@ -677,6 +738,7 @@ async fn dispatch(
                 },
                 now,
                 client_uid,
+                None,
             )?;
             (room_id, resume_token, member)
         }
@@ -981,6 +1043,135 @@ async fn serve_profile_sync(
                 br#"{"error":"upstream_unavailable"}"#,
             )
             .await
+        }
+    }
+}
+
+async fn write_empty_response(
+    write: &mut OwnedWriteHalf,
+    status: &str,
+    extra_headers: &str,
+) -> io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\n{extra_headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    write.write_all(header.as_bytes()).await
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn serve_avatar(
+    ip: std::net::IpAddr,
+    request_line: &[u8],
+    headers: &[u8],
+    write: &mut OwnedWriteHalf,
+    slots: &Slots,
+    settings: &Settings,
+    rooms: &Rooms,
+    avatar_cache: &AvatarCache,
+) -> io::Result<()> {
+    let Some(line) = std::str::from_utf8(request_line).ok() else {
+        return write_empty_response(write, "400 Bad Request", "Cache-Control: no-store\r\n").await;
+    };
+    let mut parts = line.split_ascii_whitespace();
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return write_empty_response(write, "400 Bad Request", "Cache-Control: no-store\r\n").await;
+    };
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return write_empty_response(write, "400 Bad Request", "Cache-Control: no-store\r\n").await;
+    }
+    if method != "GET" {
+        return write_empty_response(
+            write,
+            "405 Method Not Allowed",
+            "Allow: GET\r\nCache-Control: no-store\r\n",
+        )
+        .await;
+    }
+    if !settings.qq_avatar_enabled {
+        return write_empty_response(write, "404 Not Found", "Cache-Control: no-store\r\n").await;
+    }
+    let Some(client) = rooms.cloud.as_ref() else {
+        return write_empty_response(write, "404 Not Found", "Cache-Control: no-store\r\n").await;
+    };
+    let Ok(_slot) = slots.avatar.try_acquire() else {
+        return write_empty_response(
+            write,
+            "503 Service Unavailable",
+            "Cache-Control: no-store\r\n",
+        )
+        .await;
+    };
+    if !avatar_cache.allow_ip(ip) {
+        return write_empty_response(
+            write,
+            "429 Too Many Requests",
+            "Cache-Control: no-store\r\n",
+        )
+        .await;
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let Some(token) = path.strip_prefix("/avatar/") else {
+        return write_empty_response(write, "400 Bad Request", "Cache-Control: no-store\r\n").await;
+    };
+    if !valid_avatar_token(token) {
+        return write_empty_response(write, "400 Bad Request", "Cache-Control: no-store\r\n").await;
+    }
+    if !query.is_empty() {
+        let valid_query = query
+            .strip_prefix("rev=")
+            .is_some_and(|v| !v.is_empty() && v.parse::<u32>().is_ok());
+        if !valid_query {
+            return write_empty_response(write, "400 Bad Request", "Cache-Control: no-store\r\n")
+                .await;
+        }
+    }
+    let if_none_match = std::str::from_utf8(headers)
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .skip(1)
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case("If-None-Match"))
+                .map(|(_, v)| v.trim().to_owned())
+        });
+    match avatar_cache
+        .get_or_fetch(client, token, if_none_match.as_deref())
+        .await
+    {
+        AvatarServeResult::Ok { bytes, etag } => {
+            let etag_hdr = etag
+                .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
+                .map(|v| format!("ETag: {v}\r\n"))
+                .unwrap_or_default();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n{etag_hdr}Cache-Control: public, max-age=3600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            write.write_all(header.as_bytes()).await?;
+            write.write_all(&bytes).await
+        }
+        AvatarServeResult::NotModified { etag } => {
+            let etag_hdr = etag
+                .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
+                .map(|v| format!("ETag: {v}\r\n"))
+                .unwrap_or_default();
+            write_empty_response(
+                write,
+                "304 Not Modified",
+                &format!("{etag_hdr}Cache-Control: public, max-age=3600\r\n"),
+            )
+            .await
+        }
+        AvatarServeResult::Forbidden => {
+            write_empty_response(write, "403 Forbidden", "Cache-Control: no-store\r\n").await
+        }
+        AvatarServeResult::NotFound => {
+            write_empty_response(write, "404 Not Found", "Cache-Control: no-store\r\n").await
+        }
+        AvatarServeResult::BadGateway => {
+            write_empty_response(write, "502 Bad Gateway", "Cache-Control: no-store\r\n").await
         }
     }
 }

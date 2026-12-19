@@ -319,9 +319,10 @@ impl RoomState {
     }
 
     pub(super) fn append_watch_seats(&self, reply: &mut String) {
+        let hosted = self.settings.port.is_none();
         for (index, slot) in self.observers.iter().enumerate() {
             if let Some(member) = slot {
-                writeln!(
+                write!(
                     reply,
                     "WATCH_SEAT {} {} {} {} {}",
                     index + 1,
@@ -331,6 +332,19 @@ impl RoomState {
                     member.name
                 )
                 .unwrap();
+                if hosted {
+                    writeln!(
+                        reply,
+                        " {} {}",
+                        member.avatar_token.as_deref().unwrap_or("-"),
+                        member.avatar_rev
+                    )
+                    .unwrap();
+                } else {
+                    reply.push('\n');
+                }
+            } else if hosted {
+                writeln!(reply, "WATCH_SEAT {} 0 0 0 - - 0", index + 1).unwrap();
             } else {
                 writeln!(reply, "WATCH_SEAT {} 0 0 0 -", index + 1).unwrap();
             }

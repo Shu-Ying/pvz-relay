@@ -690,6 +690,30 @@ fn stage_clear_keeps_run_totals_and_credits_fire_to_departed_player() {
 }
 
 #[test]
+fn explorer_breach_requires_slot_and_three_bit_state() {
+    for enabled in [false, true] {
+        let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+        join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+        room.member_mut(1).extensions = vec![0, 0, 0, 0, 0, 0, 123];
+        if enabled {
+            room.member_mut(2).extensions = room.member(1).extensions.clone();
+        }
+        start(&mut room, now, &[2]);
+        for state in 0..=8 {
+            let id = state + 1;
+            let body = format!("33 2 450 0 0 0 0 0 {} ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", state << 16);
+            let reply = command(&mut room, 1, &format!("M 1 BREACH {id} {body}"), now);
+            if enabled && state < 8 {
+                assert_eq!(reply, format!("BREACHED {id}\n"));
+                assert!(command(&mut room, 2, "SYNC", now).contains(&format!("ZOMBIE 1 {id} {body}")));
+            } else {
+                assert_eq!(reply, format!("REJECT {id}\n"));
+            }
+        }
+    }
+}
+
+#[test]
 fn room_breaches_require_the_element_component_and_preserve_frostbite() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
@@ -1573,9 +1597,24 @@ fn extensions_are_frozen_per_run_and_checked_on_admission() {
 }
 
 #[test]
+fn missing_explorer_is_allowed_only_for_observers() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    for seat in 1..=2 {
+        room.member_mut(seat).extensions = vec![0, 0, 0, 0, 0, 0, 123];
+    }
+    start(&mut room, now, &[2]);
+    watch_room(&mut room, 3, "watch-key", "watch-id", "-", now).unwrap();
+    assert!(command(&mut room, 3, "SYNC", now).contains("EXTENSIONS 0 0 0 0 0 0 123\n"));
+    room.disconnect(2, now);
+    assert_eq!(room.handshake_v4(4, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION,
+        "room-id", "guest-key", "ext="], now), Err("EXTENSIONS"));
+}
+
+#[test]
 fn missing_partner_pack_excludes_extensions_from_coop() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-    room.member_mut(1).extensions = vec![123, 456, 789, 42];
+    room.member_mut(1).extensions = vec![123, 456, 789, 42, 1, 2, 3];
     join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
     assert!(room.shared_extensions().is_empty());
     for actor in [1, 2] {
@@ -2892,7 +2931,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "36");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "37");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();

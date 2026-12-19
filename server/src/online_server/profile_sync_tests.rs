@@ -166,10 +166,11 @@ async fn profile_sync_e2e_and_health_op4_and_64bit_roundtrip() {
     let q4 = unsafe { pvz_online_query_open(&ep, ptr::null(), true, 4) };
     let h4 = poll_query_string(q4).await;
     let parts4: Vec<&str> = h4.split_ascii_whitespace().collect();
-    assert_eq!(parts4.len(), 7, "op4 reply: {h4}");
+    assert_eq!(parts4.len(), 8, "op4 reply: {h4}");
     assert_eq!(parts4[0], "OK");
     assert_eq!(parts4[5], "1");
     assert_eq!(parts4[6], "1");
+    assert_eq!(parts4[7], "1");
 
     let q0 = unsafe { pvz_online_query_open(&ep, ptr::null(), true, 0) };
     let h0 = poll_query_string(q0).await;

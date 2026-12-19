@@ -100,7 +100,37 @@
 - **冰梭霜轨与豌豆弹幕**：冰锥保留冰爆和家族暴击率加成。普通贴地弹经过冰道时，以提高后的暴击率和发射时的同一次随机值判定是否转为穿透弹。气浪继承弹体记录的家族元素，火炬清除弹体的家族元素后，气浪也按普通伤害结算。
 - **热更新配置**：词条权重、开关、附着量、暴击率、衍生伤害倍率、破冰穿甲比例、`shock_internal_cooldown_sec`、`shock_chain_buildup_ratio` 和 `element_resistance` 可在 [game_config.json](../server/game_config.json) 中配置。Windows Release 构建将该文件复制到 `build/windows/Release/`，局域网房间在创建时读取配置。
 
-## 6. 验证入口
+## 6. 植物冰火槽与铁门反射
+
+植物按 PlantID 共用一个冰火槽。两种元素各有 500 刻疲劳。异色蓄力先按 1:1 抵消，只有溢出量受来袭元素的疲劳限制。未满槽等 200 刻后每刻衰减 10 bp。下雪每次加 2000 bp，冻结持续 200 刻，正在灼烧时忽略雪脉冲。
+
+铁门反弹火豌豆直伤由 `zombie_mechanics.iron_door.fire_damage` 控制，默认 40。植物冻结时直伤乘 2.5，立即解冻并进入冰疲劳，该击不涨火槽。其余情况先结算直伤，存活后按 `zombie_mechanics.iron_door.fire_burn_gauge_percent` 增加火槽（默认 25%，可配 0–100）。无抵消、衰减或疲劳时，连续 4 发点燃。魅惑铁门反射命中僵尸使用同一基础增量，走原有火伤、盾挡、抗性和元素反应路径。玩家普通火豌豆的 `ZombieElementComponent::FirePeaPercent` 仍为 5%。旧配置中的 `burn_ticks` 和 `burn_damage_per_second` 不再控制新反射。
+
+植物点燃时按本体当前血量的 25% 四舍五入，最少 1 点，无上限。300 刻内按累计应扣值的差分扣除，先扣自身护甲，溢出扣本体，不转移给南瓜头。强制点燃可绕过火疲劳或刷新快照，冻结时仍优先融化。
+
+植物元素为本局临时状态，读档和重开清空。跨座位的 SNOWSTACK 仅携带冰槽、冻结或冰疲劳。合作与观战通过现有 Meter 和悬停行显示火槽和灼烧剩余时间。
+
+## 7. 叶子保护伞耐久
+
+保护伞存活、落地且未冻结时保护周围 3×3。耐久直接消耗本体生命，跳过南瓜头与自身护甲，允许正常回血。即使损耗致死，本次拦截仍然生效。
+
+下列字段位于 `plant_mechanics.umbrella_leaf`。
+
+| 字段 | 默认值 | 结算时机 |
+| --- | ---: | --- |
+| `acid_rain_damage_per_sec` | 2.0 | 降雨时每把伞独立累计，默认每 50 刻扣 1。停雨、暂停、冻结和离地时停止累计，读档或重开清零。 |
+| `basketball_damage` | 5 | 仅在投石车篮球弹飞销毁时扣除，开伞等待期和僵尸豌豆不扣。 |
+| `bungee_damage` | 20 | 蹦极首次被拦截时扣除，盲盒演出除外。 |
+| `gargantuar_throw_damage` | 20 | 巨人投掷的小鬼或盟友首次被伞成功弹飞时扣除。 |
+| `torch_damage` | 10 | 预留接口 `Board::HandleUmbrellaTorchIntercept`。先扣耐久，存活则按剩余血量强制点燃或刷新 300 刻灼烧。 |
+
+## 8. 验证入口
+
+在仓库根目录的 VS x64 开发者命令提示符中执行以下命令，验证植物灼烧、护甲、融化、疲劳、保护伞耐久和反射分流。
+
+```bat
+cl /nologo /std:c++20 /utf-8 /EHsc /Fo:build\windows\PlantElementsTests.obj /Fe:build\windows\PlantElementsTests.exe client\tests\PlantElementsTests.cpp && build\windows\PlantElementsTests.exe
+```
 
 1. 单机用 [Play-Chinese.bat](../Tools/Play-Chinese.bat) 进入关卡并按 `F6` 开启血条。让同一只僵尸交替命中冰、火、毒、感电，核对冰火 1:1 抵消、双槽共存与第三元素替换、2 秒后衰减及疲劳/感电冷却。比较二类正面防具完全挡住的弹道与大喷菇穿透命中，用五类蘑菇核对毒槽增量。
 2. 单机分别制造融化、蒸发、超导、超载、电蚀、冻毒、烈毒与感电连锁，核对直接伤害倍率、防具顺序、击退、水雾与传染。用带双层金属头盔和正面护盾的僵尸检验中毒伤害顺序、破盔溢出以及感电导电倍率。在持续状态或水雾中保存退出，再继续关卡检查剩余效果。

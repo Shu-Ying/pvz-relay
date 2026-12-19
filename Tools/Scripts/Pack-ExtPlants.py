@@ -136,6 +136,40 @@ def stage(source, folder, names, idle, attack, scale, extra_actions=()):
         (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
 
 
+def stage_explorer(source, folder):
+    folder.mkdir(parents=True)
+    for name, actions in (
+        ("ZombieExplorer", {"anim_idle", "anim_walk", "anim_eat", "anim_death"}),
+        ("thrown_torch/ExplorerTorchProj", {"anim_idle"}),
+    ):
+        path = source / "out_v3" / (name + ".reanim")
+        root = ET.fromstring("<root>" + path.read_text(encoding="utf-8-sig") + "</root>")
+        tracks = root.findall("track")
+        labels = {track.findtext("name") for track in tracks}
+        if not actions <= labels or len(tracks) >= 192 or not any(t.startswith("fx_flame_") for t in labels):
+            raise ValueError(f"Invalid tracks in {path}")
+        images = set()
+        for ref in root.iter("i"):
+            if not ref.text:
+                continue
+            if not ref.text.replace("_", "").isalnum():
+                raise ValueError(ref.text)
+            images.add(ref.text)
+            ref.text = "ext_plants/explorer/" + ref.text
+        if not images:
+            raise ValueError(f"No textures in {path}")
+        for image in sorted(images):
+            src = source / "slices_2x" / (image + ".png")
+            with Image.open(src) as part:
+                if any(d <= 0 or d > 4096 or d % 2 for d in part.size):
+                    raise ValueError(src)
+                part.verify()
+            shutil.copyfile(src, folder / src.name)
+        (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
+        print(f"{name}: {len(tracks)} tracks, {len(images)} textures")
+    stage_wave(source / "sounds_selected/burn_plant.wav", folder / "sounds", "burn_plant.wav")
+
+
 def stage_primal_pea(source, folder):
     stage(source, folder, ("PrimalPeashooter",), 31, 31, 0.85)
     work = source.parent
@@ -200,6 +234,7 @@ if __name__ == "__main__":
     parser.add_argument("--primal-pea", type=Path, help="Primal Peashooter conversion output")
     parser.add_argument("--lightning-reed", type=Path, help="Pre-scaled Lightning Reed conversion (requires --base-pak)")
     parser.add_argument("--bonkchoy", type=Path, help="Bonk Choy multi-action output (requires --base-pak)")
+    parser.add_argument("--explorer", type=Path, help="Explorer conversion root containing out_v3 and slices_2x")
     parser.add_argument("--base-pak", type=Path, help="Replace the selected unit in an existing extension pak")
     parser.add_argument("--runtime-dir", type=Path, help="Copy only to this runtime instead of Release and local resource folders")
     args = parser.parse_args()
@@ -207,6 +242,9 @@ if __name__ == "__main__":
     work = args.source.resolve()
     if work.is_relative_to(repo):
         parser.error("Use an external conversion directory")
+    if args.explorer and (not args.base_pak or any((args.reed_bolts, args.lightning_reed, args.bonkchoy,
+                                                    args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
+        parser.error("--explorer requires --base-pak and one target only")
     if args.reed_bolts and (not args.base_pak or args.lightning_reed or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
         parser.error("--reed-bolts requires --base-pak and one target only")
     if args.lightning_reed and (not args.base_pak or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
@@ -223,7 +261,13 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         folder = Path(tmp) / "ext_plants/bloomerang"
         primal = args.primal or work.parent.parent / "primalsunflower/out"
-        if args.reed_bolts:
+        if args.explorer:
+            retain_assets(args.base_pak, Path(tmp), "explorer")
+            for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter", "bonkchoy", "lightningreed"):
+                if not (folder.parent / unit / "icon.png").is_file():
+                    raise ValueError(f"Missing base unit: {unit}")
+            stage_explorer(args.explorer, folder.parent / "explorer")
+        elif args.reed_bolts:
             retain_assets(args.base_pak, Path(tmp), "")
             stage_reed_bolts(work, folder.parent / "lightningreed")
         elif args.base_pak:
@@ -253,7 +297,7 @@ if __name__ == "__main__":
         pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
         if args.primal_pea or (not args.base_pak and pea.is_dir()):
             stage_primal_pea(pea, folder.parent / "primalpeashooter")
-        if (args.base_pak and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
+        if (args.base_pak and not args.explorer and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
             stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
         if not args.base_pak and (args.iceberg or iceberg.is_dir()):
