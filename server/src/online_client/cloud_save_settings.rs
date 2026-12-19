@@ -494,10 +494,10 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             .unwrap();
         let msg = socket.next().await.unwrap().unwrap();
         let hello: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        assert_eq!(hello["protocol_version"], 34);
+        assert_eq!(hello["protocol_version"], 35);
         socket
             .send(Message::Text(
-                serde_json::json!({"type":"hello","protocol_version":34,"join_resume_token":true})
+                serde_json::json!({"type":"hello","protocol_version":35,"join_resume_token":true})
                     .to_string()
                     .into(),
             ))

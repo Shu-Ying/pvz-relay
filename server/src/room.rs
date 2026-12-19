@@ -725,7 +725,12 @@ impl Room {
             && (first_slot.kind == 0 && second_slot.kind == 0
                 || zombie.element.state != 0 || zombie.element.gauge_bp == 0);
         let valid_blind_box = zombie.blind_box.is_none_or(|bb| {
-            bb.real_kind != crate::stage::ZOMBIE_EXPLORER && bb.shell_hp > 0
+            // An unopened Explorer travels as a normal shell, without torch state.
+            (bb.real_kind != crate::stage::ZOMBIE_EXPLORER
+                || (self.explorer_enabled && zombie.kind == crate::stage::ZOMBIE_NORMAL
+                    && bb.real_helm == 0 && bb.real_extra_helm == 0 && bb.real_shield == 0
+                    && bb.real_body_max <= 150_000))
+                && bb.shell_hp > 0
                 && bb.shell_hp <= self.game_config.blind_box_health()
                 && bb.real_helm <= 4
                 && bb.real_extra_helm <= 4

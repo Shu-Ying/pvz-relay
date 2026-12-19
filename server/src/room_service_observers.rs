@@ -209,6 +209,9 @@ impl RoomState {
                 player.ready = false;
                 self.members[target] = Some(player);
             }
+            ["COOP_CAP", "1", "2", "1"] if self.coop_enabled && observer.coop_capable && observer.coop_revision == 2 => {
+                return Ok("COOP_CAPABLE 1 2 1\n".into());
+            }
             ["COOP_CAP", "1", revision @ ("1" | "2")] if self.coop_enabled => {
                 observer.coop_capable = true;
                 observer.coop_revision = if *revision == "2" { 2 } else { 1 };

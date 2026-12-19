@@ -32,6 +32,7 @@ struct FileSettings {
     coop_pair_bytes_per_sec: u64,
     coop_60hz_max_pairs: usize,
     coop_30hz_max_pairs: usize,
+    // Hot-reloaded every five seconds. Zero means unlimited; rates are bytes/s.
     spectate_soft_bytes_per_sec: u64,
     spectate_per_viewer_bytes_per_sec: u64,
     spectate_global_bytes_per_sec: u64,

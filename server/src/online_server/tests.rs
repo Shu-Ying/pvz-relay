@@ -197,7 +197,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 34);
+    assert_eq!(VERSION, 35);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -506,7 +506,22 @@ async fn version_json_hot_reloads_and_rejects_outdated_clients() {
         serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
     };
 
-    assert_eq!(read_manifest(fetch_version().await), manifest_v1);
+    let first = fetch_version().await;
+    let tag = first.lines().find_map(|s| s.strip_prefix("ETag: ")).unwrap().to_owned();
+    assert_eq!(read_manifest(first), manifest_v1);
+    let conditional = |method: &'static str, tag: String| async move {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(format!("{method} /version.json HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: W/{tag}\r\n\r\n").as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response
+    };
+    for method in ["HEAD", "GET"] {
+        let reply = conditional(method, tag.clone()).await;
+        assert!(reply.starts_with("HTTP/1.1 304 Not Modified"));
+        assert!(reply.contains(&format!("ETag: {tag}\r\n")));
+        assert!(reply.ends_with("\r\n\r\n"));
+    }
 
     // Hot-update version.json on disk without restarting server
     let manifest_v2 = json!({
@@ -517,7 +532,10 @@ async fn version_json_hot_reloads_and_rejects_outdated_clients() {
         "android": { "url": "https://example.com/app2.apk", "sha256": "d".repeat(64) }
     });
     std::fs::write(&temp, serde_json::to_vec(&manifest_v2).unwrap()).unwrap();
-    assert_eq!(read_manifest(fetch_version().await), manifest_v2);
+    let head = conditional("HEAD", tag.clone()).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK") && head.ends_with("\r\n\r\n"));
+    assert!(!head.contains(&tag));
+    assert_eq!(read_manifest(conditional("GET", tag).await), manifest_v2);
 
     let mut outdated_game = Peer::connect(&format!("ws://{address}/game")).await;
     assert_eq!(
@@ -610,6 +628,7 @@ async fn coop_control_round_trip_while_the_frame_viewer_is_not_reading() {
     assert_eq!(guest.request(join(room, "guest-coop", "7077")).await["type"], "joined");
     for peer in [&mut host, &mut guest] {
         assert_eq!(peer.command("COOP_CAP 1 2").await, "COOP_CAPABLE 1 2\n");
+        assert_eq!(peer.command("COOP_CAP 1 2 1").await, "COOP_CAPABLE 1 2 1\n");
     }
     assert_eq!(other.request(join(room, "other-coop", "7077")).await["type"], "joined");
     let roster = host.command("SYNC").await;
@@ -747,7 +766,7 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
-    assert_eq!(VERSION, 34);
+    assert_eq!(VERSION, 35);
     let mut partner = Peer::authenticated(&url).await;
     let mut other = Peer::authenticated(&url).await;
     assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");

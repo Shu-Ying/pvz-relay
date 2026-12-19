@@ -2417,9 +2417,21 @@
     "column_like_you_see_em": {
       "enabled": true,
       "weight": 100,
-      "minStage": 1,
-      "startingSun": 500,
-      "waveCount": 25
+      "minStage": 3,
+      "startingSunBonus": 800,
+      "waveCount": 20,
+      "warmupWaves": 3,
+      "zombieHealthMultiplier": 0.65,
+      "armorHealthMultiplier": 0.55,
+      "flagBudgetMultiplier": 1.85,
+      "eliteWeightMultiplier": 0.50,
+      "variantWeightMultiplier": 0.30,
+      "maxVariantId": 8,
+      "seatBudgetMultiplierCap": 1.35,
+      "speedBonusCapPercent": 15,
+      "threatZombieWeightMultiplier": 0.30,
+      "maxThreatZombiesPerWave": 2,
+      "disallowGigaGargantuar": true
     }
   },
   "boss_zomboss": {

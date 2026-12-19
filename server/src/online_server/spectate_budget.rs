@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{VecDeque, BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -72,19 +72,31 @@ impl PairLoad {
 }
 
 pub(super) struct GlobalBudget {
+    usage: VecDeque<(Instant, usize)>,
+    soft_used_bytes: usize,
+    hint_limit: u64,
+    hint: u16,
+    recovery: Option<Instant>,
+    last_grant: BTreeMap<u64, Instant>,
     pairs: PairLoad,
     limits: [usize; 2],
     pub pair_rate: u64,
     spectators: Bucket,
     minimum_burst: usize,
     bucket: Bucket,
-    waiting: BTreeSet<(bool, Instant, u64)>,
-    active: BTreeMap<u64, (bool, Instant, Instant)>,
+    waiting: BTreeSet<(bool, Option<Instant>, u64)>,
+    active: BTreeMap<u64, (bool, Option<Instant>, Instant)>,
 }
 
 impl GlobalBudget {
     pub fn new(rate: u64, burst: usize, now: Instant) -> Self {
         Self {
+            usage: VecDeque::new(),
+            soft_used_bytes: 0,
+            hint_limit: rate,
+            hint: 17,
+            recovery: None,
+            last_grant: BTreeMap::new(),
             pairs: PairLoad::default(),
             limits: [12, 30],
             pair_rate: 0,
@@ -99,6 +111,14 @@ impl GlobalBudget {
     pub fn configure(&mut self, settings: &super::Settings, now: Instant) {
         self.limits = settings.pair_thresholds;
         self.pair_rate = settings.coop_pair_rate.unwrap_or(0);
+        self.hint_limit = match settings.spectator_soft_rate {
+            0 => settings.frame_budget_rate,
+            rate => rate,
+        };
+        if let Some(limits) = settings.spectate {
+            self.minimum_burst = (limits.max_frame_bytes() + super::spectate::FRAME_HEADER)
+                .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });
+        }
         let soft = if settings.frame_budget_rate == 0 { 0 } else { settings.spectator_soft_rate };
         // Aligned 8 ms timers can deliver a whole 30 Hz cohort in a single wake.
         // A one-frame burst for the entire server would strand most of its credit.
@@ -126,6 +146,38 @@ impl GlobalBudget {
         [17, 33, 50][self.pairs.tier]
     }
 
+    // Account completed writes, not reservations or superseded frames.
+    pub fn delivered(&mut self, bytes: usize, now: Instant) {
+        self.usage.push_back((now, bytes));
+        self.soft_used_bytes += bytes;
+    }
+
+    pub fn spectator_spacing(&mut self, now: Instant) -> u16 {
+        while self.usage.front().is_some_and(|&(at, _)| now.saturating_duration_since(at) >= Duration::from_secs(1)) {
+            self.soft_used_bytes -= self.usage.pop_front().unwrap().1;
+        }
+        let limit = self.hint_limit;
+        if limit == 0 {
+            self.hint = 17;
+            self.recovery = None;
+            return 17;
+        }
+        let util = self.soft_used_bytes as f64 / limit as f64;
+        let needed = if util >= 0.95 { 33 } else if util >= 0.85 { 22 } else { 17 };
+        if needed > self.hint {
+            self.hint = needed;
+            self.recovery = None;
+        } else if (self.hint == 33 && util <= 0.80) || (self.hint == 22 && util <= 0.70) {
+            if now.saturating_duration_since(*self.recovery.get_or_insert(now)) >= Duration::from_secs(10) {
+                self.hint = if self.hint == 33 { 22 } else { 17 };
+                self.recovery = Some(now);
+            }
+        } else {
+            self.recovery = None;
+        }
+        self.hint
+    }
+
     fn remove(&mut self, id: u64) {
         if let Some((spectator, entered, _)) = self.active.remove(&id) {
             self.waiting.remove(&(spectator, entered, id));
@@ -137,12 +189,10 @@ impl GlobalBudget {
             self.remove(id);
             return true;
         }
-        if spectator && !self.spectators.allows(bytes, now) {
-            self.remove(id);
-            return false;
-        }
         while let Some(&(_, _, first)) = self.waiting.first() {
-            if now.saturating_duration_since(self.active[&first].2) < Duration::from_millis(250) {
+            let (ordinary, _, last_poll) = self.active[&first];
+            let expiry = Duration::from_millis(if ordinary { 80 } else { 250 });
+            if now.saturating_duration_since(last_poll) < expiry {
                 break;
             }
             self.remove(first);
@@ -150,15 +200,20 @@ impl GlobalBudget {
         if let Some((_, _, last_poll)) = self.active.get_mut(&id) {
             *last_poll = now;
         } else {
-            self.active.insert(id, (spectator, now, now));
-            self.waiting.insert((spectator, now, id));
+            let rank = if spectator { self.last_grant.get(&id).copied() } else { Some(now) };
+            self.active.insert(id, (spectator, rank, now));
+            self.waiting.insert((spectator, rank, id));
         }
         if self.waiting.first().is_some_and(|&(_, _, first)| first == id)
+            && (!spectator || self.spectators.allows(bytes, now))
             && self.bucket.allows(bytes, now)
         {
             self.remove(id);
             self.bucket.take(bytes);
-            if spectator { self.spectators.take(bytes); }
+            if spectator {
+                self.last_grant.insert(id, now);
+                self.spectators.take(bytes);
+            }
             true
         } else {
             false
@@ -210,6 +265,11 @@ impl ViewerBudget {
         allowed
     }
 
+    pub fn reconfigure(&mut self, rate: u64, burst: usize) {
+        self.clear_wait();
+        self.local = Bucket::new(rate, burst, Instant::now());
+    }
+
     pub fn clear_wait(&mut self) {
         if self.queued {
             self.global.lock().unwrap().remove(self.id);
@@ -221,7 +281,9 @@ impl ViewerBudget {
 impl Drop for ViewerBudget {
     fn drop(&mut self) {
         self.clear_wait();
-        if !self.spectator {
+        if self.spectator {
+            self.global.lock().unwrap().last_grant.remove(&self.id);
+        } else {
             self.global.lock().unwrap().pairs.seen.remove(&self.id);
         }
     }
@@ -230,6 +292,50 @@ impl Drop for ViewerBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectator_hysteresis_and_expiry() {
+        let t = Instant::now();
+        let mut g = GlobalBudget::new(1000, 100, t);
+        assert_eq!(g.spectator_spacing(t), 17);
+        g.delivered(850, t);
+        assert_eq!(g.spectator_spacing(t), 22);
+        g.delivered(100, t);
+        assert_eq!(g.spectator_spacing(t), 33);
+        for (s, expected) in [(1,33),(10,33),(11,22),(20,22),(21,17)] {
+            assert_eq!(g.spectator_spacing(t + Duration::from_secs(s)), expected);
+        }
+        assert!(g.try_take(1, 100, t, true));
+        assert!(!g.try_take(2, 100, t, true));
+        assert!(!g.try_take(3, 1, t + Duration::from_millis(79), true));
+        assert!(g.try_take(3, 1, t + Duration::from_millis(80), true));
+    }
+
+    #[test]
+    fn soft_hint_works_without_global_bucket() {
+        let t = Instant::now();
+        let mut g = GlobalBudget::new(0, 100, t);
+        let settings = super::super::Settings::parse(br#"{"spectate_soft_bytes_per_sec":100000}"#).unwrap();
+        g.configure(&settings, t);
+        g.delivered(95000, t);
+        assert_eq!(g.spectator_spacing(t), 33);
+        g.configure(&super::super::Settings::parse(b"{}").unwrap(), t);
+        assert_eq!(g.spectator_spacing(t), 17);
+    }
+
+    #[test]
+    fn last_grant_precedes_retry_order() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut g = GlobalBudget::new(1000, 10, now);
+        assert!(g.try_take(9, 10, at(0), true));
+        assert!(g.try_take(1, 10, at(10), true));
+        assert!(!g.try_take(1, 10, at(11), true));
+        assert!(!g.try_take(9, 10, at(12), true));
+        assert!(!g.try_take(1, 10, at(20), true));
+        assert!(g.try_take(9, 10, at(20), true));
+        assert!(g.try_take(1, 10, at(30), true));
+    }
 
     #[test]
     fn production_cohort_fits_and_can_revert_to_unlimited() {
@@ -244,11 +350,11 @@ mod tests {
                 g.active_pair(id, at);
                 assert!(g.try_take(id, 10_000, at, false));
             }
-            // 30 pairs at 10 kB plus spectators at 90 kB per tick.
+            // 30 pairs at 10 kB plus spectators at 120 kB per tick.
             for id in 31..=33 {
                 assert!(g.try_take(id, 30_000, at, true));
             }
-            assert!(!g.try_take(34, 30_000, at, true));
+            assert!(g.try_take(34, 30_000, at, true));
         }
         assert_eq!(g.spacing(), 33);
         g.configure(&super::super::Settings::parse(b"{}").unwrap(), now);
@@ -293,6 +399,7 @@ mod tests {
         let mut second = ViewerBudget::new(2, 2000, 100, global, now);
         assert!(first.try_take(100, now));
         assert!(!second.try_take(100, now));
+        assert!(!second.try_take(100, now + Duration::from_millis(60)));
         let refill = now + Duration::from_millis(100);
         assert!(!first.try_take(100, refill));
         assert!(second.try_take(100, refill));

@@ -34,8 +34,8 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
   "empty_room_ttl_seconds": 30,
   "spectate_enabled": true,
   "spectate_per_viewer_bytes_per_sec": 0,
-  "spectate_global_bytes_per_sec": 12500000,
-  "spectate_soft_bytes_per_sec": 3000000,
+  "spectate_global_bytes_per_sec": 18750000,
+  "spectate_soft_bytes_per_sec": 15000000,
   "spectate_publish_bytes_per_sec": 0,
   "spectate_publish_max_fps": 60,
   "coop_enabled": true,
@@ -45,23 +45,25 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 }
 ```
 
-省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`30` 和 `30` 秒。每个公网服务进程最多容纳 30 个房间，普通房和合作房共同计数。可用 `max_rooms` 调低上限，旧配置中的 31–256 按 30 执行。达到上限时，新建房间返回 `SERVER_FULL`，仍可加入或恢复已有房间。待回收的房间仍计入上限，回收后释放名额。空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例按 200 Mbps 峰值、100 Mbps 持续画面预算配置，适用于 25～30 对合作。自托管默认字节率仍为 0。
+省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`30` 和 `30` 秒。每个公网服务进程最多容纳 30 个房间，普通房和合作房共同计数。可用 `max_rooms` 调低上限，旧配置中的 31–256 按 30 执行。达到上限时，新建房间返回 `SERVER_FULL`，仍可加入或恢复已有房间。待回收的房间仍计入上限，回收后释放名额。空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例按 200 Mbps 峰值、150 Mbps 共享画面预算配置。自托管默认字节率仍为 0。
 
 | 配置项 | 含义 |
 | --- | --- |
 | `version_file` | 项目主服填正式清单的绝对路径，与部署脚本的 `deploy.json` 一致。Linux 示例为 `/opt/pvz-relay-server/version.json`。省略此项时 `/version.json` 返回 404。 |
 | `spectate_per_viewer_bytes_per_sec` | 每条观看连接的出站字节率，默认 0。 |
 | `spectate_global_bytes_per_sec` | 整个服务进程跨房间共享的观战和合作画面出站字节率，默认 0。 |
-| `spectate_soft_bytes_per_sec` | 普通观战额外共享的出站限额，默认 0。仅在全局额度非零时生效。示例限制到 24 Mbps，合作可用剩余额度，也可在观战空闲时使用整个全局额度。 |
+| `spectate_soft_bytes_per_sec` | 普通观战额外共享的出站限额，默认 0。仅在全局额度非零时生效。示例限制到 120 Mbps，合作可用剩余额度，也可在观战空闲时使用整个全局额度。 |
 | `coop_60hz_max_pairs` / `coop_30hz_max_pairs` | 默认 12 / 30，均为正数且前者小于后者。按活跃合作对计数，同一房间可能有多对。 |
 | `spectate_publish_bytes_per_sec` | 每个发布端的压缩快照上传字节率，默认 0。 |
-| `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 60。现有配置显式设为 30 时，改成 60 并重启服务后生效。 |
+| `spectate_publish_max_fps` | 每个发布端的帧率上限，可设为 1–60，默认为 60。修改后在下一次配置刷新生效。 |
 | `coop_enabled` | 开启合作邀请和两条合作侧链，默认为 `true`。健康响应包含 `coop_enabled`、`coop_version` 和 `coop_capabilities`。 |
 | `coop_pair_bytes_per_sec` | 每对合作的公网画面出站字节率，默认 0。非零时以滚动 1 秒计费。 |
 
-字节率为 0 时不限速。服务每 5 秒重读同目录配置，热应用全局画面额度、普通观战共享限额、单对合作额度及两个分档阈值。请原子替换文件，并保持 `coop_enabled` 不变。解析失败保留上一组额度。其他字段仍需重启，包括普通观战的发布 FPS、单观众上限和房间数。旧服务拒绝未知字段，先升级程序再部署新字段，回退程序前先移除三个新增字段。已有节点需手动合并配置，保留原监听地址、口令和版本清单路径。
+字节率为 0 时不限速。服务每 5 秒重读同目录配置，热应用全局画面额度、普通观战共享限额、单对合作额度及两个分档阈值。请原子替换文件，并保持 `coop_enabled` 不变。解析失败保留上一组额度。普通观战的发布 FPS、发布字节率和单观众上限同样热更新到已有连接。启用开关和房间数仍需重启。旧服务拒绝未知字段，先升级程序再部署新字段，回退程序前先移除三个新增字段。已有节点需手动合并配置，保留原监听地址、口令和版本清单路径。
 
-全服和普通观战采用令牌桶，可短暂突发。全局限额只统计画面，控制、TLS、TCP/IP、重传和其他服务另占出口。30 对按每对 30 Hz、每帧含头 10,000 B 约 72 Mbps，叠加 24 Mbps 普通观战约 96 Mbps。若机房要求物理出口严格小于 100 Mbps，请再下调全局额度。单对 500,000 B/s 约为 4 Mbps，60 Hz 时每帧约 8,333 B，超过时仅保留待发最新帧。部署后对比 1P 的 `server_spacing_ms` 和 `spacing_ms`，前者反映服务器档位，后者还计入本地拥塞和选卡预览限制。
+普通观战每 100 ms 按最近 1000 ms 成功写出的应用字节计算利用率。分母优先用普通限额，再回退全局限额，两者皆零时提示 17 ms。达到 85% 和 95% 分别立即提示 22 和 33 ms。连续 10 秒不超过 80% 可由 33 回到 22 ms，再连续 10 秒不超过 70% 回到 17 ms。绑定、需求和配置变化会同步发布参数，巡检仅在档位变化时更新提示。客户端间隔为 `max(ceil(1e9 / max_fps), recommended_interval_ms × 1e6)` 纳秒，17 ms 理论约 58.82 FPS。合作优先，普通队列按上次获配时间排序，队首 80 ms 未重试即移出。
+
+全服和普通观战采用令牌桶，可短暂突发。全局限额只统计画面，控制、TLS、TCP/IP、重传和其他服务另占出口。30 对按每对 30 Hz、每帧含头 10,000 B 约 72 Mbps，此时普通观战还可共享约 78 Mbps。单对 500,000 B/s 约为 4 Mbps，60 Hz 时每帧约 8,333 B，超过时仅保留待发最新帧。部署后对比 1P 的 `server_spacing_ms` 和 `spacing_ms`，前者反映服务器档位，后者还计入本地拥塞和选卡预览限制。
 
 观战出站按每份副本计费，包含 18 字节应用头。开启合作时，非零的单对和全局字节率至少为 32,960 B/s，以容纳一个最大合作帧及其计费头。公网合作客户端最高采样约 60 FPS。服务端保留消息大小上限和慢连接的队列保护。
 
@@ -69,7 +71,7 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 .\pvz-relay-server.exe
 ```
 
-切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=29`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=35`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
 ## Debian 12 systemd 部署
 
@@ -167,7 +169,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 | `type` | 字段和响应 |
 | --- | --- |
-| `hello` | `protocol_version: 29`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
+| `hello` | `protocol_version: 35`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
 | `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
 | `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
 | `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
@@ -189,8 +191,8 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 1. 在已认证的 `/game` 上申请票据，再连接 `/spectate` 并发送 `{"type":"bind","ticket":"..."}`。服务器返回 `{"type":"bound"}`。票据有效期 10 秒，绑定原房间、对局、席位和 `/game` 连接，只能使用一次。无效、已用或过期票据返回 `SPECTATE_TICKET` 并关闭连接。
 2. 观看者发送 `{"type":"watch","seat":2,"generation":1}`。座位编号为 1–4，必须是其他席位，观看代次使用非零整数。切换对象时使用新的代次，发 `seat=0` 取消订阅。
-3. 发布者收到 `publish` 消息，包含 `max_bytes_per_sec`、`max_fps` 和 `max_frame_bytes`。按上限发送二进制压缩完整快照。没有观众时三个上限为零，停止发帧。服务器会跳过超出发布上限的帧，收到超过协议大小上限的消息时关闭观战连接。
-4. 每位观看者最多有一帧待写，后来的完整帧覆盖尚未写入的旧帧。下载头依次是版本 `1`（1 字节）、`match_id`（8 字节）、来源座位（1 字节）、`generation`（4 字节）、帧序号（4 字节），多字节字段为小端序，随后是压缩快照。
+3. 发布者收到 `publish` 消息，包含 `max_bytes_per_sec`、`max_fps`、`max_frame_bytes` 和 `recommended_interval_ms`。按上限发送可选压缩的二进制完整快照。没有观众时三个上限为零，停止发帧。服务器会跳过超出发布上限的帧，收到超过协议大小上限的消息时关闭观战连接。
+4. 每位观看者最多有一帧待写，后来的完整帧覆盖尚未写入的旧帧。下载头依次是版本 `1`（1 字节）、`match_id`（8 字节）、来源座位（1 字节）、`generation`（4 字节）、帧序号（4 字节），多字节字段为小端序，随后是可选压缩的快照。订阅代次 `generation` 属于观看连接，服务端共享帧载荷，在写出时为每路拼接一次完整消息。
 5. 单帧写入超过 1.5 秒时，服务端关闭该观战连接。仍在对局的客户端依次等待 0.5、1、2、4、8 秒，上限为 8 秒。每次取新票据并恢复当前订阅。观战连接稳定保持至少 10 秒后，下次断开的退避从 0.5 秒开始。退出观战取消订阅，离开对局取消重连。
 
 ## 手动检查
@@ -198,7 +200,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
 
 ```json
-{"type":"hello","protocol_version":29,"server_password":"replace-this-password"}
+{"type":"hello","protocol_version":35,"server_password":"replace-this-password"}
 {"type":"create","extensions":[],"capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
 {"type":"join","extensions":[],"room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
 {"type":"command","line":"SYNC"}
@@ -246,7 +248,7 @@ Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次
 
 1. **构建端**按[双端构建步骤](#windows-与-android-双端构建)运行 Rust 测试并生成 Windows 和 Android Release。**部署端**用 `spectate_enabled: true` 启动测试服。两端添加同一个 HTTPS 测试地址，确认 `/health` 返回 `spectate_enabled=true`，Caddy 上两个 WebSocket 路径都完成升级。
 2. **Windows A、Android B 与第三位玩家 C**加入同一个三人或四人房，开局后由 B、C 同时点击 A 的头像。三端确认 B、C 看到同一个战场，A 每个更新只上传一份二进制快照。**B**再切换到 C，确认收到 C 的首张完整快照后才换画面。**C**退出观战，确认 A 停止上传，B 取消后 C 也停止上传。
-3. **部署端**用 `spectate_publish_max_fps: 10` 重启测试服，打开两场对局做观战，再把每路和全局出站上限分别调为 `65536` 和 `98304` 做限速复测。两场对局持续制造画面变化，核对发布通知中的限额、单个发布者每秒至多 10 帧，以及观战降帧后仍能跟上最新画面。用可解帧的代理统计至少 10 秒的二进制消息，出站应用字节上限等于相应速率乘观测时长，再加上最多一帧的初始额度。
+3. **部署端**把测试服配置热更新为 `spectate_publish_max_fps: 10` 并等待一次刷新，打开两场对局做观战，再把每路和全局出站上限分别调为 `65536` 和 `98304` 做限速复测。两场对局持续制造画面变化，核对发布通知中的限额、单个发布者每秒至多 10 帧，以及观战降帧后仍能跟上最新画面。用可解帧的代理统计至少 10 秒的二进制消息，出站应用字节上限等于相应速率乘观测时长，再加上令牌桶初始额度（单路为一帧，共享桶取最小帧容量与速率除以 30 的较大值，后者最多 4000000 B）。
 4. **流量观测端**只阻塞一名观众的 `/spectate` 下行。使用能对该连接停止读取上游的测试代理，让 TCP 缓冲填满，持续发帧直至写超时。**被限观众**同时操作暂停、恢复或赠礼，**其他玩家**确认相应操作与其他观众的画面照常到达。记录该观众重新取票和连接的间隔，连续快速失败时退避应增长到 8 秒。解除阻塞后应自动恢复当前订阅，且不会补播旧帧。若代理持续读取并缓存上游，服务器写入仍可能成功，无法触发本项超时。
 5. **协议观测端**可用同一套测试服复核边界。两房都有同编号的对局和座位时，各凭据只收到原房间快照。重放已用票据应返回 `SPECTATE_TICKET`。在绑定的 `/spectate` 上发送超过 32,956 字节的二进制消息，应只关闭该观战连接，原 `/game` 仍可 `PING`。**部署端**再单独重载 Caddy，若连接被关掉，**双端**应在席位保留期内回到原对局并恢复当前观战。
 6. **部署端**设 `spectate_enabled: false` 后重启。**双端**确认健康探测显示 `false`，点击队友观战显示服务端已关闭观战，对局控制仍可用。**Windows**再用 `Play-Lobby-Dual.bat` 复测 LAN 发现、开局、互看观战、解散重建。

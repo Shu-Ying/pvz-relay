@@ -106,15 +106,23 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
     let spectate = settings.spectate.map(|limits| spectate::Service::with_budget(limits, global.clone())).map(Arc::new);
     let settings = Arc::new(settings);
     let mut next_connection = 0_u64;
+    let mut pressure = interval(Duration::from_millis(100));
+    pressure.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut sweep = interval(Duration::from_millis(250));
     sweep.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = pressure.tick(), if spectate.is_some() => {
+                let hint = global.lock().unwrap().spectator_spacing(Instant::now());
+                if let Some(service) = &spectate { service.refresh(None, Some(hint)); }
+            }
             _ = reload.tick(), if !cfg!(test) => {
                 // Apply only pacing and frame budgets. Keep existing sockets and room settings.
                 match tokio::task::spawn_blocking(Settings::load).await {
-                    Ok(Ok(next)) if next.coop_pair_rate.is_some() == settings.coop_pair_rate.is_some() =>
-                        global.lock().unwrap().configure(&next, Instant::now()),
+                    Ok(Ok(next)) if next.coop_pair_rate.is_some() == settings.coop_pair_rate.is_some() => {
+                        global.lock().unwrap().configure(&next, Instant::now());
+                        if let Some(service) = &spectate { service.refresh(next.spectate, None); }
+                    }
                     Ok(Err(error)) => eprintln!("WARN keeping previous frame budgets: {error}"),
                     _ => {}
                 }

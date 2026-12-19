@@ -698,22 +698,30 @@ impl RoomState {
         }
         if let Some(run) = &self.run {
             let seat_stage = run.seats[seat - 1].as_ref().expect("occupied stage seat");
-            let stage_sun = run.mutators.active_mutator_id().map(|mutator| {
-                let default = match mutator {
-                    crate::stage::GIANT_TOSS_ARENA => 1000,
-                    crate::stage::COLUMN_LIKE_YOU_SEE_EM => 500,
-                    _ => -1,
-                };
-                self.game_config.int(&["stage_mutators", mutator, "startingSun"], default, 0, 1000)
-            }).filter(|sun| *sun >= 0);
+            let stage_sun = (run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA)).then(|| {
+                self.game_config.int(&["stage_mutators", crate::stage::GIANT_TOSS_ARENA, "startingSun"], 1000, 0, 1000)
+            });
+            let column_bonus = if run.mutators.active_mutator_id() == Some(crate::stage::COLUMN_LIKE_YOU_SEE_EM) {
+                self.game_config.int(
+                    &["stage_mutators", crate::stage::COLUMN_LIKE_YOU_SEE_EM, "startingSunBonus"],
+                    800,
+                    0,
+                    5000,
+                )
+            } else {
+                0
+            };
             let opening_base = stage_sun.unwrap_or_else(|| self.game_config.int(&["openingSun", "base"], 50, 0, 1000));
             let seat_bonus = seat_stage.modifiers.bonus_sun;
             if coop {
-                let coop_base = stage_sun.map_or(opening_base, |sun| sun / 2);
+                let coop_base = stage_sun.map_or_else(
+                    || if column_bonus > 0 { (opening_base + column_bonus) / 2 } else { opening_base },
+                    |sun| sun / 2,
+                );
                 writeln!(reply, "COOP_SUN {} {coop_base} {seat_bonus}", self.match_id).expect("string writer");
             }
             if !is_partner {
-                let opening_sun = opening_base + seat_bonus;
+                let opening_sun = opening_base + seat_bonus + column_bonus;
                 writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
             }
             let stage = run.current_stage();

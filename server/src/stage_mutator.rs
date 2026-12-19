@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use rand::Rng;
 use rand::distr::{Distribution, weighted::WeightedIndex};
 
-use crate::stage::{Difficulty, StageMap, GIANT_TOSS_ARENA, LIGHTNING_NIGHT};
+use crate::stage::{COLUMN_LIKE_YOU_SEE_EM, Difficulty, GIANT_TOSS_ARENA, LIGHTNING_NIGHT, StageMap};
 
 pub(crate) const GIANT_TOSS_ARENA_MIN_STAGE: u32 = 4;
+pub(crate) const COLUMN_LIKE_YOU_SEE_EM_MIN_STAGE: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct StageMutatorEntry {
@@ -97,6 +98,7 @@ impl StageMutators {
             .iter()
             .filter(|entry| entry.enabled && (entry.min_stage..=entry.max_stage).contains(&stage))
             .filter(|entry| entry.id != GIANT_TOSS_ARENA || stage >= GIANT_TOSS_ARENA_MIN_STAGE)
+            .filter(|entry| entry.id != COLUMN_LIKE_YOU_SEE_EM || stage >= COLUMN_LIKE_YOU_SEE_EM_MIN_STAGE)
             .filter(|entry| entry.id != LIGHTNING_NIGHT || (map != StageMap::Fog && lightning_limit > 0))
             .filter(|entry| entry.id != crate::stage::SNOW_SKATING || crate::stage::snow_skating_map_allowed(map, snow_allow_fog))
             .filter(|entry| entry.id != crate::stage::WATERWAY_TRACKS || map == StageMap::Day)
@@ -240,6 +242,28 @@ mod tests {
             }
             mutators.prepare_stage(&registry, 4, 5, StageMap::Day, 1, false, &mut rng);
             assert_eq!(mutators.active_mutator_id(), Some(GIANT_TOSS_ARENA));
+        }
+    }
+
+    #[test]
+    fn column_like_you_see_em_starts_at_stage_three_in_every_difficulty() {
+        let registry = [StageMutatorEntry {
+            id: COLUMN_LIKE_YOU_SEE_EM.into(),
+            base_weight: 100.0,
+            min_stage: 1,
+            max_stage: 100,
+            enabled: true,
+        }];
+        let mut rng = StdRng::seed_from_u64(3);
+        for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
+            let mut mutators = StageMutators::new(&registry, difficulty);
+            mutators.mutator_miss_streak = 2;
+            for stage in 1..=2 {
+                mutators.prepare_stage(&registry, stage, 5, StageMap::Day, 1, false, &mut rng);
+                assert_eq!(mutators.active_mutator_id(), None);
+            }
+            mutators.prepare_stage(&registry, 3, 5, StageMap::Day, 1, false, &mut rng);
+            assert_eq!(mutators.active_mutator_id(), Some(COLUMN_LIKE_YOU_SEE_EM));
         }
     }
 

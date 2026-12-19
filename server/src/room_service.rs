@@ -51,7 +51,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "37";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "38";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -725,7 +725,7 @@ impl RoomState {
             }, StageMutatorEntry {
                 id: COLUMN_LIKE_YOU_SEE_EM.into(),
                 base_weight: 100.0,
-                min_stage: 1,
+                min_stage: crate::stage_mutator::COLUMN_LIKE_YOU_SEE_EM_MIN_STAGE,
                 max_stage: 100,
                 enabled: true,
             }],
@@ -2694,6 +2694,18 @@ impl RoomState {
     ) -> Result<String, RoomError> {
         if !self.coop_enabled {
             return Err("COOP_DISABLED");
+        }
+        // Optional HUD capabilities are negotiated after the baseline revision.
+        if parts == ["COOP_CAP", "1", "2", "1"] {
+            let member = if let Some(seat) = self.partner_connection_seat(connection) {
+                self.member(seat).partner.as_deref().ok_or("COOP_PAIR")?
+            } else {
+                self.member(self.connection_seat(connection).ok_or("SESSION")?)
+            };
+            if !member.coop_capable || member.coop_revision != 2 {
+                return Err("COOP_VERSION");
+            }
+            return Ok("COOP_CAPABLE 1 2 1\n".into());
         }
         if parts == ["COOP_COINS_DRAIN"] {
             // Return this player's own credit only. A departing primary must also

@@ -714,6 +714,35 @@ fn explorer_breach_requires_slot_and_three_bit_state() {
 }
 
 #[test]
+fn explorer_blind_box_requires_slot_and_ack_before_clear() {
+    for enabled in [false, true] {
+        let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+        join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+        room.member_mut(1).extensions = vec![0, 0, 0, 0, 0, 0, 123];
+        if enabled {
+            room.member_mut(2).extensions = room.member(1).extensions.clone();
+        }
+        start(&mut room, now, &[2]);
+        let shell = "0 2 50 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 BLINDBOX 1 50 0 33";
+        let armored = format!("M 1 BREACH 1 {shell} 1 0 0 0");
+        assert_eq!(command(&mut room, 1, &armored, now), "REJECT 1\n");
+        let breach = format!("M 1 BREACH 2 {shell} 0 0 0 0");
+        let reply = command(&mut room, 1, &breach, now);
+        if !enabled {
+            assert_eq!(reply, "REJECT 2\n");
+            continue;
+        }
+        assert_eq!(reply, "BREACHED 2\n");
+        assert_eq!(command(&mut room, 1, &breach, now), "BREACHED 2\n");
+        assert!(command(&mut room, 2, "SYNC", now).contains(&format!("ZOMBIE 1 2 {shell} 0 0 0 0")));
+        assert_eq!(command(&mut room, 2, "M 1 CLEAR 1", now), "RETRY\n");
+        assert_eq!(command(&mut room, 2, "M 1 ACKZ 1 2", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "M 1 CLEAR 1", now), "OK\n");
+        assert_eq!(command(&mut room, 1, "M 1 CLEAR 1", now), "OK\n");
+    }
+}
+
+#[test]
 fn room_breaches_require_the_element_component_and_preserve_frostbite() {
     let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
@@ -2321,7 +2350,7 @@ fn boss_lethal_batch_replay_credits_only_the_killing_seat_once() {
 fn special_stage_opening_sun_is_split_between_coop_players() {
     for (mutator, total) in [
         (crate::stage::GIANT_TOSS_ARENA, 1000),
-        (crate::stage::COLUMN_LIKE_YOU_SEE_EM, 500),
+        (crate::stage::COLUMN_LIKE_YOU_SEE_EM, 850),
     ] {
         let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
         room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
@@ -2349,6 +2378,38 @@ fn special_stage_opening_sun_is_split_between_coop_players() {
         let independent = command(&mut room, 3, "SYNC", now);
         assert!(independent.contains(&format!("OPENING_SUN 4 {total}\n")), "{independent}");
     }
+}
+
+#[test]
+fn column_opening_sun_adds_bonus_without_overwriting_seat_or_hex_cap() {
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
+        id: crate::stage::COLUMN_LIKE_YOU_SEE_EM.into(),
+        base_weight: 100.0,
+        min_stage: 3,
+        max_stage: 100,
+        enabled: true,
+    }]).unwrap();
+    join(&mut room, 2, "p2-key", "p2-id", "-", now).unwrap();
+    join(&mut room, 3, "p3-key", "p3-id", "-", now).unwrap();
+    join(&mut room, 4, "p4-key", "p4-id", "-", now).unwrap();
+    start(&mut room, now, &[2, 3, 4]);
+    for _ in 1..3 {
+        room.run.as_mut().unwrap().mutators.mutator_miss_streak = 2;
+        room.advance_to_next_stage(now);
+    }
+
+    let seat1 = command(&mut room, 1, "SYNC", now);
+    let anchor = command(&mut room, 4, "SYNC", now);
+    // Anchor seat: base(50) + seat(0) + startingSunBonus(800) = 850.
+    assert!(anchor.contains("OPENING_SUN 3 850\n"), "{anchor}");
+    // 4P seat 1: base(50) + seat(200) + startingSunBonus(800) = 1050.
+    // Client then adds min(hex, hexCap(175)): +100 -> 1150, +175 -> 1225.
+    assert!(seat1.contains("OPENING_SUN 3 1050\n"), "{seat1}");
+    let hex_cap = room.game_config.int(&["openingSun", "hexCap"], 175, 0, 5000);
+    assert_eq!(850 + 0_i32.min(hex_cap), 850);
+    assert_eq!(1050 + 100_i32.min(hex_cap), 1150);
+    assert_eq!(1050 + 250_i32.min(hex_cap), 1225);
 }
 
 #[test]
@@ -2931,7 +2992,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "37");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "38");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();

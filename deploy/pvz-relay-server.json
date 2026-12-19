@@ -16,8 +16,8 @@
   "spectate_publish_max_fps": 60,
   "spectate_publish_bytes_per_sec": 0,
   "spectate_per_viewer_bytes_per_sec": 0,
-  "spectate_global_bytes_per_sec": 12500000,
-  "spectate_soft_bytes_per_sec": 3000000,
+  "spectate_global_bytes_per_sec": 18750000,
+  "spectate_soft_bytes_per_sec": 15000000,
   "coop_pair_bytes_per_sec": 500000,
   "coop_60hz_max_pairs": 12,
   "coop_30hz_max_pairs": 30

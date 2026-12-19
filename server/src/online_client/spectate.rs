@@ -50,6 +50,7 @@ enum Reply {
         max_bytes_per_sec: u64,
         max_fps: u32,
         max_frame_bytes: usize,
+        recommended_interval_ms: u16,
     },
     Error {
         code: String,
@@ -92,10 +93,11 @@ struct Limits {
     bytes_per_sec: u64,
     fps: u32,
     frame_bytes: usize,
+    hint: u16,
 }
 
 impl Limits {
-    fn new(bytes_per_sec: u64, fps: u32, frame_bytes: usize) -> Self {
+    fn new(bytes_per_sec: u64, fps: u32, frame_bytes: usize, hint: u16) -> Self {
         if fps == 0 || frame_bytes == 0 {
             return Self::default();
         }
@@ -103,6 +105,7 @@ impl Limits {
             bytes_per_sec,
             fps,
             frame_bytes: frame_bytes.min(PAYLOAD_LIMIT),
+            hint,
         }
     }
 
@@ -320,8 +323,8 @@ impl Spectate {
                     read_deadline = Instant::now() + READ_IDLE_TIMEOUT;
                     match read_message(socket, message).await? {
                         Some(Message::Text(text)) => match parse_reply(&text)? {
-                            Reply::Publish { max_bytes_per_sec, max_fps, max_frame_bytes } => {
-                                self.set_limits(session, Limits::new(max_bytes_per_sec, max_fps, max_frame_bytes));
+                            Reply::Publish { max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms } => {
+                                self.set_limits(session, Limits::new(max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms));
                             }
                             Reply::Error { code } => return Err(side_error(&code)),
                             Reply::Bound => return Err(INVALID_RESPONSE),
@@ -425,11 +428,12 @@ pub unsafe extern "C" fn pvz_online_spectate_limits(
     bytes: *mut u64,
     fps: *mut u32,
     frame: *mut usize,
+    hint: *mut u16,
 ) -> bool {
     let Some(peer) = (unsafe { peer.as_ref() }) else {
         return false;
     };
-    if bytes.is_null() || fps.is_null() || frame.is_null() {
+    if bytes.is_null() || fps.is_null() || frame.is_null() || hint.is_null() {
         return false;
     }
     let buffers = peer.spectate().buffers.lock().unwrap();
@@ -437,6 +441,7 @@ pub unsafe extern "C" fn pvz_online_spectate_limits(
         *bytes = buffers.limits.bytes_per_sec;
         *fps = buffers.limits.fps;
         *frame = buffers.limits.frame_bytes;
+        *hint = buffers.limits.hint;
     }
     buffers.connected
 }

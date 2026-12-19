@@ -284,13 +284,16 @@ async fn accept<'a>(
             match settings.read_version_manifest() {
                 Ok(manifest) => {
                     let body = serde_json::to_vec(&manifest)?;
-                    let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    write.write_all(header.as_bytes()).await?;
-                    if request_line.starts_with(b"GET ") {
-                        write.write_all(&body).await?;
+                    let hash = maintenance::sha256(&body);
+                    let common = format!("ETag: \"{hash}\"\r\nCache-Control: no-cache\r\nConnection: close\r\n");
+                    if matches_etag(&headers, &hash) {
+                        write.write_all(format!("HTTP/1.1 304 Not Modified\r\n{common}\r\n").as_bytes()).await?;
+                    } else {
+                        let header = format!("HTTP/1.1 200 OK\r\n{common}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len());
+                        write.write_all(header.as_bytes()).await?;
+                        if request_line.starts_with(b"GET ") {
+                            write.write_all(&body).await?;
+                        }
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -765,6 +768,18 @@ async fn write_reply<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 
+fn matches_etag(headers: &[u8], current: &str) -> bool {
+    std::str::from_utf8(headers).unwrap_or_default().lines().skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("If-None-Match"))
+        .flat_map(|(_, value)| value.split(','))
+        .any(|tag| {
+            let tag = tag.trim();
+            let tag = tag.strip_prefix("W/").unwrap_or(tag);
+            tag == "*" || tag == current || tag.strip_prefix('"').and_then(|s| s.strip_suffix('"')) == Some(current)
+        })
+}
+
 async fn serve_config(
     write: &mut OwnedWriteHalf,
     target: &str,
@@ -790,15 +805,7 @@ async fn serve_config(
         return write.write_all(b"HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
     };
     let current = snapshot.hash();
-    let etag_matches = std::str::from_utf8(headers).unwrap_or_default().lines().skip(1)
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(name, _)| name.eq_ignore_ascii_case("If-None-Match"))
-        .flat_map(|(_, value)| value.split(','))
-        .any(|tag| {
-            let tag = tag.trim();
-            let tag = tag.strip_prefix("W/").unwrap_or(tag);
-            tag == "*" || tag == current || tag.strip_prefix('"').and_then(|s| s.strip_suffix('"')) == Some(current)
-        });
+    let etag_matches = matches_etag(headers, current);
     let common = format!("ETag: \"{current}\"\r\nX-Config-Hash: {current}\r\nCache-Control: no-cache\r\nConnection: close\r\n");
     if etag_matches || hash == Some(current) {
         return write.write_all(format!("HTTP/1.1 304 Not Modified\r\n{common}\r\n").as_bytes()).await;

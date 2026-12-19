@@ -61,12 +61,20 @@ fn valid_sha256(value: &str) -> bool {
 }
 
 pub(super) use crate::http_wire::{HttpHead, read_body_limited, read_http_head};
-async fn fetch_version_manifest(address: &Url) -> Result<String, Code> {
+fn safe_etag(tag: &str) -> bool {
+    let raw = tag.strip_prefix("W/").unwrap_or(tag);
+    tag.len() <= 1024 && raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"')
+        && raw[1..raw.len()-1].bytes().all(|b| b.is_ascii_graphic() && b != b'"')
+}
+
+async fn fetch_version_manifest(address: &Url, validator: Option<&str>) -> Result<String, Code> {
     let endpoint = address.join("/version.json").map_err(|_| UNAVAILABLE)?;
     let mut socket = connect(address).await?;
     let authority = &endpoint[Position::BeforeHost..Position::AfterPort];
+    let conditional = validator.filter(|tag| safe_etag(tag))
+        .map(|tag| format!("If-None-Match: {tag}\r\n")).unwrap_or_default();
     let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {authority}\r\n{conditional}Accept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         endpoint.path()
     );
     socket
@@ -74,7 +82,12 @@ async fn fetch_version_manifest(address: &Url) -> Result<String, Code> {
         .await
         .map_err(|_| UNAVAILABLE)?;
     let mut reader = BufReader::new(socket);
-    let HttpHead { status, length, chunked, .. } = read_http_head(&mut reader).await?;
+    let HttpHead { status, length, chunked, etag, .. } = read_http_head(&mut reader).await?;
+    let tag = etag.as_deref().filter(|tag| safe_etag(tag))
+        .map(|tag| hex_encode(tag.as_bytes())).unwrap_or_else(|| "-".into());
+    if status == 304 {
+        return Ok(format!("NOT_MODIFIED\n{tag}\n"));
+    }
     if status != 200 {
         return Err(UNAVAILABLE);
     }
@@ -93,7 +106,7 @@ async fn fetch_version_manifest(address: &Url) -> Result<String, Code> {
         hex_encode(manifest.changelog.as_bytes())
     };
     Ok(format!(
-        "OK\n{} {} {} {} {} {} {}\n",
+        "OK\n{} {} {} {} {} {} {} {tag}\n",
         hex_encode(manifest.latest_version.trim().as_bytes()),
         manifest.min_protocol,
         hex_encode(manifest.windows.url.as_bytes()),
@@ -119,10 +132,10 @@ impl UpdateCheck {
         }
     }
 
-    fn start(address: Url) -> Result<Self, Code> {
+    fn start(address: Url, validator: Option<String>) -> Result<Self, Code> {
         let (sender, result) = oneshot::channel();
         let task = runtime()?.spawn(async move {
-            let reply = timeout(VERSION_CHECK_TIMEOUT, fetch_version_manifest(&address))
+            let reply = timeout(VERSION_CHECK_TIMEOUT, fetch_version_manifest(&address, validator.as_deref()))
                 .await
                 .unwrap_or(Err(TIMEOUT));
             let _ = sender.send(reply.unwrap_or_else(error_line));
@@ -144,10 +157,15 @@ impl Drop for UpdateCheck {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn pvz_online_update_check_open() -> *mut UpdateCheck {
+pub unsafe extern "C" fn pvz_online_update_check_open(if_none_match: *const c_char) -> *mut UpdateCheck {
+    let validator = if if_none_match.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(if_none_match) }.to_str().ok().filter(|tag| safe_etag(tag)).map(str::to_owned)
+    };
     let check = Url::parse(METADATA_ORIGIN)
         .map_err(|_| UNAVAILABLE)
-        .and_then(UpdateCheck::start);
+        .and_then(|address| UpdateCheck::start(address, validator));
     Box::into_raw(Box::new(check.unwrap_or_else(UpdateCheck::failure)))
 }
 
@@ -534,4 +552,43 @@ pub unsafe extern "C" fn pvz_online_update_download_poll(
     let written = text.len() as isize;
     dl.ready = None;
     written
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn conditional_manifest_and_cacheless_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..3 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                assert_eq!(headers.contains("If-None-Match: \"v1\"\r\n"), attempt == 0);
+                let response = if attempt < 2 {
+                    "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".to_owned()
+                } else {
+                    let platform = serde_json::json!({"url":"https://example.org/a","sha256":"a".repeat(64)});
+                    let body = serde_json::json!({"latest_version":"2","min_protocol":34,"windows":platform,"android":platform}).to_string();
+                    format!("HTTP/1.1 200 OK\r\nETag: \"v2\"\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                };
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let cached = fetch_version_manifest(&url, Some("\"v1\"")).await.unwrap();
+        assert_eq!(cached, "NOT_MODIFIED\n22763122\n");
+        assert!(!safe_etag("\"a\"\r\nX: bad"));
+        let miss = fetch_version_manifest(&url, None).await.unwrap();
+        assert_eq!(miss, cached);
+        let retry = fetch_version_manifest(&url, None).await.unwrap();
+        assert!(retry.starts_with("OK\n") && retry.ends_with(" 22763222\n"));
+        server.await.unwrap();
+    }
 }

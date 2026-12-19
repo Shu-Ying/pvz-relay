@@ -49,17 +49,17 @@ Windows 和 Android 参战玩家均可按需查看队友草坪。公网对局由
 
 公网发布上限由服务器下发，服务端独立按应用层字节限速。实际帧率随快照大小和接入网络变化。 [观战限额配置](hosted-online-deployment.md#配置和启动)
 
-活跃观战时客户端每 5 秒输出一条 `Relay spectator link=`，包含采样、提交发送、完整收帧 FPS 及压缩帧大小。局域网房主的 `relay-network.log` 中，`spectate_room` 的 `lan_rx_bytes` 和 `lan_tx_bytes` 记录房间进程收到和发出的快照字节数。
+活跃观战时客户端每 5 秒输出一条 `Relay spectator link=`，发送端记录 `capture_raw_us worker_encode_us raw_bytes wire_bytes dropped_items dropped_bytes effective_publish_fps server_hint_interval_ms`，接收端记录 `worker_decode_us draw_us buffer_delay_ms arrival_jitter_ms capture_interval_ms interp_matched_count interp_total_count`。发布率按客户端成功提交统计。局域网房主的 `relay-network.log` 中，`spectate_room` 的 `lan_rx_bytes` 和 `lan_tx_bytes` 记录房间进程收到和发出的快照字节数。
 
 赠礼在暂停时先查受理回执，再拒绝新请求。已受理、尚未放行的礼物等恢复后才发送给在线接收方。接收方永久离房而对局继续时，未放行礼物按原价退回 100 阳光；已放行礼物用同一 ID 重放，确认超时不触发退款。发起人先离房而接收方仍在时，已受理礼物继续有效。扣款和退款按原 ID 去重，发起人短时重连后可接收未确认退款。结算优先清理未完成记录。
 
-观看端收到完整快照即更新画面，缺片或断流时保留上一张完整画面。当前无本地插值和额外播放缓冲。表中的帧率是发布采样上限，实际画面更新率以观看端的 `received_fps` 为准。粒子、拖影和采样间隔内的短特效可能缺失，部分附着动画的外观和层级为近似。
+观看端异步解码并保留三帧，目标延迟为平均间隔加 1.5 倍抖动，限制在 16–120 ms。位移超过 72 px 直接跳转。断流时运动最多外推四分之一帧且不超过 25 ms，动画停在当前相位。表中的帧率是发布采样上限，实际画面更新率以观看端的 `received_fps` 为准。粒子、拖影和采样间隔内的短特效可能缺失，部分附着动画的外观和层级为近似。
 
-观战双方使用同批构建。新版观看端收到版本不匹配的快照时，回到本方草坪画面并提示双方使用相同版本。强化弹丸沿用战斗画面的贴图、尺寸和颜色。冰块区分冻结与减速，护甲条和冰冻、灼烧状态条由观看端自己的血条设置控制。 [元素伤害与交互机制](element-gauge.md)
+观战双方使用同批构建。新版观看端收到版本不匹配的快照时，回到本方草坪画面并提示双方使用相同版本。强化弹丸沿用战斗画面的贴图、尺寸和颜色。冰块区分冻结与减速，保留植物血条、护甲及元素槽，植物悬停说明在观看端生成。 [元素伤害与交互机制](element-gauge.md)
 
 当前[观战快照载荷](../protocol/relay.md)由 [RelaySpectatorView.cpp](../client/src/Lawn/System/RelaySpectatorView.cpp) 编解码。双端联调时重点对照以下内容。
 
-- 僵尸的内外头盔、盲盒壳、血条和受击反馈。
+- 僵尸的内外头盔、盲盒壳和受击反馈，僵王血条、元素与技能预警。普通僵尸不显示头顶条、感电或死印图标及悬停框。
 - 酸雨预警与雨丝、闪电夜照明、雾墙位置和逐格浓度。
 - 植物暴击率、队友卡槽特效、巨人军团锁定槽位。
 - 弹丸命中与碎裂、烟雾拖尾、爆炸粒子和全屏闪光。

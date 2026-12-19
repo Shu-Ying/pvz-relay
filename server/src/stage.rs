@@ -615,38 +615,145 @@ pub fn generate_stage_waves(
     generate_configured_stage_waves(stage_cfg, stage_cfg.zombie_pool, diff_cfg, progress, DEFAULT_FLAG_BUDGET_MULTIPLIER, false, rng, &GameConfig::empty(), SeatModifiers::STANDARD)
 }
 
+fn is_column_threat_zombie(id: u32) -> bool {
+    matches!(id, ZOMBIE_EXPLORER | ZOMBIE_JACK_IN_THE_BOX)
+}
+
 pub(crate) fn generate_column_waves(
     rng: &mut impl Rng, config: &GameConfig, seat: SeatModifiers,
 ) -> Vec<Vec<ZombieSpawn>> {
-    let wave_count = config.int(&["stage_mutators", COLUMN_LIKE_YOU_SEE_EM, "waveCount"], 25, 20, 30) as usize;
+    let setting = |key| ["stage_mutators", COLUMN_LIKE_YOU_SEE_EM, key];
+    let wave_count = config.int(&setting("waveCount"), 20, 10, 30) as usize;
+    let warmup_waves = config.int(&setting("warmupWaves"), 3, 0, 10) as usize;
+    let flag_budget_mult = config.float(&setting("flagBudgetMultiplier"), 1.85, 0.5, 10.0);
+    let elite_weight_mult = config.float(&setting("eliteWeightMultiplier"), 0.50, 0.0, 10.0);
+    let variant_weight_mult = config.float(&setting("variantWeightMultiplier"), 0.30, 0.0, 10.0);
+    let max_variant_id = config.int(&setting("maxVariantId"), 8, 0, 20) as usize;
+    let seat_budget_cap = config.float(&setting("seatBudgetMultiplierCap"), 1.35, 1.0, 10.0);
+    let threat_weight_mult = config.float(&setting("threatZombieWeightMultiplier"), 0.30, 0.0, 10.0);
+    let max_threat_per_wave = config.int(&setting("maxThreatZombiesPerWave"), 2, 0, 50) as usize;
+    let disallow_giga = config.boolean(&setting("disallowGigaGargantuar"), true);
+    let capped_seat_mult = seat.budget_mult.min(seat_budget_cap);
+
     let mut waves = Vec::with_capacity(wave_count);
     for wave in 1..=wave_count {
-        // This stage uses a zombie count instead of a cost budget. Each pool
-        // retains the same unlock schedule and relative weights at 1x.
-        let (count, weights): (_, &[(u32, u64)]) = match wave {
-            1..=2 => (rng.random_range(6..=12), &[(ZOMBIE_NORMAL, 120), (ZOMBIE_TRAFFIC_CONE, 80)]),
-            3..=7 => (rng.random_range(18..=28), &[(ZOMBIE_NORMAL, 80), (ZOMBIE_TRAFFIC_CONE, 70),
-                (ZOMBIE_PAIL, 30), (ZOMBIE_LADDER, 10), (ZOMBIE_POGO, 10)]),
-            8 => (rng.random_range(100..=115), &[(ZOMBIE_NORMAL, 50), (ZOMBIE_TRAFFIC_CONE, 50),
-                (ZOMBIE_PAIL, 50), (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 16), (ZOMBIE_POGO, 14)]),
-            9..=15 => (rng.random_range(32..=42), &[(ZOMBIE_NORMAL, 40), (ZOMBIE_TRAFFIC_CONE, 60),
-                (ZOMBIE_PAIL, 40), (ZOMBIE_FOOTBALL, 24), (ZOMBIE_LADDER, 20), (ZOMBIE_POGO, 8), (ZOMBIE_ZAMBONI, 8)]),
-            16 => (rng.random_range(130..=145), &[(ZOMBIE_NORMAL, 40), (ZOMBIE_TRAFFIC_CONE, 50),
-                (ZOMBIE_PAIL, 60), (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 14), (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 6)]),
-            w if w < wave_count => (rng.random_range(40..=50), &[(ZOMBIE_TRAFFIC_CONE, 60), (ZOMBIE_PAIL, 80),
-                (ZOMBIE_FOOTBALL, 24), (ZOMBIE_LADDER, 20), (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 6)]),
-            _ => (rng.random_range(160..=180), &[(ZOMBIE_TRAFFIC_CONE, 64), (ZOMBIE_PAIL, 80),
-                (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 12), (ZOMBIE_POGO, 10), (ZOMBIE_GARGANTUAR, 10), (ZOMBIE_REDEYE_GARGANTUAR, 4)]),
+        let is_flag_wave = wave % 10 == 0 || wave == wave_count;
+        let (base_count, weights): (usize, &[(u32, u64)]) = if wave <= warmup_waves {
+            (rng.random_range(6..=12), &[(ZOMBIE_NORMAL, 120), (ZOMBIE_TRAFFIC_CONE, 80)])
+        } else if !is_flag_wave && wave < 10 {
+            (rng.random_range(18..=26), &[(ZOMBIE_NORMAL, 80), (ZOMBIE_TRAFFIC_CONE, 70),
+                (ZOMBIE_PAIL, 30), (ZOMBIE_LADDER, 10), (ZOMBIE_POGO, 10)])
+        } else if is_flag_wave && wave < wave_count {
+            (rng.random_range(40..=50), &[(ZOMBIE_NORMAL, 50), (ZOMBIE_TRAFFIC_CONE, 50),
+                (ZOMBIE_PAIL, 50), (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 16), (ZOMBIE_POGO, 14),
+                (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 6)])
+        } else if !is_flag_wave {
+            (rng.random_range(30..=40), &[(ZOMBIE_TRAFFIC_CONE, 60), (ZOMBIE_PAIL, 75),
+                (ZOMBIE_FOOTBALL, 24), (ZOMBIE_LADDER, 20), (ZOMBIE_POGO, 10),
+                (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 6)])
+        } else {
+            (rng.random_range(50..=62), &[(ZOMBIE_TRAFFIC_CONE, 64), (ZOMBIE_PAIL, 80),
+                (ZOMBIE_FOOTBALL, 20), (ZOMBIE_LADDER, 12), (ZOMBIE_POGO, 10),
+                (ZOMBIE_JACK_IN_THE_BOX, 10), (ZOMBIE_GARGANTUAR, 10), (ZOMBIE_REDEYE_GARGANTUAR, 4)])
         };
-        let candidates: Vec<_> = weights.iter().map(|&(id, weight)| {
+
+        let mut candidates: Vec<(ZombieConfig, u64)> = Vec::new();
+        for &(id, weight) in weights {
+            if disallow_giga && id == ZOMBIE_REDEYE_GARGANTUAR {
+                continue;
+            }
             let zombie = *zombie_config(id).expect("column pool zombie");
-            (zombie, seat_elite_weight(zombie, weight, seat))
-        }).collect();
-        let count = ((count as f32 * seat.budget_mult).round() as usize).min(MAX_WAVE_ENTRIES);
-        waves.push((0..count).map(|_| {
-            let kind = pick_weighted_spawn(candidates.iter().copied(), rng).expect("column pool").id;
-            ZombieSpawn { kind, armor: NO_SPAWN_ARMOR }
-        }).collect());
+            let mut w = seat_elite_weight(zombie, weight, seat) as f64;
+            if zombie.is_elite && zombie.id != ZOMBIE_REDEYE_GARGANTUAR {
+                w *= f64::from(elite_weight_mult);
+            }
+            if is_column_threat_zombie(zombie.id) {
+                w *= f64::from(threat_weight_mult);
+            }
+            let final_weight = if w > 0.0 { w.round().max(1.0) as u64 } else { 0 };
+            if final_weight > 0 {
+                candidates.push((zombie, final_weight));
+            }
+        }
+
+        if wave > warmup_waves && max_variant_id > 0 && variant_weight_mult > 0.0 {
+            for (index, &(_, default)) in ARMORED_SPAWNS.iter().enumerate() {
+                let variant_id = index + 1;
+                if variant_id > max_variant_id {
+                    break;
+                }
+                let key = variant_id.to_string();
+                let field = |name| ["variants", key.as_str(), name];
+                if !config.boolean(&field("enabled"), true) {
+                    continue;
+                }
+                let kind = config.int(&field("kind"), default.id as i32, 0, 10) as u32;
+                let kind = if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) { kind } else { default.id };
+                if kind == ZOMBIE_DUCKY_TUBE {
+                    continue;
+                }
+                let min_wave = config.int(&field("minWave"), default.min_wave as i32, 1, 100) as usize;
+                if wave < min_wave {
+                    continue;
+                }
+                let raw_weight = config.int(&field("weight"), default.weight as i32, 0, 1_000_000) as u32;
+                if raw_weight == 0 {
+                    continue;
+                }
+                let armor_id = |name: &'static str, value: Option<u8>, max| {
+                    let id = config.int(&field(name), i32::from(value.unwrap_or(0)), 0, max) as u8;
+                    (id != 0).then_some(id)
+                };
+                let is_elite = index != 0 && config.boolean(&field("elite"), default.is_elite);
+                let mut w = (f64::from(raw_weight) / 100.0) * f64::from(variant_weight_mult);
+                if is_elite {
+                    w *= f64::from(seat.elite_weight_mult) * f64::from(elite_weight_mult);
+                }
+                let final_weight = w.round() as u64;
+                if final_weight == 0 {
+                    continue;
+                }
+                candidates.push((
+                    ZombieConfig {
+                        id: kind,
+                        row_type: RowConstraint::LandOnly,
+                        armor: SpawnArmor {
+                            helm_type: armor_id("helm", default.armor.helm_type, 3),
+                            extra_helm_type: armor_id("extraHelm", default.armor.extra_helm_type, 3),
+                            shield_type: armor_id("shield", default.armor.shield_type, 2),
+                        },
+                        cost: config.int(&field("cost"), default.cost as i32, 1, 10_000) as u32,
+                        weight: raw_weight,
+                        min_wave: min_wave as u32,
+                        is_elite,
+                        ..default
+                    },
+                    final_weight,
+                ));
+            }
+        }
+
+        let scaled = if is_flag_wave {
+            base_count as f32 * flag_budget_mult * capped_seat_mult
+        } else {
+            base_count as f32 * capped_seat_mult
+        };
+        let count = (scaled.round() as usize).min(MAX_WAVE_ENTRIES);
+        let mut wave_spawns = Vec::with_capacity(count);
+        let mut threat_count = 0usize;
+        for _ in 0..count {
+            let eligible = candidates.iter().copied().filter(|(z, _)| {
+                threat_count < max_threat_per_wave || !is_column_threat_zombie(z.id)
+            });
+            let Some(picked) = pick_weighted_spawn(eligible, rng) else {
+                break;
+            };
+            if is_column_threat_zombie(picked.id) {
+                threat_count += 1;
+            }
+            wave_spawns.push(ZombieSpawn { kind: picked.id, armor: picked.armor });
+        }
+        waves.push(wave_spawns);
     }
     waves
 }
@@ -1266,5 +1373,45 @@ mod progression_tests {
         let roof_stage = StageConfig { map: StageMap::Roof, ..NORMAL_STAGES[5] };
         let roof_waves = generate_room_waves(&roof_stage, "1", &[], Difficulty::Normal, 0.9, false, false, false, true, &mut rng, &config, SeatModifiers::STANDARD);
         assert!(roof_waves.iter().flatten().all(|z| z.kind != ZOMBIE_DIGGER));
+    }
+
+    #[test]
+    fn column_waves_honor_nerf_config_and_caps() {
+        let config = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let mut rng = StdRng::seed_from_u64(42);
+        let front_seat = config.seat_modifiers(3);
+        assert_eq!(front_seat.budget_mult, 2.0);
+        let allowed_variants: Vec<(u32, SpawnArmor)> = ARMORED_SPAWNS
+            .iter()
+            .take(8)
+            .filter(|(_, cfg)| cfg.id != ZOMBIE_DUCKY_TUBE)
+            .map(|(_, cfg)| (cfg.id, cfg.armor))
+            .collect();
+
+        for _ in 0..8 {
+            let waves = generate_column_waves(&mut rng, &config, front_seat);
+            assert_eq!(waves.len(), 20);
+            for (index, wave) in waves.iter().enumerate() {
+                let wave_num = index + 1;
+                if wave_num <= 3 {
+                    assert!(wave.len() <= (12.0_f32 * 1.35).round() as usize);
+                }
+                if wave_num == 20 {
+                    assert!(wave.len() <= (62.0_f32 * 1.85 * 1.35).round() as usize);
+                }
+                let threats = wave
+                    .iter()
+                    .filter(|z| matches!(z.kind, ZOMBIE_JACK_IN_THE_BOX | ZOMBIE_EXPLORER))
+                    .count();
+                assert!(threats <= 2, "wave {wave_num} had {threats} threat zombies");
+                for spawn in wave {
+                    assert_ne!(spawn.kind, ZOMBIE_REDEYE_GARGANTUAR);
+                    assert_ne!(spawn.kind, ZOMBIE_DUCKY_TUBE);
+                    if spawn.armor != NO_SPAWN_ARMOR {
+                        assert!(allowed_variants.contains(&(spawn.kind, spawn.armor)));
+                    }
+                }
+            }
+        }
     }
 }

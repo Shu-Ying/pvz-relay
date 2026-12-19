@@ -39,7 +39,7 @@ pub(super) struct Attendance {
     pub players: [Option<u64>; SEATS],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Limits {
     pub publisher_bytes: u64,
     pub publisher_fps: u32,
@@ -58,7 +58,7 @@ impl Limits {
 }
 
 pub(super) struct Service {
-    limits: Limits,
+    hot: watch::Sender<(Limits, u16)>,
     tickets: Mutex<BTreeMap<u64, Ticket>>,
     global: Arc<Mutex<GlobalBudget>>,
 }
@@ -81,7 +81,16 @@ impl Service {
     }
 
     pub fn with_budget(limits: Limits, global: Arc<Mutex<GlobalBudget>>) -> Self {
-        Self { limits, tickets: Mutex::default(), global }
+        Self { hot: watch::Sender::new((limits, 17)), tickets: Mutex::default(), global }
+    }
+
+    pub fn refresh(&self, limits: Option<Limits>, hint: Option<u16>) {
+        self.hot.send_if_modified(|state| {
+            let next = (limits.unwrap_or(state.0), hint.unwrap_or(state.1));
+            let changed = *state != next;
+            *state = next;
+            changed
+        });
     }
 
     pub fn issue(
@@ -170,7 +179,29 @@ struct Participant {
 #[derive(Default)]
 struct Mailbox {
     latest: Mutex<Option<Delivery>>,
+    revision: std::sync::atomic::AtomicU64,
     changed: Notify,
+}
+
+impl Mailbox {
+    fn reserve(&self, maximum: usize, allow: impl FnOnce(usize) -> bool) -> (Option<Delivery>, bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (pending, revision) = {
+            let mut slot = self.latest.lock().unwrap();
+            (slot.take(), self.revision.load(Relaxed))
+        };
+        let Some(frame) = pending else { return (None, false); };
+        // A smaller hot frame limit must not cause infinite retries of an old oversized frame.
+        if frame.frame.payload.len() > maximum { return (None, false); }
+        if allow(FRAME_HEADER + frame.frame.payload.len()) {
+            return (Some(frame), false);
+        }
+        let mut slot = self.latest.lock().unwrap();
+        if slot.is_none() && revision == self.revision.load(Relaxed) {
+            *slot = Some(frame);
+        }
+        (None, slot.is_some())
+    }
 }
 
 struct Frame {
@@ -286,7 +317,10 @@ impl Session {
         };
         if viewer.target != target {
             viewer.target = target;
-            *viewer.mailbox.latest.lock().unwrap() = None;
+            let mut latest = viewer.mailbox.latest.lock().unwrap();
+            viewer.mailbox.revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *latest = None;
+            drop(latest);
             viewer.mailbox.changed.notify_one();
             room.refresh_demand(*self.ticket.hub.attendance.borrow());
         }
@@ -350,6 +384,8 @@ impl Drop for Session {
 
 impl Delivery {
     fn into_message(self) -> Message {
+        // generation is private to this viewer. Tungstenite needs one contiguous
+        // message, so copy shared Bytes directly into the final send buffer once.
         let mut bytes = Vec::with_capacity(FRAME_HEADER + self.frame.payload.len());
         bytes.push(1);
         bytes.extend_from_slice(&self.frame.match_id.to_le_bytes());
@@ -383,6 +419,7 @@ enum Reply {
         max_bytes_per_sec: u64,
         max_fps: u32,
         max_frame_bytes: usize,
+        recommended_interval_ms: u16,
     },
 }
 
@@ -445,7 +482,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let flush = Notify::new();
     tokio::select! {
         _ = session.wait_revoked() => {},
-        _ = read_side(reader, &session, service.limits, &flush) => {},
+        _ = read_side(reader, &session, service, &flush) => {},
         _ = write_side(writer, &session, service, &flush) => {},
     }
 }
@@ -453,9 +490,10 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
 async fn read_side(
     mut reader: impl Stream<Item = Result<Message, Error>> + Unpin,
     session: &Session,
-    limits: Limits,
+    service: &Service,
     flush: &Notify,
 ) {
+    let mut limits = service.hot.borrow().0;
     let mut budget = Bucket::new(
         limits.publisher_bytes,
         limits.max_frame_bytes(),
@@ -468,6 +506,12 @@ async fn read_side(
     let mut control_count = 0usize;
     while let Ok(Some(Ok(frame))) = timeout(IDLE_TIMEOUT, reader.next()).await {
         let now = Instant::now();
+        let next = service.hot.borrow().0;
+        if limits != next {
+            limits = next;
+            budget = Bucket::new(limits.publisher_bytes, limits.max_frame_bytes(), now);
+            frames = Bucket::new(u64::from(limits.publisher_fps), 2, now);
+        }
         if now.saturating_duration_since(window) >= Duration::from_secs(1) {
             window = now;
             total_count = 0;
@@ -521,7 +565,8 @@ async fn write_side(
     service: &Service,
     flush: &Notify,
 ) {
-    let limits = service.limits;
+    let mut hot = service.hot.subscribe();
+    let mut limits = hot.borrow().0;
     let mut demand = session.demand.clone();
     let mut budget = ViewerBudget::new(
         session.id,
@@ -534,8 +579,14 @@ async fn write_side(
     ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut retry = None;
     loop {
+        let (next, hint) = *hot.borrow_and_update();
+        if limits != next {
+            limits = next;
+            budget.reconfigure(limits.viewer_bytes, limits.max_frame_bytes() + FRAME_HEADER);
+        }
         let publishing = *demand.borrow_and_update();
         let notice = Reply::Publish {
+            recommended_interval_ms: hint,
             max_bytes_per_sec: if publishing {
                 limits.publisher_bytes
             } else {
@@ -553,6 +604,11 @@ async fn write_side(
         }
         loop {
             tokio::select! {
+                changed = hot.changed() => {
+                    if changed.is_err() { return; }
+                    if *demand.borrow() || limits != hot.borrow().0 { break; }
+                    continue;
+                }
                 changed = demand.changed() => {
                     if changed.is_err() { return; }
                     break;
@@ -568,31 +624,16 @@ async fn write_side(
                 _ = session.mailbox.changed.notified(), if retry.is_none() => {},
                 _ = retry_at(retry) => {},
             }
-            let delivery = {
-                let mut latest = session.mailbox.latest.lock().unwrap();
-                match latest.as_ref() {
-                    Some(frame)
-                        if budget
-                            .try_take(FRAME_HEADER + frame.frame.payload.len(), Instant::now()) =>
-                    {
-                        retry = None;
-                        latest.take()
-                    }
-                    Some(_) => {
-                        retry = Some(tokio::time::Instant::now() + BUDGET_RETRY);
-                        None
-                    }
-                    None => {
-                        budget.clear_wait();
-                        retry = None;
-                        None
-                    }
-                }
-            };
-            if let Some(delivery) = delivery
-                && !write(&mut writer, delivery.into_message()).await
-            {
-                return;
+            let (delivery, blocked) = session.mailbox.reserve(limits.max_frame_bytes(), |bytes| {
+                budget.try_take(bytes, Instant::now())
+            });
+            retry = blocked.then(|| tokio::time::Instant::now() + BUDGET_RETRY);
+            if !blocked { budget.clear_wait(); }
+            if let Some(delivery) = delivery {
+                let bytes = FRAME_HEADER + delivery.frame.payload.len();
+                if !write(&mut writer, delivery.into_message()).await { return; }
+                let mut global = service.global.lock().unwrap();
+                global.delivered(bytes, Instant::now());
             }
         }
     }
@@ -630,6 +671,45 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_reservation_releases_lock_and_never_restores_over_newer_data() {
+        let mailbox = Mailbox::default();
+        let put = |sequence| {
+            *mailbox.latest.lock().unwrap() = Some(Delivery {
+                generation: 2,
+                frame: Arc::new(Frame { match_id: 7, source: 1, sequence, payload: Bytes::from_static(b"x") }),
+            });
+        };
+        put(1);
+        let (_, blocked) = mailbox.reserve(MAX_PAYLOAD, |_| {
+            assert!(mailbox.latest.try_lock().is_ok());
+            put(2);
+            false
+        });
+        assert!(blocked);
+        assert_eq!(mailbox.reserve(MAX_PAYLOAD, |_| true).0.unwrap().frame.sequence, 2);
+    }
+
+    #[test]
+    fn hot_limits_reach_existing_subscription() {
+        let service = Service::new(limits());
+        let mut rx = service.hot.subscribe();
+        let dir = std::env::temp_dir().join(format!("pvz-spectate-hot-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("pvz-relay-server.json");
+        let read = || super::super::Settings::parse(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::write(&path, br#"{"spectate_enabled":true,"spectate_publish_max_fps":60}"#).unwrap();
+        service.refresh(read().spectate, None);
+        assert_eq!(rx.borrow_and_update().0.publisher_fps, 60);
+        std::fs::write(&path, br#"{"spectate_enabled":true,"spectate_publish_max_fps":45}"#).unwrap();
+        service.refresh(read().spectate, Some(22));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(rx.has_changed().unwrap());
+        let (limits, hint) = *rx.borrow_and_update();
+        assert_eq!((limits.publisher_fps, hint), (45, 22));
+    }
+
+    #[test]
     fn single_upload_replaces_the_pending_frame_for_each_viewer() {
         let service = Service::new(limits());
         let hub = Arc::new(Hub::new());
@@ -656,6 +736,11 @@ mod tests {
 
         publisher.publish(Bytes::from_static(b"old"));
         publisher.publish(Bytes::from_static(b"new"));
+        let (_, blocked) = first.mailbox.reserve(MAX_PAYLOAD, |_| {
+            assert!(first.mailbox.latest.try_lock().is_ok());
+            false
+        });
+        assert!(blocked);
         let first_frame = first.mailbox.latest.lock().unwrap().take().unwrap();
         let second_frame = second.mailbox.latest.lock().unwrap().take().unwrap();
         assert_eq!((first_frame.generation, second_frame.generation), (4, 9));
