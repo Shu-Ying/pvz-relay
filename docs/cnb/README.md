@@ -8,11 +8,14 @@
    ```text
    main.pak
    hd.pak
+   ext_plants.pak
    font.ttf
    properties/default.xml
    properties/LawnStrings.txt
    properties/partner_logo.jpg
    ```
+
+   `ext_plants.pak` 位于 `pvz-assets` 仓库 `main` 分支根目录，与其他 PAK 一样必须通过 Git LFS 跟踪并推送对象。它包含槽位 0–5 的 6 株扩展植物与槽位 6 `ext_plants/explorer/` 的古埃及火把僵尸，直接决定联机 `ext=` 指纹与云存档 `required_extensions`；缺失或为空会导致合包失败，不会静默产出残缺版本。
 
 3. **发布端**把 [`env.yml` 模板](pvz-secrets/env.yml)复制到密钥仓库 `pvz-relay/pvz-secrets` 的 `main` 根目录，只在密钥仓库填写实际值。限制引用到 `pvz-releases` 的 `main` 和 `api_trigger`，并保留模板中的 `allow_*` 字段。 [CNB 文件引用权限](https://docs.cnb.cool/en/build/file-reference.html)
 
@@ -129,9 +132,9 @@ systemctl status pvz-update.timer pvz-update.path --no-pager
 流水线使用基于 Ubuntu 24.04 的 [Eclipse Temurin 21 JDK Noble 镜像](https://github.com/adoptium/containers/blob/main/21/jdk/ubuntu/noble/Dockerfile)。安装工具前设置 `DEBIAN_FRONTEND=noninteractive` 和 `TZ=Etc/UTC`，先单独安装 `tzdata`。CNB 挂载的 `/etc/localtime` 可能导致安装脚本替换文件时返回 `Device or resource busy`。若安装失败，流水线会删除 `/etc/localtime.dpkg-new`，将当前临时容器的 `tzdata.postinst` 替换为直接返回成功的脚本，再运行 `dpkg --configure -a`。随后用 `apt-mark hold tzdata` 锁定版本，再安装其余依赖。该兜底适用于一次性构建容器，任何 `tzdata` 安装失败都会触发。
 
 1. **发布端**将素材推送到 `pvz-assets/main`。每次合包都会获取该分支的最新提交，在日志中输出完整 SHA，并用同一提交拉取 `main.pak,ext_plants.pak,hd.pak,font.ttf,properties/**`。三个 PAK 都必须通过 LFS 指针 SHA-256 校验。即使重试同一发布标签，也会重新获取最新素材。
-2. **流水线**检查 ZIP 完整性，核对 Windows 和签名后 APK 内两个 PAK 的路径、唯一性及 SHA-256，并输出各完整包的字节数。上传时按实际文件大小申请地址，发布后回下载逐字节比对。重试不会覆盖已有附件，已发布旧包的标签请换用新版本。
-3. **Windows 验证端**解压 `pvz-relay-windows-x64-full.zip`，确认根目录的 `pvz-portable.exe`、`main.pak`、`hd.pak` 同级，启动后检查日志中的 `[HD]` 索引。
-4. **Android 验证端**全新安装 `pvz-relay-android-arm64-v8a-full.apk` 并启动。APK 内的 `assets/pvz-game-resources.zip` 及其内部文件均用 `zip -0` 存储。GitHub 构建通过 [Gradle 初始化脚本](../../Tools/Scripts/Release-BareAndroid.init.gradle) 启用内嵌资源模式。首次启动或覆盖升级后客户端自动解压到应用私有目录，并通过 `-resdir` 加载，默认启用高清贴图，无需手动导入。升级时保留已有的 `hd_textures=false` 设置。见[高清贴图说明](../hd-textures.md)。
+2. **流水线**检查 ZIP 完整性，核对 Windows 和签名后 APK 内三个 PAK（`main.pak`、`hd.pak`、`ext_plants.pak`）的路径、唯一性及 SHA-256，并输出各完整包的字节数。扩展包额外校验前 4 字节异或 `0xF7` 后为 `0xBAC04AC0`，以及可选 `ASSETS_EXT_PLANTS_SHA256`；Windows ZIP 与 APK 注入使用同一份 LFS 对象，保证跨端 `ext=` 指纹一致。APK 内 `assets/ext_plants.pak` 必须为 STORE（0% 压缩），重签后由 `apksigner verify` 校验签名证书。上传时按实际文件大小申请地址，发布后回下载逐字节比对。重试不会覆盖已有附件，已发布旧包的标签请换用新版本。
+3. **Windows 验证端**解压 `pvz-relay-windows-x64-full.zip`，确认根目录的 `pvz-portable.exe`、`main.pak`、`hd.pak`、`ext_plants.pak` 同级，启动后检查日志中的 `[HD]` 索引与 `[ext_plants]` 索引。
+4. **Android 验证端**全新安装 `pvz-relay-android-arm64-v8a-full.apk` 并启动。APK 内的 `assets/pvz-game-resources.zip` 与 `assets/ext_plants.pak` 均用 `zip -0` 存储（STORE）。GitHub 构建通过 [Gradle 初始化脚本](../../Tools/Scripts/Release-BareAndroid.init.gradle) 启用内嵌资源模式。首次启动或覆盖升级后客户端自动解压到应用私有目录，并通过 `-resdir` 加载；`ext_plants.pak` 释放到 `pvz-game-resources/bundled/`，外部目录手动放置的同名包优先，缺失时安全回退原版植物/普僵。升级时以 APK `lastUpdateTime` 为标记整包重建，新版扩展包会覆盖旧版，同时保留已有的 `hd_textures=false` 设置。见[高清贴图说明](../hd-textures.md)。
 
 
 ## 恢复 CNB 发布（以 v1.2.0 为例）

@@ -14,10 +14,12 @@ use crate::room_service::{MemberProfile, RoomAdmission, RoomSettings};
 use super::{config::Settings, protocol::VERSION, rooms::Rooms};
 
 #[test]
-fn hosted_room_ceiling_applies_to_default_and_legacy_configs() {
+fn hosted_room_default_and_deployment_capacity() {
     let config = Settings::parse(b"{}").unwrap();
     assert_eq!(config.max_rooms, 30);
-    assert_eq!(Settings::parse(br#"{"max_rooms":32}"#).unwrap().max_rooms, 30);
+    assert_eq!(Settings::parse(br#"{"max_rooms":32}"#).unwrap().max_rooms, 32);
+    let production = Settings::parse(include_bytes!("../../../deploy/pvz-relay-server.json")).unwrap();
+    assert_eq!(production.max_rooms, 64);
     assert_eq!(Settings::parse(br#"{"max_rooms":2}"#).unwrap().max_rooms, 2);
 
     let now = Instant::now();
@@ -417,7 +419,16 @@ async fn spectate_requires_a_live_game_ticket_and_keeps_game_requests_separate()
         serde_json::from_str::<Value>(initial.to_text().unwrap()).unwrap()["max_fps"],
         0
     );
+    async fn assert_prompt_pong(peer: &mut Peer, serial: u64) {
+        let payload = serial.to_le_bytes().to_vec();
+        timeout(Duration::from_millis(80), async {
+            peer.0.send(Message::Ping(payload.clone().into())).await.unwrap();
+            assert_eq!(peer.0.next().await.unwrap().unwrap(), Message::Pong(payload.into()));
+        }).await.expect("spectate Pong must not wait for the next publish notice");
+    }
     let _ = viewer.next_message().await;
+    assert_prompt_pong(&mut publisher, 1).await;
+    assert_prompt_pong(&mut publisher, 2).await;
     viewer
         .0
         .send(Message::text(
@@ -431,6 +442,9 @@ async fn spectate_requires_a_live_game_ticket_and_keeps_game_requests_separate()
     assert_eq!(notice["max_fps"], 60);
     assert_eq!(notice["max_bytes_per_sec"], 0);
     assert_eq!(notice["max_frame_bytes"], crate::coop::MAX_FRAME);
+    assert_prompt_pong(&mut publisher, 3).await;
+    assert_prompt_pong(&mut publisher, 4).await;
+    assert_prompt_pong(&mut viewer, 5).await;
     publisher
         .0
         .send(Message::binary(b"lawn snapshot".to_vec()))

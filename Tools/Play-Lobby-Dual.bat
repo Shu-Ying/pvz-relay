@@ -65,6 +65,30 @@ for %%F in (
     )
 )
 
+set "uiSrc=%root%assets\ui"
+if not exist "%uiSrc%\." set "uiSrc=%root%client\assets\ui"
+set "uiDst=%buildDir%\assets\ui"
+if not exist "%uiDst%\." mkdir "%uiDst%"
+if not exist "%uiDst%\." (
+    echo Could not create the UI asset directory "%uiDst%".
+    goto failure
+)
+for %%F in (main_menu_relay_grave.png) do (
+    if exist "%uiSrc%\%%F" (
+        if /I not "%uiSrc%"=="%uiDst%" (
+            copy /Y "%uiSrc%\%%F" "%uiDst%\%%F" >nul
+            if errorlevel 1 (
+                echo Could not copy UI asset "%%F" to "%uiDst%".
+                goto failure
+            )
+        )
+    )
+    if not exist "%uiDst%\%%F" (
+        echo Missing UI asset: "%uiDst%\%%F"
+        goto failure
+    )
+)
+
 set "modSrc=%root%assets\mod_assets\images"
 if not exist "%modSrc%\." set "modSrc=%root%client\assets\mod_assets\images"
 set "modDst=%buildDir%\mod_assets\images"

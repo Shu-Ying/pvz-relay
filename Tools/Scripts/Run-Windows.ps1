@@ -114,6 +114,19 @@ if ($Upstream) {
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeBushDir $name) -Force
     }
+    $uiSourceDir = Join-Path $root 'assets\ui'
+    if (-not (Test-Path -LiteralPath $uiSourceDir -PathType Container)) {
+        $uiSourceDir = Join-Path $root 'client\assets\ui'
+    }
+    $runtimeUiDir = Join-Path $runtime 'assets\ui'
+    New-Item -ItemType Directory -Path $runtimeUiDir -Force | Out-Null
+    foreach ($name in @('main_menu_relay_grave.png')) {
+        $src = Join-Path $uiSourceDir $name
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            throw "Missing UI asset: $src"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeUiDir $name) -Force
+    }
     $modSourceDir = Join-Path $root 'assets\mod_assets\images'
     if (-not (Test-Path -LiteralPath $modSourceDir -PathType Container)) {
         $modSourceDir = Join-Path $root 'client\assets\mod_assets\images'

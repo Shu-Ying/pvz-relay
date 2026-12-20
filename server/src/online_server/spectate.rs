@@ -1,5 +1,8 @@
 use std::{
     array,
+    io,
+    pin::Pin,
+    task::{Context, Poll},
     collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -10,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
+    net::tcp::OwnedWriteHalf,
     sync::{Notify, watch},
     time::{MissedTickBehavior, interval_at, sleep_until, timeout},
 };
@@ -21,17 +25,113 @@ use tokio_tungstenite::{
 use crate::spectate_wire::{MAX_FRAGMENT, MAX_FRAGMENTS};
 use crate::room_service::{PLAYER_SEATS, VIEWER_SEATS, spectate_source};
 
-use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget};
+use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget, spectator_intervals};
 
 pub(super) const FRAME_HEADER: usize = 18;
 pub(super) const MAX_PAYLOAD: usize = MAX_FRAGMENT * MAX_FRAGMENTS;
 const SEATS: usize = VIEWER_SEATS;
 const TICKET_TTL: Duration = Duration::from_secs(10);
 const BIND_TIMEOUT: Duration = Duration::from_secs(5);
-const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(3000);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 const BUDGET_RETRY: Duration = Duration::from_millis(16);
+
+#[cfg(target_os = "linux")]
+fn limit_unsent(socket: &OwnedWriteHalf) {
+    use std::os::fd::AsRawFd;
+    static WARN: std::sync::Once = std::sync::Once::new();
+    let bytes = 32768u32;
+    // SAFETY: the socket and the u32 option remain live throughout setsockopt.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_ref().as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NOTSENT_LOWAT,
+            std::ptr::from_ref(&bytes).cast(), size_of_val(&bytes) as libc::socklen_t,
+        )
+    };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        WARN.call_once(|| eprintln!("WARN spectate TCP_NOTSENT_LOWAT: {error}"));
+    }
+}
+
+// Only /spectate shares its write half for a readiness check before taking the
+// mailbox. Never hold the mutex across an await or cancel a partially sent frame.
+pub(super) enum SocketWriter {
+    Plain(OwnedWriteHalf),
+    Viewer(StallGuard<OwnedWriteHalf>),
+}
+
+impl SocketWriter {
+    pub fn viewer(write: OwnedWriteHalf) -> Self {
+        #[cfg(target_os = "linux")]
+        limit_unsent(&write);
+        Self::Viewer(StallGuard::new(write))
+    }
+
+    pub fn readiness(&self) -> Arc<Mutex<OwnedWriteHalf>> {
+        let Self::Viewer(guard) = self else { unreachable!() };
+        guard.inner.clone()
+    }
+}
+
+pub(super) struct StallGuard<W> {
+    inner: Arc<Mutex<W>>,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<W> StallGuard<W> {
+    fn new(inner: W) -> Self {
+        Self { inner: Arc::new(Mutex::new(inner)), deadline: None }
+    }
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for StallGuard<W> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut *self.inner.lock().unwrap()).poll_write(cx, data);
+        if result.is_ready() {
+            self.deadline = None;
+            return result;
+        }
+        let timer = self.deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_TIMEOUT)));
+        if timer.as_mut().poll(cx).is_ready() {
+            eprintln!("pvz-relay-server spectate write_timeout");
+            return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+        }
+        Poll::Pending
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner.lock().unwrap()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner.lock().unwrap()).poll_shutdown(cx)
+    }
+}
+
+impl SocketWriter {
+    fn writer(&mut self) -> Pin<&mut (dyn AsyncWrite + Send + Unpin)> {
+        match self {
+            Self::Plain(w) => Pin::new(w),
+            Self::Viewer(w) => Pin::new(w),
+        }
+    }
+}
+
+impl AsyncWrite for SocketWriter {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        self.writer().poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.writer().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.writer().poll_shutdown(cx)
+    }
+}
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct Attendance {
@@ -81,7 +181,8 @@ impl Service {
     }
 
     pub fn with_budget(limits: Limits, global: Arc<Mutex<GlobalBudget>>) -> Self {
-        Self { hot: watch::Sender::new((limits, 17)), tickets: Mutex::default(), global }
+        let base = spectator_intervals(limits.publisher_fps)[0];
+        Self { hot: watch::Sender::new((limits, base)), tickets: Mutex::default(), global }
     }
 
     pub fn refresh(&self, limits: Option<Limits>, hint: Option<u16>) {
@@ -438,6 +539,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     id: u64,
     service: &Service,
     min_protocol: u32,
+    ready: Arc<Mutex<OwnedWriteHalf>>,
 ) {
     let Ok(Some(Ok(Message::Text(text)))) = timeout(BIND_TIMEOUT, ws.next()).await else {
         return;
@@ -479,11 +581,13 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
     let (writer, reader) = ws.split();
-    let flush = Notify::new();
+    let pong_ready = Notify::new();
     tokio::select! {
         _ = session.wait_revoked() => {},
-        _ = read_side(reader, &session, service, &flush) => {},
-        _ = write_side(writer, &session, service, &flush) => {},
+        _ = read_side(reader, &session, service, &pong_ready) => {},
+        _ = write_side(writer, &session, service, &pong_ready, || {
+            std::future::poll_fn(|cx| ready.lock().unwrap().as_ref().poll_write_ready(cx))
+        }) => {},
     }
 }
 
@@ -491,7 +595,7 @@ async fn read_side(
     mut reader: impl Stream<Item = Result<Message, Error>> + Unpin,
     session: &Session,
     service: &Service,
-    flush: &Notify,
+    pong_ready: &Notify,
 ) {
     let mut limits = service.hot.borrow().0;
     let mut budget = Bucket::new(
@@ -551,7 +655,11 @@ async fn read_side(
                 if control_count > 64 {
                     return;
                 }
-                flush.notify_one();
+                // Tungstenite puts the matching Pong(payload) in its single
+                // replaceable additional_send slot before yielding the Ping.
+                // Notify coalesces too. Sending a second Pong here would duplicate
+                // the echo when the next read already flushed the automatic one.
+                pong_ready.notify_one();
             }
             Message::Pong(_) => {}
             _ => return,
@@ -559,11 +667,12 @@ async fn read_side(
     }
 }
 
-async fn write_side(
+async fn write_side<F: Future<Output = io::Result<()>> + Send>(
     mut writer: impl Sink<Message, Error = Error> + Unpin,
     session: &Session,
     service: &Service,
-    flush: &Notify,
+    pong_ready: &Notify,
+    writable: impl Fn() -> F + Send,
 ) {
     let mut hot = service.hot.subscribe();
     let mut limits = hot.borrow().0;
@@ -604,6 +713,11 @@ async fn write_side(
         }
         loop {
             tokio::select! {
+                biased;
+                _ = pong_ready.notified() => {
+                    if writer.flush().await.is_err() { return; }
+                    continue;
+                }
                 changed = hot.changed() => {
                     if changed.is_err() { return; }
                     if *demand.borrow() || limits != hot.borrow().0 { break; }
@@ -617,12 +731,28 @@ async fn write_side(
                     if !write(&mut writer, Message::Ping(Bytes::new())).await { return; }
                     continue;
                 }
-                _ = flush.notified() => {
-                    if !timeout(WRITE_TIMEOUT, writer.flush()).await.is_ok_and(|result| result.is_ok()) { return; }
-                    continue;
-                }
                 _ = session.mailbox.changed.notified(), if retry.is_none() => {},
                 _ = retry_at(retry) => {},
+            }
+            // Only race readiness, never a frame send. Keep the original
+            // deadline and mailbox reservation order across control wakeups.
+            let ready = timeout(WRITE_TIMEOUT, writable());
+            tokio::pin!(ready);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = pong_ready.notified() => {
+                        if writer.flush().await.is_err() { return; }
+                    }
+                    result = &mut ready => match result {
+                        Ok(Ok(())) => break,
+                        Ok(Err(_)) => return,
+                        Err(_) => {
+                            eprintln!("pvz-relay-server spectate write_timeout");
+                            return;
+                        }
+                    }
+                }
             }
             let (delivery, blocked) = session.mailbox.reserve(limits.max_frame_bytes(), |bytes| {
                 budget.try_take(bytes, Instant::now())
@@ -648,13 +778,7 @@ async fn retry_at(deadline: Option<tokio::time::Instant>) {
 }
 
 async fn write(writer: &mut (impl Sink<Message, Error = Error> + Unpin), message: Message) -> bool {
-    match timeout(WRITE_TIMEOUT, writer.send(message)).await {
-        Ok(result) => result.is_ok(),
-        Err(_) => {
-            eprintln!("pvz-relay-server spectate write_timeout");
-            false
-        }
-    }
+    writer.send(message).await.is_ok()
 }
 
 #[cfg(test)]
@@ -784,10 +908,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demand_sleeps_and_wakes_on_first_and_last_subscription() {
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        let mut attendance = Attendance { match_id: 7, ..Default::default() };
+        attendance.players[..3].copy_from_slice(&[Some(1), Some(2), Some(3)]);
+        hub.set_attendance(attendance);
+        let attach = |id| {
+            let now = Instant::now();
+            let ticket = service.issue(hub.clone(), id, 7, now).unwrap();
+            Hub::bind(service.claim(&ticket, now).unwrap(), id).unwrap()
+        };
+        let source = attach(1);
+        let viewer = attach(2);
+        let other = attach(3);
+        let mut demand = source.demand.clone();
+        assert!(!*demand.borrow_and_update());
+        for generation in 1..=2 {
+            assert!(viewer.watch(1, generation));
+            assert!(demand.has_changed().unwrap() && *demand.borrow_and_update());
+            assert!(other.watch(1, generation));
+            assert!(viewer.watch(0, generation));
+            assert!(!demand.has_changed().unwrap());
+            assert!(other.watch(0, generation));
+            assert!(demand.has_changed().unwrap() && !*demand.borrow_and_update());
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_viewer_keeps_only_latest_until_writable() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        let mut attendance = Attendance { match_id: 7, ..Default::default() };
+        attendance.players[..2].copy_from_slice(&[Some(1), Some(2)]);
+        hub.set_attendance(attendance);
+        let attach = |id| {
+            let now = Instant::now();
+            let ticket = service.issue(hub.clone(), id, 7, now).unwrap();
+            Hub::bind(service.claim(&ticket, now).unwrap(), id).unwrap()
+        };
+        let source = attach(1);
+        let viewer = attach(2);
+        assert!(viewer.watch(1, 1));
+        let (a, b) = tokio::io::duplex(512);
+        let (writer, mut incoming) = WebSocketStream::from_raw_socket(a, Role::Server, None).await.split();
+        let mut reader = WebSocketStream::from_raw_socket(b, Role::Client, None).await;
+        let pong_ready = Notify::new();
+        let waiting = Notify::new();
+        let ready = Notify::new();
+        let send = write_side(writer, &viewer, &service, &pong_ready, || async {
+            waiting.notify_one();
+            ready.notified().await;
+            Ok(())
+        });
+        let receive = async {
+            assert!(reader.next().await.unwrap().unwrap().is_text());
+            source.publish(Bytes::from_static(b"old"));
+            waiting.notified().await;
+            let payload = Bytes::from_static(b"probe");
+            reader.send(Message::Ping(payload.clone())).await.unwrap();
+            assert_eq!(incoming.next().await.unwrap().unwrap(), Message::Ping(payload.clone()));
+            // Do not poll incoming again. Only the writer can flush the auto-Pong.
+            pong_ready.notify_one();
+            let echo = timeout(Duration::from_millis(80), reader.next()).await.unwrap();
+            assert_eq!(echo.unwrap().unwrap(), Message::Pong(payload));
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            source.publish(Bytes::from_static(b"latest"));
+            ready.notify_one();
+            let frame = reader.next().await.unwrap().unwrap().into_data();
+            assert_eq!(&frame[FRAME_HEADER..], b"latest");
+        };
+        tokio::select! {
+            _ = send => panic!("premature disconnect"),
+            result = timeout(WRITE_TIMEOUT, receive) => result.unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_progress_keeps_one_websocket_frame_intact_past_three_seconds() {
+        use tokio::io::AsyncReadExt;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (a, mut b) = tokio::io::duplex(16);
+        let mut ws = WebSocketStream::from_raw_socket(
+            tokio::io::join(tokio::io::empty(), StallGuard::new(a)), Role::Server, None,
+        ).await;
+        let receive = async {
+            let mut wire = [0u8; 48];
+            for (i, chunk) in wire.chunks_mut(16).enumerate() {
+                if i < 2 { tokio::time::sleep(Duration::from_millis(1650)).await; }
+                b.read_exact(chunk).await.unwrap();
+            }
+            // One final, unmasked server binary frame, length 46.
+            assert_eq!(&wire[..2], &[0x82, 46]);
+            assert_eq!(&wire[2..], &[7; 46]);
+        };
+        timeout(Duration::from_secs(6), async {
+            let (sent, ()) = tokio::join!(write(&mut ws, Message::Binary(vec![7; 46].into())), receive);
+            assert!(sent);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_blocked_viewer_write_exits_at_the_frame_deadline() {
+        assert_eq!(WRITE_TIMEOUT, Duration::from_millis(3000));
+        let start = tokio::time::Instant::now();
         let (server, _slow_reader) = tokio::io::duplex(16);
         let mut ws = WebSocketStream::from_raw_socket(
-            server,
+            tokio::io::join(tokio::io::empty(), StallGuard::new(server)),
             tokio_tungstenite::tungstenite::protocol::Role::Server,
             None,
         )
@@ -800,5 +1028,6 @@ mod tests {
             .await
             .unwrap()
         );
+        assert!(start.elapsed() >= WRITE_TIMEOUT);
     }
 }

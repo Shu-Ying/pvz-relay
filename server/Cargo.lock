@@ -543,6 +543,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "httparse",
+ "libc",
  "rand 0.9.5",
  "ring",
  "rusqlite",

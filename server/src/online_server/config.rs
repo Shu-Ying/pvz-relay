@@ -6,7 +6,7 @@ use subtle::ConstantTimeEq;
 
 use super::{protocol::VersionManifest, spectate::Limits};
 
-const MAX_HOSTED_ROOMS: usize = 30;
+const DEFAULT_HOSTED_ROOMS: usize = 30;
 const FILE_NAME: &str = "pvz-relay-server.json";
 const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 
@@ -57,7 +57,7 @@ impl Default for FileSettings {
             chat_words: None,
             chat_threshold: 3,
             bind: ([127, 0, 0, 1], 8765).into(),
-            max_rooms: MAX_HOSTED_ROOMS,
+            max_rooms: DEFAULT_HOSTED_ROOMS,
             server_password: None,
             spectate_enabled: false,
             coop_enabled: true,
@@ -229,7 +229,7 @@ impl Settings {
             avatar_cache_ttl: Duration::from_secs(avatar_cache_ttl_sec),
             bind: settings.bind,
             // Accept older configurations (including 32) without exceeding the service ceiling.
-            max_rooms: settings.max_rooms.min(MAX_HOSTED_ROOMS),
+            max_rooms: settings.max_rooms,
             empty_room_ttl: Duration::from_secs(settings.empty_room_ttl_seconds),
             spectate: settings.spectate_enabled.then_some(limits),
             coop_pair_rate: settings.coop_enabled.then_some(settings.coop_pair_bytes_per_sec),

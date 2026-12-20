@@ -131,6 +131,12 @@ jobs:
               throw "The Windows bare package is missing widescreen bush asset: assets/widescreen_bush/$bush"
             }
           }
+          foreach ($uiAsset in @('main_menu_relay_grave.png')) {
+            $uiPath = Join-Path $stage.FullName "assets/ui/$uiAsset"
+            if (-not (Test-Path -LiteralPath $uiPath -PathType Leaf) -or (Get-Item -LiteralPath $uiPath).Length -eq 0) {
+              throw "The Windows bare package is missing UI asset: assets/ui/$uiAsset"
+            }
+          }
           Get-ChildItem -LiteralPath $output -Filter '*.dll' -File | Copy-Item -Destination $stage.FullName
           Copy-Item LICENSE,COPYING -Destination $stage.FullName
           $licenses = New-Item -ItemType Directory (Join-Path $stage.FullName 'LICENSES')
@@ -219,6 +225,10 @@ jobs:
               exit 1
             fi
           done
+          if ! grep -Fxq "assets/ui/main_menu_relay_grave.png" <<< "$entries"; then
+            echo "The Android bare APK is missing UI asset: assets/ui/main_menu_relay_grave.png" >&2
+            exit 1
+          fi
           cp "$apk" dist/pvz-relay-android-arm64-v8a-bare.apk
       - uses: actions/upload-artifact@v7
         with:

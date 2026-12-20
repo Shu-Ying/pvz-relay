@@ -11,6 +11,7 @@ StateDirectory=pvz-relay
 StateDirectoryMode=0700
 Environment=PVZ_STATS_DB_PATH=/var/lib/pvz-relay/stats.db
 EnvironmentFile=-/etc/pvz-relay/stats.env
+ExecStartPre=-+/sbin/tc qdisc replace dev eth0 root mq
 ExecStart=/opt/pvz-relay-server/pvz-relay-server
 Restart=always
 LimitNOFILE=65535

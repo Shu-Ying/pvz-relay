@@ -71,11 +71,24 @@ impl PairLoad {
     }
 }
 
+pub(super) fn spectator_intervals(max_fps: u32) -> [u16; 3] {
+    let fps = max_fps.max(1) as f64;
+    let base = (1000.0 / fps).round() as u16;
+    // At <= 5 FPS the lower bound can exceed the cap. The separate FPS
+    // ceiling still applies on the publisher, so never invert clamp bounds.
+    let first = ((1000.0 / (fps * 0.75)).round() as u16)
+        .clamp(base.saturating_add(1).min(200), 200);
+    let second = ((1000.0 / (fps * 0.50)).round() as u16)
+        .clamp(first.saturating_add(1).min(250), 250);
+    [base, first, second]
+}
+
 pub(super) struct GlobalBudget {
     usage: VecDeque<(Instant, usize)>,
     soft_used_bytes: usize,
     hint_limit: u64,
-    hint: u16,
+    hint_tier: usize,
+    intervals: [u16; 3],
     recovery: Option<Instant>,
     last_grant: BTreeMap<u64, Instant>,
     pairs: PairLoad,
@@ -94,7 +107,8 @@ impl GlobalBudget {
             usage: VecDeque::new(),
             soft_used_bytes: 0,
             hint_limit: rate,
-            hint: 17,
+            hint_tier: 0,
+            intervals: spectator_intervals(60),
             recovery: None,
             last_grant: BTreeMap::new(),
             pairs: PairLoad::default(),
@@ -116,6 +130,7 @@ impl GlobalBudget {
             rate => rate,
         };
         if let Some(limits) = settings.spectate {
+            self.intervals = spectator_intervals(limits.publisher_fps);
             self.minimum_burst = (limits.max_frame_bytes() + super::spectate::FRAME_HEADER)
                 .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });
         }
@@ -158,24 +173,24 @@ impl GlobalBudget {
         }
         let limit = self.hint_limit;
         if limit == 0 {
-            self.hint = 17;
+            self.hint_tier = 0;
             self.recovery = None;
-            return 17;
+            return self.intervals[0];
         }
         let util = self.soft_used_bytes as f64 / limit as f64;
-        let needed = if util >= 0.95 { 33 } else if util >= 0.85 { 22 } else { 17 };
-        if needed > self.hint {
-            self.hint = needed;
+        let needed = if util >= 0.95 { 2 } else if util >= 0.85 { 1 } else { 0 };
+        if needed > self.hint_tier {
+            self.hint_tier = needed;
             self.recovery = None;
-        } else if (self.hint == 33 && util <= 0.80) || (self.hint == 22 && util <= 0.70) {
+        } else if (self.hint_tier == 2 && util <= 0.80) || (self.hint_tier == 1 && util <= 0.70) {
             if now.saturating_duration_since(*self.recovery.get_or_insert(now)) >= Duration::from_secs(10) {
-                self.hint = if self.hint == 33 { 22 } else { 17 };
+                self.hint_tier -= 1;
                 self.recovery = Some(now);
             }
         } else {
             self.recovery = None;
         }
-        self.hint
+        self.intervals[self.hint_tier]
     }
 
     fn remove(&mut self, id: u64) {
@@ -312,6 +327,39 @@ mod tests {
     }
 
     #[test]
+    fn soft_pressure_tracks_live_fps_and_recovers_one_tier_per_ten_seconds() {
+        let config = |fps| super::super::Settings::parse(format!(
+            r#"{{"spectate_enabled":true,"spectate_soft_bytes_per_sec":100000,"spectate_publish_max_fps":{fps}}}"#
+        ).as_bytes()).unwrap();
+        let t = Instant::now();
+        for (fps, [base, first, second]) in [(60, [17, 22, 33]), (30, [33, 44, 67])] {
+            let mut g = GlobalBudget::new(0, 100, t);
+            g.configure(&config(fps), t);
+            assert_eq!(g.spectator_spacing(t), base);
+            g.delivered(85_000, t);
+            assert_eq!(g.spectator_spacing(t), first);
+            g.delivered(10_000, t);
+            assert_eq!(g.spectator_spacing(t), second);
+            for s in 1..=21 {
+                let at = t + Duration::from_secs(s);
+                g.delivered(if s <= 11 { 80_000 } else { 70_000 }, at);
+                let expected = if s < 11 { second } else if s < 21 { first } else { base };
+                assert_eq!(g.spectator_spacing(at), expected);
+            }
+        }
+        let mut g = GlobalBudget::new(0, 100, t);
+        g.configure(&config(60), t);
+        g.delivered(95_000, t);
+        assert_eq!(g.spectator_spacing(t), 33);
+        let start = t + Duration::from_secs(1);
+        assert_eq!(g.spectator_spacing(start), 33);
+        g.configure(&config(30), start + Duration::from_secs(5));
+        assert_eq!(g.spectator_spacing(start + Duration::from_secs(5)), 67);
+        assert_eq!(g.spectator_spacing(start + Duration::from_secs(10)), 44);
+        assert_eq!(spectator_intervals(0), [1000, 200, 250]);
+    }
+
+    #[test]
     fn soft_hint_works_without_global_bucket() {
         let t = Instant::now();
         let mut g = GlobalBudget::new(0, 100, t);
@@ -350,12 +398,12 @@ mod tests {
                 g.active_pair(id, at);
                 assert!(g.try_take(id, 10_000, at, false));
             }
-            // 30 pairs at 10 kB plus spectators at 120 kB per tick.
-            for id in 31..=33 {
-                assert!(g.try_take(id, 30_000, at, true));
+            // 344 kB / 33 ms fits 85 Mbps. Each viewer also stays below 350 kB/s.
+            for id in 31..=34 {
+                assert!(g.try_take(id, 11_000, at, true));
             }
-            assert!(g.try_take(34, 30_000, at, true));
         }
+        assert!(!g.try_take(35, 30_000, now + Duration::from_millis(33 * 299), true));
         assert_eq!(g.spacing(), 33);
         g.configure(&super::super::Settings::parse(b"{}").unwrap(), now);
         assert_eq!(g.pair_rate, 0);

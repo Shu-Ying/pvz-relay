@@ -242,6 +242,12 @@ if ($runnerBuild) {
         $bushSrcDir = Join-Path $root 'client/assets/widescreen_bush'
     }
     Copy-Item -Path (Join-Path $bushSrcDir '*.png') -Destination $bushDest.FullName -Force
+    $uiDest = New-Item -ItemType Directory -Path (Join-Path $windowsBushAssets 'ui') -Force
+    $uiSrcDir = Join-Path $root 'assets/ui'
+    if (-not (Test-Path -LiteralPath $uiSrcDir -PathType Container)) {
+        $uiSrcDir = Join-Path $root 'client/assets/ui'
+    }
+    Copy-Item -Path (Join-Path $uiSrcDir '*.png') -Destination $uiDest.FullName -Force
 }
 
 function Assert-ModImages($archive, $prefix) {
@@ -264,6 +270,13 @@ function Assert-ModImages($archive, $prefix) {
         $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
         if ($null -eq $entry -or $entry.Length -eq 0) {
             throw "Missing widescreen bush image in package: $path"
+        }
+    }
+    foreach ($name in @('main_menu_relay_grave.png')) {
+        $path = "assets/ui/$name"
+        $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
+        if ($null -eq $entry -or $entry.Length -eq 0) {
+            throw "Missing UI image in package: $path"
         }
     }
 }

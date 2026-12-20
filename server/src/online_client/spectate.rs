@@ -119,6 +119,86 @@ impl Limits {
     }
 }
 
+#[derive(Default)]
+struct UploadProbe {
+    level: usize,
+    good: u8,
+    cooldown: Option<Instant>,
+}
+
+impl UploadProbe {
+    fn spacing(&self, limits: Limits) -> u16 {
+        if limits.fps == 0 { return 0; }
+        let base = (1000 / limits.fps) as u16;
+        base.max(limits.hint).max([0, 50, 67, 100][self.level])
+    }
+
+    fn backoff(&mut self, now: Instant) {
+        self.good = 0;
+        if self.cooldown.is_none_or(|until| now >= until) {
+            self.level = (self.level + 1).min(3);
+            self.cooldown = Some(now + Duration::from_secs(1));
+        }
+    }
+
+    fn pong(&mut self, now: Instant, rtt: Duration) {
+        if rtt > Duration::from_millis(200) {
+            self.backoff(now);
+        } else if rtt < Duration::from_millis(120) {
+            self.good += 1;
+            if self.good == 5 {
+                self.level = self.level.saturating_sub(1);
+                self.good = 0;
+            }
+        } else {
+            self.good = 0;
+        }
+    }
+}
+
+// Connection lifetime, independent of publishing/idle transitions.
+#[derive(Default)]
+struct PingProbe {
+    serial: u64,
+    pong_armed: bool,
+    awaiting_echo: bool,
+    pending: Option<Instant>,
+}
+
+impl PingProbe {
+    fn ping(&mut self, now: Instant, active: bool) -> Bytes {
+        self.serial = self.serial.wrapping_add(1);
+        self.awaiting_echo = true;
+        self.pending = active.then_some(now);
+        self.serial.to_le_bytes().to_vec().into()
+    }
+
+    fn echo(&mut self, data: &[u8], now: Instant, pacing: &mut UploadProbe) {
+        if !self.awaiting_echo || data != self.serial.to_le_bytes() {
+            return;
+        }
+        self.awaiting_echo = false;
+        self.pong_armed = true;
+        if let Some(sent) = self.pending.take() {
+            pacing.pong(now, now - sent);
+        }
+    }
+
+    fn expire(&mut self, now: Instant, pacing: &mut UploadProbe) {
+        // A late echo can still confirm support until the next ping replaces it.
+        if self.pending.take().is_some() && self.pong_armed {
+            pacing.backoff(now);
+        }
+    }
+
+    fn observe_write(&mut self, now: Instant, elapsed: Duration, pacing: &mut UploadProbe) {
+        if elapsed > Duration::from_millis(120) {
+            pacing.backoff(now);
+            self.pending = None;
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Download {
     bytes: Bytes,
@@ -131,6 +211,8 @@ struct Buffers {
     closed: bool,
     disabled: bool,
     connected: bool,
+    reset_view: bool,
+    spacing: u16,
     limits: Limits,
     upload: Option<Bytes>,
     download: Option<Download>,
@@ -138,7 +220,9 @@ struct Buffers {
 
 impl Buffers {
     fn disconnect(&mut self) {
+        self.reset_view |= self.connected;
         self.connected = false;
+        self.spacing = 0;
         self.limits = Limits::default();
         self.upload = None;
         self.download = None;
@@ -207,10 +291,11 @@ impl Spectate {
         }
     }
 
-    fn set_limits(&self, session: Session, limits: Limits) {
+    fn set_limits(&self, session: Session, limits: Limits, spacing: u16) {
         let mut buffers = self.buffers.lock().unwrap();
         if buffers.connected && self.desire.borrow().session == session {
             buffers.limits = limits;
+            buffers.spacing = spacing;
             if buffers
                 .upload
                 .as_ref()
@@ -303,7 +388,12 @@ impl Spectate {
     async fn stream(&self, socket: &mut ServerSocket, session: Session) -> Result<(), Code> {
         let mut desire = self.desire.subscribe();
         let mut watched = Target::default();
-        let mut next_upload = Instant::now();
+        let mut limits = Limits::default();
+        let mut pacing = UploadProbe::default();
+        let mut last_upload = Instant::now();
+        let mut byte_deadline = last_upload;
+        let mut next_ping = last_upload + Duration::from_secs(2);
+        let mut probe = PingProbe::default();
         let mut read_deadline = Instant::now() + READ_IDLE_TIMEOUT;
         loop {
             let target = desire.borrow_and_update().target;
@@ -318,13 +408,39 @@ impl Spectate {
                 .await?;
                 watched = target;
             }
+            let spacing = pacing.spacing(limits);
+            self.set_limits(session, limits, spacing);
+            let next_upload = byte_deadline.max(last_upload + Duration::from_millis(spacing.into()));
+            let wake = probe.pending.map_or(next_ping, |sent| sent + Duration::from_millis(201));
             tokio::select! {
+                _ = sleep_until(wake) => {
+                    let now = Instant::now();
+                    if probe.pending.is_some() {
+                        probe.expire(now, &mut pacing);
+                        continue;
+                    }
+                    let active = limits.fps != 0;
+                    next_ping = now + Duration::from_millis(if active { 500 } else { 2000 });
+                    send_message(socket, Message::Ping(probe.ping(now, active))).await?;
+                }
                 message = socket.next() => {
                     read_deadline = Instant::now() + READ_IDLE_TIMEOUT;
+                    if let Some(Ok(Message::Pong(data))) = &message {
+                        probe.echo(data, Instant::now(), &mut pacing);
+                    }
                     match read_message(socket, message).await? {
                         Some(Message::Text(text)) => match parse_reply(&text)? {
                             Reply::Publish { max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms } => {
-                                self.set_limits(session, Limits::new(max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms));
+                                let next = Limits::new(max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms);
+                                if (limits.fps == 0) != (next.fps == 0) {
+                                    probe.pending = None;
+                                    pacing = UploadProbe::default();
+                                    let now = Instant::now();
+                                    last_upload = now - Duration::from_secs(1);
+                                    byte_deadline = now;
+                                    next_ping = if next.fps == 0 { now + Duration::from_secs(2) } else { now };
+                                }
+                                limits = next;
                             }
                             Reply::Error { code } => return Err(side_error(&code)),
                             Reply::Bound => return Err(INVALID_RESPONSE),
@@ -335,8 +451,11 @@ impl Spectate {
                 }
                 changed = desire.changed() => changed.map_err(|_| UNAVAILABLE)?,
                 (frame, interval) = self.take_upload(session, next_upload) => {
+                    last_upload = Instant::now();
                     send_message(socket, Message::Binary(frame)).await?;
-                    next_upload = Instant::now() + interval;
+                    let now = Instant::now();
+                    byte_deadline = now + interval;
+                    probe.observe_write(now, now - last_upload, &mut pacing);
                 }
                 _ = sleep_until(read_deadline) => return Err(TIMEOUT),
             }
@@ -429,11 +548,12 @@ pub unsafe extern "C" fn pvz_online_spectate_limits(
     fps: *mut u32,
     frame: *mut usize,
     hint: *mut u16,
+    spacing: *mut u16,
 ) -> bool {
     let Some(peer) = (unsafe { peer.as_ref() }) else {
         return false;
     };
-    if bytes.is_null() || fps.is_null() || frame.is_null() || hint.is_null() {
+    if bytes.is_null() || fps.is_null() || frame.is_null() || hint.is_null() || spacing.is_null() {
         return false;
     }
     let buffers = peer.spectate().buffers.lock().unwrap();
@@ -442,6 +562,7 @@ pub unsafe extern "C" fn pvz_online_spectate_limits(
         *fps = buffers.limits.fps;
         *frame = buffers.limits.frame_bytes;
         *hint = buffers.limits.hint;
+        *spacing = buffers.spacing;
     }
     buffers.connected
 }
@@ -492,6 +613,9 @@ pub unsafe extern "C" fn pvz_online_spectate_poll(
     if buffers.disabled {
         return -2;
     }
+    if std::mem::take(&mut buffers.reset_view) {
+        return -3;
+    }
     let Some(frame) = &buffers.download else {
         return 0;
     };
@@ -511,6 +635,67 @@ pub unsafe extern "C" fn pvz_online_spectate_poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_pongs_only_throttle_after_a_matching_echo_on_this_connection() {
+        let limits = Limits::new(350000, 30, PAYLOAD_LIMIT, 0);
+        let mut now = Instant::now();
+        let mut probe = PingProbe::default();
+        let mut pacing = UploadProbe::default();
+        let ms = Duration::from_millis;
+        for _ in 0..12 {
+            probe.ping(now, true);
+            probe.observe_write(now + ms(5), ms(5), &mut pacing);
+            probe.echo(b"unrelated", now + ms(10), &mut pacing);
+            probe.expire(now + ms(202), &mut pacing);
+            assert!(!probe.pong_armed);
+            assert_eq!(pacing.spacing(limits), 33);
+            now += ms(500);
+        }
+        let id = probe.ping(now, true);
+        probe.echo(&id, now + ms(10), &mut pacing);
+        assert!(probe.pong_armed);
+        probe.ping(now + ms(500), true);
+        probe.echo(&id, now + ms(510), &mut pacing);
+        probe.expire(now + ms(702), &mut pacing);
+        assert_eq!(pacing.spacing(limits), 50);
+
+        let mut reconnect = PingProbe::default();
+        let mut fresh = UploadProbe::default();
+        let id = reconnect.ping(now, true);
+        reconnect.expire(now + ms(202), &mut fresh);
+        assert_eq!(fresh.spacing(limits), 33);
+        reconnect.observe_write(now + ms(325), ms(121), &mut fresh);
+        assert_eq!(fresh.spacing(limits), 50);
+        reconnect.echo(&id, now + ms(400), &mut fresh);
+        assert!(reconnect.pong_armed);
+    }
+
+    #[test]
+    fn upload_probe_cooldown_hysteresis_and_server_floor() {
+        let mut probe = UploadProbe::default();
+        let mut now = Instant::now();
+        let limits = Limits::new(350000, 30, PAYLOAD_LIMIT, 0);
+        assert_eq!(probe.spacing(limits), 33);
+        assert_eq!(probe.spacing(Limits::new(0, 60, 100, 17)), 17);
+        for expected in [50, 67, 100, 100] {
+            probe.pong(now, Duration::from_millis(201));
+            probe.backoff(now + Duration::from_millis(999));
+            assert_eq!(probe.spacing(limits), expected);
+            now += Duration::from_secs(1);
+        }
+        for expected in [67, 50, 33] {
+            let old = probe.spacing(limits);
+            for rtt in [119, 119, 119, 119, 120, 119, 119, 119, 119] {
+                probe.pong(now, Duration::from_millis(rtt));
+                assert_eq!(probe.spacing(limits), old);
+            }
+            probe.pong(now, Duration::from_millis(119));
+            assert_eq!(probe.spacing(limits), expected);
+        }
+        assert_eq!(probe.spacing(Limits { hint: 90, ..limits }), 90);
+        assert_eq!(probe.spacing(Limits::default()), 0);
+    }
 
     fn frame(match_id: u64, seat: u8, generation: u32, sequence: u32) -> Bytes {
         let mut frame = vec![1];

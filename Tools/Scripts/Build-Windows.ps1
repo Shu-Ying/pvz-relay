@@ -131,6 +131,19 @@ foreach ($name in $requiredBushAssets) {
     }
     Copy-Item -LiteralPath $src -Destination $bushImages -Force
 }
+$uiImages = Join-Path $outputDir 'assets\ui'
+New-Item -ItemType Directory -Path $uiImages -Force | Out-Null
+$uiSrcDir = Join-Path $root 'assets\ui'
+if (-not (Test-Path -LiteralPath $uiSrcDir -PathType Container)) {
+    $uiSrcDir = Join-Path $root 'client\assets\ui'
+}
+foreach ($name in @('main_menu_relay_grave.png')) {
+    $src = Join-Path $uiSrcDir $name
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "Missing UI asset: $src"
+    }
+    Copy-Item -LiteralPath $src -Destination $uiImages -Force
+}
 
 if ($Configuration -eq 'Release') {
     if (-not $UsePreparedResources) {

@@ -16,7 +16,10 @@ required-features = ["online-server"]
 
 [features]
 online-client = ["dep:uuid", "dep:flate2", "dep:futures-util", "dep:httparse", "dep:rustls", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:url", "dep:webpki-roots"]
-online-server = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:url", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:rusqlite", "dep:uuid", "dep:httparse", "dep:flate2", "dep:futures-util", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
+online-server = ["dep:libc", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:url", "tokio-tungstenite/rustls-tls-webpki-roots", "dep:rusqlite", "dep:uuid", "dep:httparse", "dep:flate2", "dep:futures-util", "dep:subtle", "dep:tokio", "tokio/signal", "dep:tokio-tungstenite"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dependencies]
 aho-corasick = "1"

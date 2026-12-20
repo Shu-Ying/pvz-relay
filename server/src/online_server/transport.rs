@@ -88,7 +88,7 @@ impl Route {
 }
 
 type Socket =
-    WebSocketStream<Join<Chain<Cursor<Vec<u8>>, BufReader<OwnedReadHalf>>, OwnedWriteHalf>>;
+    WebSocketStream<Join<Chain<Cursor<Vec<u8>>, BufReader<OwnedReadHalf>>, spectate::SocketWriter>>;
 
 pub(super) async fn handle(
     socket: TcpStream,
@@ -116,7 +116,8 @@ pub(super) async fn handle(
         }
         Route::Spectate => {
             if let Some(spectate) = spectate {
-                spectate::serve(ws, connection, spectate, settings.min_protocol()).await;
+                let ready = ws.get_ref().writer().readiness();
+                spectate::serve(ws, connection, spectate, settings.min_protocol(), ready).await;
             }
         }
         Route::CoopControl | Route::CoopFrame => {
@@ -341,6 +342,11 @@ async fn accept<'a>(
         return Ok(None);
     };
 
+    let write = if matches!(route, Route::Spectate) {
+        spectate::SocketWriter::viewer(write)
+    } else {
+        spectate::SocketWriter::Plain(write)
+    };
     let stream = tokio::io::join(Cursor::new(headers).chain(reader), write);
     let config = WebSocketConfig::default()
         .read_buffer_size(4096)

@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([string]$Version)
 
 $ErrorActionPreference = 'Stop'
@@ -40,7 +40,7 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
     Copy-SourceFiles $root $scratch @(
         'Tools', 'config', 'server', 'LICENSE', 'COPYING',
-        'deploy/chat-words.txt', 'assets/mod_assets', 'assets/widescreen_bush'
+        'deploy/chat-words.txt', 'assets/mod_assets', 'assets/widescreen_bush', 'assets/ui'
     )
     $stagedClient = Join-Path $scratch 'client'
     Copy-SourceFiles $client $stagedClient @('.')

@@ -120,8 +120,13 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
                 // Apply only pacing and frame budgets. Keep existing sockets and room settings.
                 match tokio::task::spawn_blocking(Settings::load).await {
                     Ok(Ok(next)) if next.coop_pair_rate.is_some() == settings.coop_pair_rate.is_some() => {
-                        global.lock().unwrap().configure(&next, Instant::now());
-                        if let Some(service) = &spectate { service.refresh(next.spectate, None); }
+                        let hint = {
+                            let mut budget = global.lock().unwrap();
+                            let now = Instant::now();
+                            budget.configure(&next, now);
+                            budget.spectator_spacing(now)
+                        };
+                        if let Some(service) = &spectate { service.refresh(next.spectate, Some(hint)); }
                     }
                     Ok(Err(error)) => eprintln!("WARN keeping previous frame budgets: {error}"),
                     _ => {}
