@@ -529,3 +529,39 @@ fn sun_crit_defaults_preserve_legacy_overrides() {
         assert_eq!(config.int(&["sun_crit", key], -1, 0, 100), expected);
     }
 }
+
+#[test]
+fn family_pea_barrage_config_matches_expected_values() {
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    for config in [&shipped, &example] {
+        let barrage = &config.values["perks"]["family-pea-barrage"];
+        assert_eq!(barrage["enabled"], true);
+        assert_eq!(barrage["weight"], 1);
+        assert_eq!(barrage["damagePercent"], 40);
+        assert_eq!(barrage["critRatePercent"], 35);
+        assert_eq!(barrage["pierceCount"], 3);
+        assert_eq!(barrage["shockwaveRadiusPx"], 115);
+        assert_eq!(barrage["secondHitPercent"], 60);
+        assert_eq!(barrage["laterHitPercent"], 40);
+        assert_eq!(barrage["shockwaveElementRatio"], 0.5);
+        assert_eq!(config.values["perks"]["family-lobber-meteor-rain"]["critRatePercent"], 25);
+        assert_eq!(config.values["perks"]["family-mushroom-spore-burst"]["critRatePercent"], 25);
+    }
+}
+
+#[test]
+fn waterway_tracks_config_matches_single_track_and_locked_lilypad() {
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    for config in [&shipped, &example] {
+        let mutator = &config.values["stage_mutators"]["waterway_tracks"];
+        assert_eq!(mutator["enabled"], true);
+        assert_eq!(mutator["weight"], 100.0);
+        assert_eq!(mutator["trackCol"], 4);
+        assert_eq!(mutator["lockLilyPadSlot4"], true);
+    }
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert_eq!(empty.int(&["stage_mutators", "waterway_tracks", "trackCol"], 4, 0, 8), 4);
+    assert!(empty.boolean(&["stage_mutators", "waterway_tracks", "lockLilyPadSlot4"], true));
+}

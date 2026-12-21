@@ -110,7 +110,7 @@
 
 `flags` 的 bit 16–29 是 14 位 `subtypeState`。对 `kind == 33`，其 bit 0 为熄火标记（0 亮、1 灭），bit 1–2 为已丢次数（0–3），其余位必须为 0。接力只保留亮灭及次数，新草坪重算行进距离。缺少槽位 6、子状态大于 7 或携带防具时拒绝投递。
 
-房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [SLOTS type1 gauge_bp1 age1 type2 gauge_bp2 age2] [REACTIONS shock_stun shock_vuln shock_cd superconduct_cd overload_cd electrocorrode_cd frost_poison_cd pyro_cd pyro_ticks pyro_carry pyro_source pyro_owner [shock_internal_cd]] [WARD ice fire poison shock] [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]] [CHARM 1 relay_direction charm_owner_seat special_phase body_max hypno_health_percent hypno_damage_percent [helm_max extra_max shield_max relay_armor]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 3 表示雪橇队员已下车，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 38，公网协议版本为 35。可选尾部 `CHARM` 段用于转化（魅惑）态单位的双向跨座位接力：`relay_direction` 中 `0` 表示下游（`seat + 1`）、`1` 表示上游（`seat - 1`，跳过断线/离场空位，1 号位安全离场不判负），`charm_owner_seat` 为触发转化的原座位号（非转化态为 `-1`），`special_phase` 为矿工等单位的地表行走阶段（`1` 表带镐地表行走、`2` 表无镐地表行走，跨座位后不重新掘地）。下车后的雪橇队员以单个步行单位到达。被转化的雪人可以向上游接力。魅惑接力同时保留本体生命上限、催眠时记录的生命和伤害加成，以及防具上限。`relay_armor` 为 `1` 时保留致命接力提供的铁桶。转化态单位在兜底位向左离场时不触发小推车与判负，也不计入清场阻塞或敌方海克斯。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
+房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [SLOTS type1 gauge_bp1 age1 type2 gauge_bp2 age2] [REACTIONS shock_stun shock_vuln shock_cd superconduct_cd overload_cd electrocorrode_cd frost_poison_cd pyro_cd pyro_ticks pyro_carry pyro_source pyro_owner [shock_internal_cd]] [WARD ice fire poison shock] [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]] [CHARM 1 relay_direction charm_owner_seat special_phase body_max hypno_health_percent hypno_damage_percent [helm_max extra_max shield_max relay_armor]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 3 表示雪橇队员已下车，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 38，公网协议版本为 36。可选尾部 `CHARM` 段用于转化（魅惑）态单位的双向跨座位接力：`relay_direction` 中 `0` 表示下游（`seat + 1`）、`1` 表示上游（`seat - 1`，跳过断线/离场空位，1 号位安全离场不判负），`charm_owner_seat` 为触发转化的原座位号（非转化态为 `-1`），`special_phase` 为矿工等单位的地表行走阶段（`1` 表带镐地表行走、`2` 表无镐地表行走，跨座位后不重新掘地）。下车后的雪橇队员以单个步行单位到达。被转化的雪人可以向上游接力。魅惑接力同时保留本体生命上限、催眠时记录的生命和伤害加成，以及防具上限。`relay_armor` 为 `1` 时保留致命接力提供的铁桶。转化态单位在兜底位向左离场时不触发小推车与判负，也不计入清场阻塞或敌方海克斯。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
 
 - `SLOTS` 在任一元素槽有蓄积时传递两个槽位。槽位类型 0–4 依次表示无、冰、火、毒、雷。槽值以万分点表示，取值 1–9999。`age` 是距上次有效涨槽经过的游戏刻，跨草坪后按接收端时钟继续计算衰减。空槽的三个字段均为 0。
 - `BLINDBOX 1 shell_hp sun_egg real_kind real_helm real_extra_helm real_shield real_body_max` 携带壳的剩余生命值和真身信息。`real_body_max` 为正数时，真身破壳后沿用该本体生命上限。为 `0` 时，由破壳所在座位按关卡人数和敌方海克斯计算。真身的防具和其余海克斯状态在破壳时初始化。
@@ -166,7 +166,7 @@
 
 ### 普通观战 v37
 
-公网主协议 35、LAN 握手 38、普通观战快照 37 均要求同版本。独立观战与队友互看共用完整帧。合作画面、开场、控制版本分别仍为 9、10、1。
+公网主协议 36、LAN 握手 38、普通观战快照 37 均要求同版本。独立观战与队友互看共用完整帧。合作画面、开场、控制版本分别仍为 9、10、1。
 
 - 原帧以 `0x25` 开始，含版本字节最多 32768 B。仅当压缩流加 4 B 严格小于原帧时使用 `0xA5 | codec_id:u8=1 | raw_len:u16 LE | zlib流`，压缩级别为 Z_BEST_SPEED。解压长度必须等于声明值，内部仍含原帧版本。
 - 固定头音频计数后依次追加小端 `frame_seq:u32` 与 `capture_ms:u32`，分别为从 1 开始的产出序号和采集端单调毫秒低 32 位。LAN 在同一订阅中并行重组最新序号及前一序号，完成后淘汰已交付及更早的分片。
@@ -243,17 +243,87 @@ schema_version 为 1，存档内部 protocol_version 保持 30。checkpoint.stag
 
 pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑定时密钥和存档码传空指针，槽位传 0。随后仍需通过 pvz_online_peer_send 发送原 CREATE、JOIN 或 RESUME 行及可选 ext= 尾部。密钥仅通过扩展接口传入。pvz_online_loadout_ready 和 pvz_online_cloud_save_retry 返回值仅表示成功入队，实际结果由命令回复和后续 SYNC 确认。
 
+## 公网 v36 单段速通
+
+主战棋盘在同一条 WebSocket 上先发 `M match_id STAGE_PLANT_STATS stage_index [seed_type:count ...]`，再发 `CLEAR`。关号从 0 开始，每关最多 128 项，正数次数上限 9999。重复报告覆盖同席同关数据。卡槽种植包含搭档操作，模仿者按目标计数。榜单按累计次数降序、植物编号升序决定主力植物，优先排除经济、辅助和防御植物。模仿者本体不参与回退。
+
+`speedrun_leaderboard_enabled` 省略或为 `null` 时跟随云存档开关，`PVZ_SPEEDRUN_ENABLED` 优先。复用云存档地址和 Bearer 凭据。公网身份通过 `POST /internal/pvz/speedrun/bind` 换票，限时 1500 ms，失败按未绑定处理。LAN、读档续局、非最终胜利及全员未绑定局均不提交。
+
+整局从第一关开局计时。纯战斗时间只累计每关进入 Playing 到结算之间的时间。配置哈希沿用房间加载时紧凑化 JSON 的 SHA-256 前八位。按参战席顺序连续编号，搭档跟在对应主战之后，共用该棋盘的植物和海克斯数据。海克斯合并历关已持有和末关已确认的奖励，保留升级奖励及质变产物的实际品质和来源。
+
+本席已发出 `CLEAR` 后继续种植时，客户端每秒最多合并补报一次，并在离场或进入结算前检查未发送的变化。服务端在胜利展示期继续接受同一场次、同一关的覆盖报告。末关胜利时固定用时、完成时间和参战名单，展示结束或房间清空后投递一次，等待补报的时间不计入成绩。
+
+读档续局不计时，返回等待室从第一关重开时重新评估资格。开战后有主战席离场移除草坪，本局失去速通资格。其余草坪可继续正常战斗。若离场的是最后一个未清场的主战席，则按中止处理，不受云存档写入槽位和榜单开关影响。全员已经清场、只等待滑雪交接的对局仍可正常结算。仅观战者或合作 2P 离场不移坪，不取消资格。已有合作主战离场中止本局、保留搭档的规则不变。
+
+小推车统计整局全部 7 个永久槽位，跨关永久消耗。`used_mower_rows` 的位 0–4 对应 5 辆陆车，位 5–6 对应 2 辆水车。五行地图按行使用槽 0、1、2、3、4，六行地图（含 `full_pool`）按行使用 0、1、5、6、3、4。按槽位归类，重复上报不重复扣车。五行屋顶无损为 7/7，屋顶前丢 2 辆水车为 5/7。`mowers_lost` 等于 `mowers_lost_land` 与 `mowers_lost_water` 之和。
+
+锁外投递 `POST /internal/pvz/speedrun/submit`，超时沿用 `cloud_save_timeout_ms`。网络失败或 5xx 等待 1 秒后使用原 UUID 重试一次。以下为虚构数据示例。
+
+```json
+{
+  "match_id": "7f43842c-687c-4ec3-b20c-a12cb815d303",
+  "difficulty": "normal",
+  "config_hash": "742d38af",
+  "server_version": "1.2.2-rc.2",
+  "seat_count": 2,
+  "has_coop": false,
+  "rta_ms": 3848000,
+  "combat_ms": 3192000,
+  "mowers_remaining": 5,
+  "mowers_total": 7,
+  "mowers_lost": 2,
+  "mowers_lost_land": 0,
+  "mowers_lost_water": 2,
+  "completed_at": 1797821669,
+  "participants": [
+    {
+      "seat_index": 0,
+      "role": "main",
+      "is_bound": true,
+      "leaderboard_token": "abcdefghijklmnopqrstuQ",
+      "nickname": "疏影",
+      "show_qq_avatar": false,
+      "main_plant_id": 44,
+      "main_plant_name": "冰西瓜",
+      "main_plant_count": 18,
+      "hexes": [
+        {
+          "hex_id": "starfruit-starlight",
+          "name": "星星点灯",
+          "tier": "gold",
+          "from_transmutation": false
+        }
+      ]
+    },
+    {
+      "seat_index": 1,
+      "role": "main",
+      "is_bound": false,
+      "leaderboard_token": null,
+      "nickname": null,
+      "show_qq_avatar": false,
+      "main_plant_id": null,
+      "main_plant_name": null,
+      "main_plant_count": null,
+      "hexes": []
+    }
+  ]
+}
+```
+
 ## 公网 v34 QQ 头像与热发公告
 
 仅适用于公网 `/game` 及 `/avatar/*`。局域网握手版本为 `38`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；观战快照载荷版本为 `37`。
 
-- **健康检查**：`GET /health` 新增布尔字段 `qq_avatar_enabled`；`online_client` 健康检查操作码 `4` 响应末尾追加第 7 列 `<qq_avatar_0_or_1>`（旧服务端缺省回落 `0`）。
+- **健康检查**。公网 v36 的 `GET /health` 返回 `cloud_save_enabled`、`profile_sync_enabled`、`qq_avatar_enabled` 和 `speedrun_leaderboard_enabled`。客户端健康检查操作码 `4` 在延迟、版本、口令、观战之后依次返回这四个 0/1 能力位，缺失的能力默认关闭。操作码 `0` 不变。
 - **服务端配置**（`deploy/pvz-relay-server.json` 与环境变量，环境变量优先）：
   - `qq_avatar_enabled` / `PVZ_QQ_AVATAR_ENABLED`（默认跟随 `cloud_save_enabled`）
   - `avatar_cache_max_entries` / `PVZ_AVATAR_CACHE_MAX_ENTRIES`（默认 `512`）
   - `avatar_cache_max_bytes` / `PVZ_AVATAR_CACHE_MAX_BYTES`（默认 `16777216`）
   - `avatar_cache_ttl_sec` / `PVZ_AVATAR_CACHE_TTL_SEC`（默认 `86400`）
-- **上行换票**：公网 v34 `create`、`join` 与房间内 `AVATAR` 命令（`command` JSON）支持可选字段 `use_qq_avatar: bool` 与 `avatar_save_key: Option<String>`。服务端在获取房间锁之前向 `POST {cloud_save_base_url}/internal/pvz/avatar/bind`（1500 ms 超时）换取 `(avatar_token, avatar_rev)`，换票后立即丢弃 `save_key` 不做任何存储；失败/超时/关闭时降级为 `None, 0`，不阻断入房。
+- 只有来自官方 `servers.json` 或其缓存的节点，且对应能力已由该节点的健康检查确认，才可使用本地密钥。手动添加的节点即便声明所有能力也不接收密钥。云认证和写槽受云存档能力控制，进度同步受进度同步能力控制。建房写槽仅使用 `cloud_save_key` 和槽位号。
+- 公网 v36 的 `create`、`join` 总是携带 `want_qq_avatar`。只有本人展示 QQ 头像，或作为参战成员加入已启用排行榜的节点时，才携带身份字段 `save_key`。纯观战不为排行榜发送密钥。房间内 `AVATAR` 沿用相同规则，省略布尔值表示关闭。服务端在房间锁外并发换票，排行榜凭证只用于内部提交。
+- 本人展示要求全局头像开关、本人偏好、已绑定密钥和官方节点头像能力同时满足。加载队友头像仅要求公网节点开启头像且全局开关开启。关闭全局开关或使用 LAN 时不下载头像。
 - **下行同步**：自公网 v34 起，公网的 `MEMBER`（`SEAT_MODIFIERS` 之后）、`COOP_SEAT` 与 `WATCH_SEAT` 行末追加 `<avatar_token_or_-> <avatar_rev>`。
 - **头像代理**：`GET /avatar/{avatar_token}`（允许 `?rev=<u32>`，无鉴权），独立并发信号量（32）与单 IP 限流（15/s、突发 30，超限 `429`），二级有界内存 LRU 缓存、60 秒 403/404 负缓存、singleflight 防击穿及 `If-None-Match` / `304`。`qq_avatar_enabled == false` 返回 `404`。
 - **管理端驱逐**：`POST /admin/avatar/evict`（复用 `/admin/*` HMAC-SHA256 鉴权），请求体 `{"avatar_token": "<token>"}`，清除缓存并写入 60 秒 403 负缓存，同时清空所有活跃公网房间中持有该 token 的在线成员，返回 `{"ok": true, "evicted_cache": true, "cleared_members": <usize>}`。

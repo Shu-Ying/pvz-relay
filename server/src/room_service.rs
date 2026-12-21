@@ -25,6 +25,9 @@ use v4::RoomCommand;
 #[cfg(feature = "online-server")]
 #[path = "cloud_save.rs"]
 pub(crate) mod cloud_save;
+#[cfg(feature = "online-server")]
+#[path = "speedrun.rs"]
+mod speedrun;
 
 #[cfg(test)]
 #[path = "room_service_tests.rs"]
@@ -245,6 +248,10 @@ fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
 
 struct Member {
     #[cfg(feature = "online-server")]
+    leaderboard_token: Option<String>,
+    #[cfg(feature = "online-server")]
+    show_qq_avatar: bool,
+    #[cfg(feature = "online-server")]
     cloud: cloud_save::MemberBuild,
     extensions: Extensions,
     partner: Option<Box<Member>>,
@@ -459,6 +466,8 @@ pub(crate) struct HostedListing {
 
 pub struct RoomState {
     #[cfg(feature = "online-server")]
+    pub(crate) speedrun: speedrun::Tracker,
+    #[cfg(feature = "online-server")]
     pub(crate) cloud: cloud_save::RoomCloud,
     chat_history: std::collections::VecDeque<chat::ChatMessage>,
     chat: chat::Channel,
@@ -655,6 +664,8 @@ impl RoomState {
             stats_tx: None,
             #[cfg(feature = "online-server")]
             stats: None,
+            #[cfg(feature = "online-server")]
+            speedrun: Default::default(),
             run: None,
             stage_mutator_registry: vec![StageMutatorEntry {
                 id: "portal".into(),
@@ -1275,6 +1286,11 @@ impl RoomState {
                 self.return_to_waiting(false, now);
             }
             RoomCommand::Match(id, combat) => {
+                #[cfg(feature = "online-server")]
+                if let ["STAGE_PLANT_STATS", stage, entries @ ..] = combat {
+                    self.require_match(id)?;
+                    return self.record_plants(seat, stage, entries);
+                }
                 let explorer_enabled = crate::stage::has_explorer(extensions);
                 if matches!(combat, ["CLEAR", ..]) && self.run.as_ref()
                     .and_then(|run| run.boss.as_ref()).is_some_and(|boss| !boss.is_dead())
@@ -1771,6 +1787,8 @@ impl RoomState {
                 std::array::from_fn(|i| self.members.get(i).is_some_and(Option::is_some)),
             )));
         }
+        #[cfg(feature = "online-server")]
+        self.start_speedrun(now);
         self.run = Some(self.fresh_run(stages, difficulty, self.shared_extensions()));
         self.prepare_stage(now, true, rand::random());
         Ok(())
@@ -2091,6 +2109,8 @@ impl RoomState {
         self.combat = None;
         self.ice_cast_receipts.clear();
         self.charm_kill_xp_receipts.clear();
+        #[cfg(feature = "online-server")]
+        { self.speedrun.active = None; }
         self.run = None;
         self.augment_tiers = [0; 6];
         self.used_mower_rows = 0;
@@ -2111,6 +2131,8 @@ impl RoomState {
                 run.last_lightning_tick = Some(now);
             }
             self.phase = Phase::Playing;
+            #[cfg(feature = "online-server")]
+            if let Some(run) = &mut self.speedrun.active { run.begin_combat(now); }
         }
     }
 
@@ -2127,15 +2149,14 @@ impl RoomState {
             // End the run and release the Board, keeping the partner's login in this room.
             self.return_to_waiting(false, now);
         }
-        #[cfg(feature = "online-server")]
-        let departing = self.cloud.binding.is_some() && self.phase == Phase::Playing;
+        // When all lawns already reported CLEAR, leaving can legitimately
+        // complete a pending snow handoff. Never replace a missing CLEAR.
+        let needs_clear = self.phase == Phase::Playing
+            && self.combat.as_ref().is_some_and(|room| !room.all_lawns_cleared());
         self.remove_member(seat, now);
-        #[cfg(feature = "online-server")]
-        if departing
-            && self
-                .combat
-                .as_ref()
-                .is_some_and(|c| c.status() == MatchStatus::Victory)
+        if self.phase == Phase::Playing
+            && (self.members.iter().all(Option::is_none)
+                || (needs_clear && self.combat.as_ref().is_some_and(Room::all_lawns_cleared)))
         {
             // Removing a board can vacuously clear the last wave. This is not a played victory.
             self.finish(now, 'A');
@@ -2151,6 +2172,14 @@ impl RoomState {
 
     fn remove_member(&mut self, seat: SeatId, now: Instant) {
         let member = self.members[seat - 1].take();
+        // Only removing a primary lawn disqualifies a live run. Keep a completed
+        // victory frozen even if somebody leaves the results screen early.
+        #[cfg(feature = "online-server")]
+        if member.is_some() && (self.phase == Phase::Playing
+            || (matches!(self.phase, Phase::Finished { result: 'V', .. }) && self.has_next_stage()))
+        {
+            self.speedrun.active = None;
+        }
         if let Some(run) = &mut self.run {
             run.snow_routes.retain(|&(source, target)| source != seat && target != seat);
             run.snow_transfers.retain(|&(_, source, _), transfer| source != seat && transfer.target != seat);
@@ -2207,6 +2236,8 @@ impl RoomState {
     }
 
     fn finish(&mut self, now: Instant, result: char) {
+        #[cfg(feature = "online-server")]
+        self.finish_speedrun_stage(now, result);
         #[cfg(feature = "online-server")]
         if !self.is_empty() && (result == 'D' || (result == 'V' && !self.has_next_stage())) {
             self.cloud
@@ -3103,6 +3134,10 @@ fn prepare_member(
         key: key.into(),
         identity: identity.into(),
         avatar,
+        #[cfg(feature = "online-server")]
+        leaderboard_token: None,
+        #[cfg(feature = "online-server")]
+        show_qq_avatar: false,
         avatar_token: None,
         avatar_rev: 0,
         name: name_hex.into(),

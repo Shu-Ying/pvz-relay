@@ -160,17 +160,18 @@ async fn profile_sync_e2e_and_health_op4_and_64bit_roundtrip() {
     .await;
     let (server_url, server_task) = spawn_online_server(&upstream_url, None, 3000, None).await;
 
-    // Verify op 4 returns 6 columns with cloud=1 and profile=1, op 0 keeps 4 columns
+    // Op 4 includes the optional leaderboard bit. Op 0 keeps the original four fields.
     let addr_c = CString::new(server_url.clone()).unwrap();
-    let ep = EndpointInput::test_local(addr_c.as_ptr());
+    let ep = EndpointInput::test_official(addr_c.as_ptr());
     let q4 = unsafe { pvz_online_query_open(&ep, ptr::null(), true, 4) };
     let h4 = poll_query_string(q4).await;
     let parts4: Vec<&str> = h4.split_ascii_whitespace().collect();
-    assert_eq!(parts4.len(), 8, "op4 reply: {h4}");
+    assert_eq!(parts4.len(), 9, "op4 reply: {h4}");
     assert_eq!(parts4[0], "OK");
     assert_eq!(parts4[5], "1");
     assert_eq!(parts4[6], "1");
     assert_eq!(parts4[7], "1");
+    assert_eq!(parts4[8], "1");
 
     let q0 = unsafe { pvz_online_query_open(&ep, ptr::null(), true, 0) };
     let h0 = poll_query_string(q0).await;
@@ -255,7 +256,9 @@ async fn profile_sync_error_status_mapping_and_timeout_and_disabled() {
     // Set upstream timeout to 150ms so the 400ms delay triggers 504 -> TIMEOUT
     let (server_url, server_task) = spawn_online_server(&upstream_url, Some(true), 150, None).await;
     let addr_c = CString::new(server_url.clone()).unwrap();
-    let ep = EndpointInput::test_local(addr_c.as_ptr());
+    let ep = EndpointInput::test_official(addr_c.as_ptr());
+    let probe = unsafe { pvz_online_query_open(&ep, ptr::null(), true, 4) };
+    assert!(poll_query_string(probe).await.starts_with("OK "));
     let key_c = CString::new("sample-key").unwrap();
     let prof_c = CString::new(r#"{"plant_stars":{}}"#).unwrap();
 
@@ -298,7 +301,7 @@ async fn profile_sync_error_status_mapping_and_timeout_and_disabled() {
     let (disabled_url, disabled_task) =
         spawn_online_server(&upstream_url, Some(false), 1000, None).await;
     let dis_c = CString::new(disabled_url).unwrap();
-    let dis_ep = EndpointInput::test_local(dis_c.as_ptr());
+    let dis_ep = EndpointInput::test_official(dis_c.as_ptr());
     let q_dis = unsafe {
         pvz_online_profile_sync_open(&dis_ep, ptr::null(), true, key_c.as_ptr(), prof_c.as_ptr())
     };
@@ -339,7 +342,9 @@ async fn profile_sync_large_24kb_response_retains_buffer_on_minus_two() {
     .await;
     let (server_url, server_task) = spawn_online_server(&upstream_url, Some(true), 3000, None).await;
     let addr_c = CString::new(server_url).unwrap();
-    let ep = EndpointInput::test_local(addr_c.as_ptr());
+    let ep = EndpointInput::test_official(addr_c.as_ptr());
+    let probe = unsafe { pvz_online_query_open(&ep, ptr::null(), true, 4) };
+    assert!(poll_query_string(probe).await.starts_with("OK "));
     let key_c = CString::new("sample-key").unwrap();
     let prof_c = CString::new(r#"{"plant_stars":{}}"#).unwrap();
 

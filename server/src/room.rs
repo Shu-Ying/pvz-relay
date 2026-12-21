@@ -1318,7 +1318,7 @@ impl Room {
         self.defeat_zombie
     }
 
-    fn all_lawns_cleared(&self) -> bool {
+    pub(crate) fn all_lawns_cleared(&self) -> bool {
         self.seats.iter().all(|seat| !seat.active || seat.cleared)
     }
 

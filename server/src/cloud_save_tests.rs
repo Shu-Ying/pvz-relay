@@ -353,6 +353,40 @@ fn steel_vote_after_confirm_matches_rebuilt_waves() {
     compare(&r, &restored);
 }
 #[test]
+fn resumed_victory_then_fresh_run_in_the_same_room() {
+    let now = Instant::now();
+    let mut r = restore(&sample().checkpoint, now);
+    r.speedrun.enabled = true;
+    r.set_leaderboard(1, Some("test".into()), false);
+    for resumed in [true, false] {
+        if !resumed {
+            for id in [3, 4] {
+                assert_eq!(cmd(&mut r, id, "READY 1", now), "OK\n");
+            }
+        }
+        assert_eq!(cmd(&mut r, 1, "START", now), "OK\n");
+        assert_eq!(r.speedrun.active.is_some(), !resumed);
+        assert_eq!(r.run.as_ref().unwrap().stage_index, usize::from(resumed));
+        loop {
+            r.phase = Phase::Choosing;
+            for m in r.members.iter_mut().flatten() {
+                m.picked = true;
+            }
+            r.begin_pending_battle(now);
+            r.finish(now, 'V');
+            if !r.has_next_stage() {
+                break;
+            }
+            r.advance_to_next_stage(now);
+        }
+        assert!(r.take_speedrun_submission().is_none());
+        r.return_to_waiting(false, now);
+        assert_eq!(r.take_speedrun_submission().is_some(), !resumed);
+        assert!(r.take_speedrun_submission().is_none());
+    }
+}
+
+#[test]
 fn terminal_events_and_readonly_stats() {
     let now = Instant::now();
     let p = sample();

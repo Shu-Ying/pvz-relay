@@ -1,6 +1,6 @@
 mod db;
 mod model;
-mod names;
+pub(crate) mod names;
 mod queries;
 #[cfg(test)]
 mod tests;
@@ -83,7 +83,7 @@ fn unix() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
-fn version() -> String {
+pub(crate) fn version() -> String {
     crate::online_server::release_version().unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())
 }
 impl Service {

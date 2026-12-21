@@ -34,8 +34,9 @@ impl Mock {
                 let path = parts
                     .next()
                     .unwrap()
-                    .strip_prefix("/internal/pvz/saves/")
+                    .strip_prefix("/internal/pvz/")
                     .unwrap()
+                    .trim_start_matches("saves/")
                     .to_string();
                 let mut len = 0;
                 let mut auth = false;
@@ -185,7 +186,7 @@ async fn auth_load_borrow_and_http_errors() {
         .unwrap();
     assert!(ro.binding.is_none() && ro.resume.is_some());
     mock.expect("GET", CODE).await;
-    let rooms = Rooms::new(1, Duration::from_secs(5));
+    let rooms = Rooms::new(1, Duration::from_secs(5)).with_speedrun(Some(mock.client.clone()));
     let (_, member) = rooms
         .create_online(
             1,
@@ -195,6 +196,7 @@ async fn auth_load_borrow_and_http_errors() {
             ro,
         )
         .unwrap();
+    assert!(member.speedrun_enabled());
     assert!(
         member
             .command(&["SYNC"], Instant::now())
@@ -343,5 +345,51 @@ async fn same_owner_reuses_sequence_and_borrower_writes_only_to_destination() {
         assert_eq!(b.next_snapshot_seq, seq);
         mock.expect("GET", CODE).await;
         mock.expect("POST", "prepare").await;
+    }
+}
+
+#[tokio::test]
+async fn speedrun_bind_and_submit_retry_boundaries() {
+    let token = "abcdefghijklmnopqrstuv";
+    let mut mock = Mock::new(vec![
+        (200, 0, json!({"leaderboard_token": token})),
+        (403, 0, json!({})),
+        (503, 0, json!({})),
+        (200, 0, json!({})),
+        (400, 0, json!({})),
+        (200, 0, json!({})),
+    ], 3000).await;
+    assert_eq!(mock.client.bind_speedrun("key").await.as_deref(), Some(token));
+    assert_eq!(mock.expect("POST", "speedrun/bind").await, json!({"save_key":"key"}));
+    assert!(mock.client.bind_speedrun("key").await.is_none());
+    mock.expect("POST", "speedrun/bind").await;
+    let data = json!({"match_id":"test","participants":[{"leaderboard_token":token}]});
+    let start = Instant::now();
+    mock.client.submit(data.clone()).await;
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    for _ in 0..2 {
+        assert_eq!(mock.expect("POST", "speedrun/submit").await, data);
+    }
+    mock.client.submit(data.clone()).await;
+    assert_eq!(mock.expect("POST", "speedrun/submit").await, data);
+    assert!(mock.calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn speedrun_timeout_and_repeated_5xx_stop_after_one_retry() {
+    let mut mock = Mock::new(vec![
+        (200, 500, json!({})),
+        (503, 0, json!({})),
+        (503, 0, json!({})),
+        (503, 0, json!({})),
+        (200, 0, json!({})),
+    ], 150).await;
+    for id in ["timeout", "unavailable"] {
+        let data = json!({"match_id":id});
+        mock.client.submit(data.clone()).await;
+        for _ in 0..2 {
+            assert_eq!(mock.expect("POST", "speedrun/submit").await, data);
+        }
+        assert!(mock.calls.try_recv().is_err());
     }
 }

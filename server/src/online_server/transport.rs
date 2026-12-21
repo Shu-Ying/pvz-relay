@@ -253,6 +253,7 @@ async fn accept<'a>(
         | b"HEAD /health HTTP/1.0\r\n" => {
             let body = serde_json::to_vec(&Health {
                 cloud_save_enabled: rooms.cloud.is_some(),
+                speedrun_leaderboard_enabled: settings.speedrun.is_some(),
                 profile_sync_enabled: settings.profile_sync_enabled && rooms.cloud.is_some(),
                 qq_avatar_enabled: settings.qq_avatar_enabled && rooms.cloud.is_some(),
                 status: "ok",
@@ -491,6 +492,7 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         let reply = match frame {
             Message::Text(text) => match serde_json::from_str::<Request>(&text) {
                 Ok(mut request) => {
+                    drop(text);
                     match &mut request {
                         Request::Create { client_uid, .. }
                         | Request::Join { client_uid, .. }
@@ -535,21 +537,19 @@ async fn wait_for_revocation(membership: &mut Option<Membership>) -> Option<Room
     }
 }
 
-async fn resolve_qq_avatar(
-    settings: &Settings,
-    rooms: &Rooms,
-    use_qq_avatar: bool,
-    avatar_save_key: Option<String>,
-) -> Option<(String, u32)> {
-    let key = avatar_save_key.filter(|k| !k.trim().is_empty())?;
-    if !settings.qq_avatar_enabled || !use_qq_avatar {
-        drop(key);
-        return None;
-    }
-    let client = rooms.cloud.as_ref()?;
-    let result = client.bind_avatar(&key).await;
+async fn resolve_identity(
+    settings: &Settings, rooms: &Rooms, want: bool, key: Option<String>,
+) -> super::cloud_save_client::Identity {
+    let Some(key) = key.filter(|k| !k.trim().is_empty()) else { return Default::default() };
+    let (token, avatar) = tokio::join!(
+        async { settings.speedrun.as_ref()?.bind_speedrun(&key).await },
+        async {
+            if !want || !settings.qq_avatar_enabled { return None; }
+            rooms.cloud.as_ref()?.bind_avatar(&key).await
+        }
+    );
     drop(key);
-    result
+    super::cloud_save_client::Identity { token, avatar, want }
 }
 
 async fn dispatch(
@@ -600,7 +600,7 @@ async fn dispatch(
             let parts: Vec<_> = line.split_ascii_whitespace().collect();
             let text = if let ["AVATAR", avatar] = parts.as_slice() {
                 let qq_avatar =
-                    resolve_qq_avatar(settings, rooms, use_qq_avatar, avatar_save_key).await;
+                    resolve_identity(settings, rooms, use_qq_avatar, avatar_save_key).await;
                 member.command_avatar(avatar, qq_avatar, now)
             } else {
                 drop(avatar_save_key);
@@ -679,8 +679,8 @@ async fn dispatch(
                     Default::default()
                 };
             creation.uid = client_uid;
-            creation.qq_avatar =
-                resolve_qq_avatar(settings, rooms, use_qq_avatar, avatar_save_key).await;
+            creation.identity =
+                resolve_identity(settings, rooms, use_qq_avatar, avatar_save_key).await;
             let (id, member) =
                 rooms.create_online(connection, room_settings, profile, Instant::now(), creation)?;
             (id, token, member)
@@ -708,7 +708,7 @@ async fn dispatch(
                 None => format!("{:032x}", rand::random::<u128>()),
             };
             let qq_avatar =
-                resolve_qq_avatar(settings, rooms, use_qq_avatar, avatar_save_key).await;
+                resolve_identity(settings, rooms, use_qq_avatar, avatar_save_key).await;
             let profile = MemberProfile {
                 extensions: &extensions,
                 key: &token,
@@ -747,7 +747,7 @@ async fn dispatch(
                 },
                 now,
                 client_uid,
-                None,
+                Default::default(),
             )?;
             (room_id, resume_token, member)
         }

@@ -194,6 +194,9 @@ pub unsafe extern "C" fn pvz_online_profile_sync_open(
 ) -> *mut Query {
     let q = (|| {
         let address = unsafe { endpoint_from_c(endpoint, allow_insecure) }?;
+        if !address.official() {
+            return Err("PROFILE_SYNC_DISABLED");
+        }
         let password = unsafe { password_from_c(password) }?;
         let key = unsafe { optional(save_key) }?
             .filter(|v| valid_key(v))
@@ -216,6 +219,13 @@ pub unsafe extern "C" fn pvz_online_profile_sync_open(
             return Err("PAYLOAD_TOO_LARGE");
         }
         Query::spawn(async move {
+            // The menu can request profile sync before the lobby has probed this node.
+            if !address.capabilities().profile {
+                fetch_health(&address, true).await?;
+                if !address.capabilities().profile {
+                    return Err("PROFILE_SYNC_DISABLED");
+                }
+            }
             let exchange = async {
                 let mut stream = connect(&address.http)
                     .await
@@ -313,6 +323,9 @@ pub unsafe extern "C" fn pvz_online_cloud_auth_open(
 ) -> *mut Query {
     let q = (|| {
         let address = unsafe { endpoint_from_c(endpoint, insecure) }?;
+        if !address.capabilities().cloud {
+            return Err("CLOUD_SAVE_DISABLED");
+        }
         let password = unsafe { password_from_c(password) }?;
         let save_key = unsafe { optional(key) }?
             .filter(|v| valid_key(v))
@@ -363,11 +376,7 @@ pub unsafe extern "C" fn pvz_online_create_room_ex(
         let password = unsafe { password_from_c(password) }?;
         let cache = unsafe { optional(cache) }?.map(PathBuf::from);
         let use_qq = use_qq_avatar != 0;
-        let avatar_key = if use_qq {
-            unsafe { optional(avatar_save_key) }?.filter(|v| valid_key(v))
-        } else {
-            None
-        };
+        let avatar_key = unsafe { optional(avatar_save_key) }?.filter(|v| valid_key(v));
         let options = AdmissionOptions {
             uid: unsafe { optional(uid) }?,
             key: unsafe { optional(key) }?,
@@ -400,16 +409,14 @@ pub unsafe extern "C" fn pvz_online_peer_send_avatar(
         return false;
     }
     let use_qq = use_qq_avatar != 0;
-    let key = if use_qq {
+    let key = {
         unsafe { optional(avatar_save_key) }
             .ok()
             .flatten()
             .filter(|v| valid_key(v) && !v.bytes().any(|b| b.is_ascii_whitespace()))
-    } else {
-        None
     };
     let line = match key {
-        Some(k) => format!("AVATAR_QQ {avatar} 1 {k}\n"),
+        Some(k) => format!("AVATAR_QQ {avatar} {} {k}\n", u8::from(use_qq)),
         None => format!("AVATAR_QQ {avatar} 0 -\n"),
     };
     unsafe { pvz_online_peer_send(peer, line.as_ptr(), line.len()) }
@@ -479,14 +486,78 @@ fn separate_atomic_settings() {
 
 #[cfg(test)]
 #[tokio::test]
+async fn forged_health_and_watch_cannot_obtain_cloud_credentials() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::{ffi::CString, ptr};
+    use tokio_tungstenite::tungstenite::Message;
+    for (trusted, watching, want, expected) in [
+        (false, false, true, false),
+        (false, true, true, false),
+        (true, true, false, false),
+        (true, true, true, true),
+        (true, false, false, true),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let input = if trusted {
+            EndpointInput::test_official(url.as_ptr())
+        } else {
+            EndpointInput::test_local(url.as_ptr())
+        };
+        let address = unsafe { endpoint_from_c(&input, true) }.unwrap();
+        assert_eq!(address.identity(watching, true, Some("sample".into())), (false, None));
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await.unwrap();
+            let body = serde_json::json!({"status":"ok","protocol_version":VERSION,
+                "requires_password":false,"spectate_enabled":true,"cloud_save_enabled":true,
+                "profile_sync_enabled":true,"qq_avatar_enabled":true,"speedrun_leaderboard_enabled":true}).to_string();
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            ws.send(Message::Text(serde_json::json!({"type":"hello","protocol_version":VERSION}).to_string().into())).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            let request: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(request.get("save_key").is_some(), expected);
+            assert!(request.get("cloud_save_key").is_none());
+            assert_eq!(request["want_qq_avatar"], trusted && want);
+        });
+        let result = fetch_health(&address, true).await.unwrap();
+        assert!(result.starts_with("OK "));
+        assert_eq!(address.capabilities().cloud, trusted);
+        assert_eq!(address.capabilities().profile, trusted);
+        assert!(address.capabilities().avatar);
+        let peer = unsafe { pvz_online_create_room_ex(&input, ptr::null(), true, ptr::null(),
+            ptr::null(), ptr::null(), 0, ptr::null(), true, i32::from(want), c"sample".as_ptr()) };
+        let mode = if watching { "WATCH" } else { "JOIN" };
+        let line = format!("{mode} {} room - player 1 41 -\n", crate::room_service::ROOM_HANDSHAKE_VERSION);
+        assert!(unsafe { pvz_online_peer_send(peer, line.as_ptr(), line.len()) });
+        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        unsafe { super::peer::pvz_online_peer_free(peer) };
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn ffi_bridges_create_options_and_extension_tail() {
+    for want in [false, true] {
+        check_admission(want).await;
+    }
+}
+
+#[cfg(test)]
+async fn check_admission(want: bool) {
     use super::peer::pvz_online_peer_free;
     use futures_util::{SinkExt, StreamExt};
     use std::{ffi::CString, ptr};
     use tokio_tungstenite::tungstenite::Message;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let endpoint = EndpointInput::test_local(address.as_ptr());
+    let endpoint = EndpointInput::test_official(address.as_ptr());
+    unsafe { endpoint_from_c(&endpoint, true) }.unwrap().remember(Capabilities {
+        cloud: true, avatar: true, leaderboard: true, profile: false,
+    });
     let uid = CString::new(Uuid::new_v4().to_string()).unwrap();
     let server = tokio::spawn(async move {
         let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
@@ -494,10 +565,10 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             .unwrap();
         let msg = socket.next().await.unwrap().unwrap();
         let hello: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        assert_eq!(hello["protocol_version"], 35);
+        assert_eq!(hello["protocol_version"], 36);
         socket
             .send(Message::Text(
-                serde_json::json!({"type":"hello","protocol_version":35,"join_resume_token":true})
+                serde_json::json!({"type":"hello","protocol_version":36,"join_resume_token":true})
                     .to_string()
                     .into(),
             ))
@@ -512,8 +583,8 @@ async fn ffi_bridges_create_options_and_extension_tail() {
         assert!(admission["cloud_save_key"] == "sample");
         assert_eq!(admission["resume_code"], "AAAA-BBBB");
         assert_eq!(admission["extensions"], serde_json::json!([123, 456]));
-        assert_eq!(admission["use_qq_avatar"], true);
-        assert_eq!(admission["avatar_save_key"], "sample");
+        assert_eq!(admission["want_qq_avatar"], want);
+        assert_eq!(admission["save_key"], "sample");
     });
     let peer = unsafe {
         pvz_online_create_room_ex(
@@ -526,7 +597,7 @@ async fn ffi_bridges_create_options_and_extension_tail() {
             2,
             c"AAAA-BBBB".as_ptr(),
             false,
-            1,
+            i32::from(want),
             c"sample".as_ptr(),
         )
     };

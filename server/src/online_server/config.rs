@@ -14,6 +14,7 @@ const MAX_VERSION_FILE_BYTES: usize = 64 * 1024;
 #[serde(default, deny_unknown_fields)]
 struct FileSettings {
     cloud_save_enabled: bool,
+    speedrun_leaderboard_enabled: Option<bool>,
     profile_sync_enabled: Option<bool>,
     qq_avatar_enabled: Option<bool>,
     avatar_cache_max_entries: usize,
@@ -46,6 +47,7 @@ impl Default for FileSettings {
     fn default() -> Self {
         Self {
             cloud_save_enabled: false,
+            speedrun_leaderboard_enabled: None,
             profile_sync_enabled: None,
             qq_avatar_enabled: None,
             avatar_cache_max_entries: 512,
@@ -76,6 +78,7 @@ impl Default for FileSettings {
 }
 
 pub(super) struct Settings {
+    pub speedrun: Option<super::cloud_save_client::Client>,
     pub cloud: Option<super::cloud_save_client::Client>,
     pub profile_sync_enabled: bool,
     pub qq_avatar_enabled: bool,
@@ -173,8 +176,11 @@ impl Settings {
         }
         let cloud_enabled = env::var("PVZ_CLOUD_SAVE_ENABLED")
             .map_or(settings.cloud_save_enabled, |v| matches!(v.as_str(), "true" | "1"));
-        let cloud = super::cloud_save_client::Client::new(
-            cloud_enabled,
+        let speedrun_enabled = env::var("PVZ_SPEEDRUN_ENABLED").ok()
+            .map(|v| matches!(v.as_str(), "true" | "1"))
+            .or(settings.speedrun_leaderboard_enabled).unwrap_or(cloud_enabled);
+        let upstream = super::cloud_save_client::Client::new(
+            cloud_enabled || speedrun_enabled,
             env::var("PVZ_CLOUD_SAVE_BASE_URL")
                 .ok()
                 .or(settings.cloud_save_base_url),
@@ -186,6 +192,8 @@ impl Settings {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(settings.cloud_save_timeout_ms),
         );
+        let cloud = upstream.clone().filter(|_| cloud_enabled);
+        let speedrun = upstream.filter(|_| speedrun_enabled);
         let profile_sync_override = env::var("PVZ_PROFILE_SYNC_ENABLED")
             .ok()
             .and_then(|v| match v.as_str() {
@@ -221,6 +229,7 @@ impl Settings {
             return Err(invalid("avatar cache limits and ttl must be positive"));
         }
         Ok(Self {
+            speedrun,
             cloud,
             profile_sync_enabled,
             qq_avatar_enabled,

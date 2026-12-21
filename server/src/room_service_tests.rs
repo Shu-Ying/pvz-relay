@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
 use super::{ROOM_HANDSHAKE_VERSION, RoomSettings, RoomState};
+#[cfg(feature = "online-server")]
+use super::{Phase, StageMap, FULL_POOL};
 
 #[test]
 fn enemy_hex_nodes_follow_regular_stage_order() {
@@ -429,6 +431,128 @@ fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
         skip_empty_augment(room, *token, now);
         assert_eq!(command(room, *token, "PICK 1", now), "OK\n");
     }
+}
+
+#[test]
+#[cfg(feature = "online-server")]
+fn speedrun_primary_departure_never_grants_victory_or_ranking() {
+    for enabled in [false, true] {
+        for already_clear in [false, true] {
+            let (mut r, now) = room(&["2", "0", "27015", "-", "-"]);
+            join(&mut r, 2, "guest-key", "guest-id", "-", now).unwrap();
+            r.settings.port = None;
+            r.speedrun.enabled = enabled;
+            r.set_leaderboard(1, Some("test".into()), false);
+            start(&mut r, now, &[2]);
+            r.run.as_mut().unwrap().stages.truncate(1);
+            assert!(r.cloud.binding.is_none());
+            assert_eq!(r.speedrun.active.is_some(), enabled);
+            if already_clear {
+                assert_eq!(command(&mut r, 1, "M 1 CLEAR 0", now), "OK\n");
+            }
+            assert_eq!(command(&mut r, 2, "LEAVE", now), "LEFT\n");
+            assert!(r.speedrun.active.is_none());
+            if already_clear {
+                assert!(matches!(r.phase, Phase::Finished { result: 'A', .. }));
+            } else {
+                assert!(r.phase == Phase::Playing);
+                assert_eq!(command(&mut r, 1, "M 1 CLEAR 0", now), "OK\n");
+                assert!(matches!(r.phase, Phase::Finished { result: 'V', .. }));
+            }
+            r.return_to_waiting(false, now);
+            assert!(r.take_speedrun_submission().is_none());
+            assert_eq!(command(&mut r, 1, "START", now), "OK\n");
+            assert_eq!(r.speedrun.active.is_some(), enabled);
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "online-server")]
+fn departing_coop_partner_does_not_disqualify_the_lawn() {
+    let (mut r, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut r, 2, "partner-key", "partner-id", "-", now).unwrap();
+    for actor in [1, 2] {
+        assert_eq!(command(&mut r, actor, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut r, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut r, 2, "COOP_REPLY 1 1", now), "OK\n");
+    r.settings.port = None;
+    r.speedrun.enabled = true;
+    r.set_leaderboard(1, Some("test".into()), false);
+    start(&mut r, now, &[]);
+    r.run.as_mut().unwrap().stages.truncate(1);
+    r.run.as_mut().unwrap().mutators.active_mutator_id = None;
+    assert_eq!(command(&mut r, 2, "LEAVE", now), "LEFT\n");
+    assert!(r.speedrun.active.is_some());
+    assert_eq!(command(&mut r, 1, "M 1 CLEAR 0", now), "OK\n");
+    r.tick(now + Duration::from_secs(10));
+    let body = r.take_speedrun_submission().unwrap();
+    assert_eq!(body["seat_count"], 1);
+    assert_eq!(body["has_coop"], true);
+    assert_eq!(body["participants"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+#[cfg(feature = "online-server")]
+fn observer_leave_and_post_clear_reports_preserve_final_victory() {
+    let (mut r, now) = room(&["2", "0", "27015", "1", "41", "-"]);
+    join(&mut r, 2, "guest-key", "guest-id", "-", now).unwrap();
+    watch_room(&mut r, 3, "watch-key", "watch-id", "-", now).unwrap();
+    r.settings.port = None;
+    r.speedrun.enabled = true;
+    r.set_leaderboard(1, Some("test".into()), false);
+    start(&mut r, now, &[2]);
+    r.run.as_mut().unwrap().stages.truncate(1);
+    r.run.as_mut().unwrap().mutators.active_mutator_id = None;
+    r.run.as_mut().unwrap().stages[0].map = StageMap::Roof;
+    assert_eq!(command(&mut r, 3, "LEAVE", now), "LEFT\n");
+    assert!(r.speedrun.active.is_some());
+    for (actor, action) in [
+        (1, "M 1 STAGE_PLANT_STATS 0 0:3"),
+        (1, "M 1 CLEAR 0"),
+        (1, "M 1 STAGE_PLANT_STATS 0 0:3 44:4"),
+        (2, "M 1 CLEAR 0"),
+    ] {
+        assert_eq!(command(&mut r, actor, action, now), "OK\n");
+    }
+    assert!(r.take_speedrun_submission().is_none());
+    let later = now + Duration::from_secs(1);
+    for _ in 0..2 {
+        assert_eq!(command(&mut r, 1, "M 1 STAGE_PLANT_STATS 0 0:3 44:6", later), "OK\n");
+    }
+    r.tick(now + Duration::from_secs(5));
+    let body = r.take_speedrun_submission().unwrap();
+    assert_eq!(body["participants"][0]["main_plant_count"], 6);
+    assert_eq!(body["rta_ms"], 1);
+    assert_eq!(body["mowers_total"], 7);
+    assert_eq!(body["mowers_remaining"], 7);
+    assert!(r.take_speedrun_submission().is_none());
+}
+
+#[test]
+#[cfg(feature = "online-server")]
+fn full_pool_mowers_use_six_distinct_permanent_slots() {
+    let (mut r, now) = room(&["2", "0", "27015", "-", "-"]);
+    r.settings.port = None;
+    r.speedrun.enabled = true;
+    r.set_leaderboard(1, Some("test".into()), false);
+    start(&mut r, now, &[]);
+    r.run.as_mut().unwrap().mutators.active_mutator_id = Some(FULL_POOL.into());
+    assert_eq!(r.run.as_ref().unwrap().current_stage().map, StageMap::Pool);
+    let slots: Vec<_> = (0..6).map(|row| crate::stage::row_to_mower_slot(row, true).unwrap()).collect();
+    assert_eq!(slots, [0, 1, 5, 6, 3, 4]);
+    let mask = slots.iter().fold(0u8, |mask, &slot| mask | (1 << slot));
+    assert_eq!(mask, 0x7b);
+    assert_eq!(command(&mut r, 1, &format!("M 1 MOWERS {mask}"), now), "OK\n");
+    assert_eq!(r.used_mower_rows, mask);
+    r.run.as_mut().unwrap().stages.truncate(1);
+    r.finish(now, 'V');
+    let body = r.speedrun.pending.as_ref().unwrap();
+    assert_eq!(body["mowers_total"], 7);
+    assert_eq!(body["mowers_remaining"], 1);
+    assert_eq!(body["mowers_lost_water"], 2);
+    assert_eq!(body["mowers_lost_land"], 4);
 }
 
 #[test]

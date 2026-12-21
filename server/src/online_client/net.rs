@@ -33,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 35;
+pub(super) const VERSION: u32 = 36;
 
 fn default_true() -> bool {
     true
@@ -85,9 +85,10 @@ pub(super) enum Request<'a> {
         identity: &'a str,
         avatar: u8,
         player_name_hex: &'a str,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "save_key")]
         avatar_save_key: Option<String>,
     },
     Join {
@@ -103,9 +104,10 @@ pub(super) enum Request<'a> {
         identity: &'a str,
         avatar: u8,
         player_name_hex: &'a str,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "save_key")]
         avatar_save_key: Option<String>,
     },
     Resume {
@@ -117,9 +119,10 @@ pub(super) enum Request<'a> {
     },
     Command {
         line: &'a str,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(rename = "want_qq_avatar", skip_serializing_if = "std::ops::Not::not")]
         use_qq_avatar: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "save_key")]
         avatar_save_key: Option<String>,
     },
     SpectateTicket {
@@ -178,6 +181,8 @@ pub(super) struct Listing {
 #[derive(Deserialize)]
 struct Health {
     #[serde(default)]
+    speedrun_leaderboard_enabled: bool,
+    #[serde(default)]
     cloud_save_enabled: bool,
     #[serde(default)]
     profile_sync_enabled: bool,
@@ -204,7 +209,7 @@ pub(super) fn runtime() -> Result<&'static Runtime, Code> {
         .ok_or(UNAVAILABLE)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Endpoint {
     pub http: Url,
     // Stored as http(s) for the shared TCP/TLS connector.
@@ -212,6 +217,53 @@ pub(super) struct Endpoint {
     pub id: String,
     pub name: String,
     pub source: &'static str,
+}
+
+// Only op 4 can grant capabilities. Keep them in memory, scoped to the exact
+// directory source, node and both origins. A manual node can serve images only.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Capabilities {
+    pub cloud: bool,
+    pub profile: bool,
+    pub avatar: bool,
+    pub leaderboard: bool,
+}
+
+static PROBES: std::sync::Mutex<Vec<(Endpoint, Capabilities)>> = std::sync::Mutex::new(Vec::new());
+
+impl Endpoint {
+    pub(super) fn official(&self) -> bool {
+        matches!(self.source, "remote_servers_json" | "cached_servers_json")
+    }
+
+    pub(super) fn remember(&self, capabilities: Capabilities) {
+        let mut probes = PROBES.lock().unwrap();
+        probes.retain(|(node, _)| node != self);
+        if probes.len() >= 128 {
+            probes.remove(0);
+        }
+        probes.push((self.clone(), capabilities));
+    }
+
+    pub(super) fn capabilities(&self) -> Capabilities {
+        let caps = PROBES.lock().unwrap().iter()
+            .find(|(node, _)| node == self).map(|(_, caps)| *caps).unwrap_or_default();
+        if self.official() { caps } else { Capabilities { avatar: caps.avatar, ..Default::default() } }
+    }
+
+    pub(super) fn identity(&self, watching: bool, want: bool, key: Option<String>) -> (bool, Option<String>) {
+        let caps = self.capabilities();
+        let show = self.official() && caps.avatar && want && key.is_some();
+        (show, key.filter(|_| show || (!watching && caps.leaderboard)))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_capabilities(input: *const EndpointInput, insecure: bool) -> u8 {
+    let Ok(endpoint) = (unsafe { endpoint_from_c(input, insecure) }) else { return 0 };
+    let caps = endpoint.capabilities();
+    u8::from(caps.cloud) | (u8::from(caps.profile) << 1)
+        | (u8::from(caps.avatar) << 2) | (u8::from(caps.leaderboard) << 3)
 }
 
 impl Endpoint {
@@ -239,6 +291,10 @@ pub struct EndpointInput {
 impl EndpointInput {
     pub(crate) fn test_local(address: *const c_char) -> Self {
         Self { address, ws: ptr::null(), id: ptr::null(), name: ptr::null(), source: 0 }
+    }
+
+    pub(crate) fn test_official(address: *const c_char) -> Self {
+        Self { address, ws: address, id: c"test".as_ptr(), name: c"test".as_ptr(), source: 1 }
     }
 }
 
@@ -550,7 +606,8 @@ pub(super) async fn get_resource(endpoint: &Url, accept: &str) -> Result<BufRead
     Ok(BufReader::new(socket))
 }
 
-async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String, Code> {
+pub(super) async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String, Code> {
+    let mut capabilities = Capabilities::default();
     let started = Instant::now();
     let endpoint = address.http.join("/health").map_err(|_| INVALID_SERVER)?;
     let mut status = 0;
@@ -570,6 +627,14 @@ async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String,
         if health.status != "ok" {
             return Err(UNAVAILABLE);
         }
+        if health.protocol_version == VERSION {
+            capabilities = Capabilities {
+                cloud: health.cloud_save_enabled,
+                profile: health.profile_sync_enabled,
+                avatar: health.qq_avatar_enabled,
+                leaderboard: health.speedrun_leaderboard_enabled,
+            };
+        }
         Ok(format!(
             "OK {} {} {} {}{}\n",
             started.elapsed().as_millis(),
@@ -578,10 +643,11 @@ async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String,
             u8::from(health.spectate_enabled),
             if include_cloud {
                 format!(
-                    " {} {} {}",
+                    " {} {} {} {}",
                     u8::from(health.cloud_save_enabled),
                     u8::from(health.profile_sync_enabled),
                     u8::from(health.qq_avatar_enabled),
+                    u8::from(health.speedrun_leaderboard_enabled),
                 )
             } else {
                 String::new()
@@ -590,6 +656,9 @@ async fn fetch_health(address: &Endpoint, include_cloud: bool) -> Result<String,
     })
     .await
     .unwrap_or(Err(TIMEOUT));
+    if include_cloud {
+        address.remember(capabilities);
+    }
     let reason = match &result {
         Err(code) => *code,
         Ok(reply) if reply.starts_with("ERR ") => "HTTP_STATUS",

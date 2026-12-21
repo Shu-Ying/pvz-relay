@@ -10,7 +10,7 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 35;
+pub(super) const VERSION: u32 = 36;
 
 fn default_true() -> bool {
     true
@@ -45,8 +45,10 @@ pub(crate) enum Request {
         avatar: u8,
         player_name_hex: String,
         #[serde(default)]
+        #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(default)]
+        #[serde(rename = "save_key")]
         avatar_save_key: Option<String>,
     },
     Join {
@@ -62,8 +64,10 @@ pub(crate) enum Request {
         avatar: u8,
         player_name_hex: String,
         #[serde(default)]
+        #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(default)]
+        #[serde(rename = "save_key")]
         avatar_save_key: Option<String>,
     },
     Resume {
@@ -76,8 +80,10 @@ pub(crate) enum Request {
     Command {
         line: String,
         #[serde(default)]
+        #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(default)]
+        #[serde(rename = "save_key")]
         avatar_save_key: Option<String>,
     },
     SpectateTicket {
@@ -131,6 +137,7 @@ pub(super) enum Reply {
 #[derive(Serialize)]
 pub(super) struct Health {
     pub cloud_save_enabled: bool,
+    pub speedrun_leaderboard_enabled: bool,
     pub profile_sync_enabled: bool,
     pub qq_avatar_enabled: bool,
     pub status: &'static str,

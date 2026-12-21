@@ -230,7 +230,7 @@ fn nickname(m: &Member) -> String {
         .collect::<Vec<_>>();
     String::from_utf8_lossy(&bytes).into_owned()
 }
-fn held(m: &Member) -> Vec<HeldAugment> {
+pub(super) fn held(m: &Member) -> Vec<HeldAugment> {
     m.earned_augments
         .iter()
         .cloned()
@@ -943,6 +943,8 @@ impl RoomState {
             }
         }
         let cp = self.cloud.pending_resume.take().unwrap();
+        // The room may host a fresh ranked run after this restored one ends.
+        self.speedrun.active = None;
         for s in cp.seats {
             let m = self.member_mut(s.seat_index + 1);
             m.progress = Some(PlayerProgress {

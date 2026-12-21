@@ -181,8 +181,8 @@ async fn avatar_bind_degrade_proxy_cache_singleflight_evict_and_ffi() {
             "identity": "host-id",
             "avatar": 1,
             "player_name_hex": "41",
-            "use_qq_avatar": true,
-            "avatar_save_key": "good-key"
+            "want_qq_avatar": true,
+            "save_key": "good-key"
         })
         .to_string()
         .into(),
@@ -221,8 +221,8 @@ async fn avatar_bind_degrade_proxy_cache_singleflight_evict_and_ffi() {
                 "identity": "guest-id",
                 "avatar": 2,
                 "player_name_hex": "42",
-                "use_qq_avatar": true,
-                "avatar_save_key": "forbidden-key"
+                "want_qq_avatar": true,
+                "save_key": "forbidden-key"
             })
             .to_string()
             .into(),

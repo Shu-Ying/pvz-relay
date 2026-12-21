@@ -10,7 +10,7 @@ use crate::room_service::{
     HostedListing, MemberProfile, RoomAdmission, RoomError, RoomSettings, RoomState,
 };
 
-use super::cloud_save_client::{Client, Creation};
+use super::cloud_save_client::{Client, Creation, Identity};
 use crate::room_service::cloud_save::Job;
 use super::spectate::{Attendance, Hub};
 
@@ -18,6 +18,7 @@ type RoomHandle = Arc<Mutex<HostedRoom>>;
 
 pub(super) struct Rooms {
     pub cloud: Option<Client>,
+    speedrun: Option<Client>,
     pub stats: Option<crate::stats::Service>,
     pub gate: super::stats_http::Gate,
     pub maintenance_event: tokio::sync::watch::Sender<Option<(String, usize)>>,
@@ -37,6 +38,7 @@ pub(super) struct Membership {
 
 struct HostedRoom {
     state: RoomState,
+    speedrun: Option<Client>,
     spectate: Arc<Hub>,
     connections: BTreeMap<u64, oneshot::Sender<Option<RoomError>>>,
     empty_since: Option<Instant>,
@@ -47,6 +49,7 @@ impl Rooms {
     pub fn new(max_rooms: usize, empty_ttl: Duration) -> Self {
         Self {
             cloud: None,
+            speedrun: None,
             maintenance_event: tokio::sync::watch::channel(None).0,
             stats: None,
             gate: super::stats_http::Gate::new(std::env::var_os("PVZ_STATS_TOKEN").unwrap_or_default().as_encoded_bytes()),
@@ -93,6 +96,11 @@ impl Rooms {
             Ok(())
         }
     }
+    pub fn with_speedrun(mut self, client: Option<Client>) -> Self {
+        self.speedrun = client;
+        self
+    }
+
     pub fn with_cloud(mut self, client: Option<Client>) -> Self {
         self.cloud = client;
         self
@@ -124,12 +132,11 @@ impl Rooms {
             fresh.stats_tx = self.stats.as_ref().map(|s| s.writer.clone());
             fresh
         };
+        state.speedrun.enabled = self.speedrun.is_some();
         state.coop_enabled = self.coop_enabled;
         state.cloud.binding = creation.binding;
         state.admit_online(connection, RoomAdmission::Host(host), creation.uid, now)?;
-        if creation.qq_avatar.is_some() {
-            state.set_connection_qq_avatar(connection, creation.qq_avatar);
-        }
+        state.apply_identity(connection, creation.identity);
         let worker = if state.cloud.binding.is_some() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             state.cloud.tx = Some(tx);
@@ -140,6 +147,7 @@ impl Rooms {
         let (sender, revoked) = oneshot::channel();
         let room = Arc::new(Mutex::new(HostedRoom {
             state,
+            speedrun: self.speedrun.clone(),
             spectate: Arc::new(Hub::new()),
             connections: BTreeMap::from([(connection, sender)]),
             empty_since: None,
@@ -175,7 +183,7 @@ impl Rooms {
         admission: RoomAdmission<'_>,
         now: Instant,
     ) -> Result<Membership, RoomError> {
-        self.attach_online(room_id, connection, admission, now, None, None)
+        self.attach_online(room_id, connection, admission, now, None, Default::default())
     }
     pub fn attach_online(
         &self,
@@ -184,7 +192,7 @@ impl Rooms {
         admission: RoomAdmission<'_>,
         now: Instant,
         uid: Option<String>,
-        qq_avatar: Option<(String, u32)>,
+        identity: Identity,
     ) -> Result<Membership, RoomError> {
         let room = self
             .rooms
@@ -201,12 +209,15 @@ impl Rooms {
             }
             let result = entry.state.admit_online(connection, admission, uid, now);
             if result.is_ok() && !is_resume {
-                entry.state.set_connection_qq_avatar(connection, qq_avatar);
+                entry.state.apply_identity(connection, identity);
             }
-            entry.update(now);
-            result?;
+            if let Err(error) = result {
+                publish(entry, now);
+                return Err(error);
+            }
             let (sender, receiver) = oneshot::channel();
             entry.connections.insert(connection, sender);
+            publish(entry, now);
             receiver
         };
         Ok(Membership {
@@ -267,11 +278,17 @@ impl Rooms {
                     rooms.remove(&id);
                 }
             }
+            submit_after_unlock(entry);
         }
     }
 }
 
 impl Membership {
+    #[cfg(test)]
+    pub(super) fn speedrun_enabled(&self) -> bool {
+        self.room.lock().unwrap().state.speedrun.enabled
+    }
+
     pub fn config_hash(&self) -> String {
         self.room.lock().unwrap().state.game_config.hash().to_owned()
     }
@@ -287,14 +304,17 @@ impl Membership {
     pub fn command(&self, parts: &[&str], now: Instant) -> String {
         let mut room = self.room.lock().unwrap();
         let text = room.state.command(self.connection, parts, now);
-        room.update(now);
+        publish(room, now);
         text
     }
 
-    pub fn command_avatar(&self, avatar: &str, qq_avatar: Option<(String, u32)>, now: Instant) -> String {
+    pub fn command_avatar(&self, avatar: &str, identity: Identity, now: Instant) -> String {
         let mut room = self.room.lock().unwrap();
-        let text = room.state.set_avatar_with_qq(self.connection, avatar, qq_avatar, now);
-        room.update(now);
+        let text = room.state.set_avatar_with_qq(self.connection, avatar, identity.avatar, now);
+        if text == "OK\n" {
+            room.state.set_leaderboard(self.connection, identity.token, identity.want);
+        }
+        publish(room, now);
         text
     }
 }
@@ -304,7 +324,29 @@ impl Drop for Membership {
         let mut room = self.room.lock().unwrap();
         let now = Instant::now();
         room.state.disconnect(self.connection, now);
-        room.update(now);
+        publish(room, now);
+    }
+}
+
+fn publish(mut room: std::sync::MutexGuard<'_, HostedRoom>, now: Instant) {
+    room.update(now);
+    submit_after_unlock(room);
+}
+
+fn submit_after_unlock(mut room: std::sync::MutexGuard<'_, HostedRoom>) {
+    if let Some(payload) = room.state.take_speedrun_submission() {
+        let client = room.speedrun.clone();
+        drop(room);
+        if let Some(client) = client {
+            tokio::spawn(async move { client.submit(payload).await });
+        }
+    }
+}
+
+impl RoomState {
+    fn apply_identity(&mut self, connection: u64, identity: Identity) {
+        self.set_connection_qq_avatar(connection, identity.avatar);
+        self.set_leaderboard(connection, identity.token, identity.want);
     }
 }
 

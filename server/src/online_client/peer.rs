@@ -229,7 +229,9 @@ async fn run_peer(
     let spectate = Arc::clone(&connection.spectate);
     let side_address = address.clone();
     side_task.spawn(async move { spectate.run(&side_address, tickets).await });
-    match serve_commands(connection, &mut ws, &mut ticket_requests).await {
+    // Resume has no role field. Until the first snapshot treat it as watch-only.
+    let watching = !line.starts_with("CREATE ") && !line.starts_with("JOIN ");
+    match serve_commands(connection, &mut ws, &mut ticket_requests, address, watching).await {
         // The caller uses the resume token after a transport interruption.
         Err(UNAVAILABLE | TIMEOUT) => Ok(()),
         result => result,
@@ -247,6 +249,9 @@ async fn admit(
 ) -> Result<bool, Code> {
     let (mut request, expected_room) = admission_request(line, join_resume_token)?;
     let cloud = options.key.is_some() || options.code.is_some();
+    if cloud && !address.capabilities().cloud {
+        return Err("CLOUD_SAVE_DISABLED");
+    }
     match &mut request {
         Request::Create {
             client_uid,
@@ -263,18 +268,19 @@ async fn admit(
             *cloud_save_slot = options.slot;
             *resume_code = options.code;
             *allow_spectate = *allow_spectate && options.allow_spectate;
-            *use_qq_avatar = options.use_qq_avatar;
-            *avatar_save_key = options.avatar_save_key;
+            (*use_qq_avatar, *avatar_save_key) =
+                address.identity(false, options.use_qq_avatar, options.avatar_save_key);
         }
         Request::Join {
             client_uid,
+            watch,
             use_qq_avatar,
             avatar_save_key,
             ..
         } if !cloud => {
             *client_uid = options.uid;
-            *use_qq_avatar = options.use_qq_avatar;
-            *avatar_save_key = options.avatar_save_key;
+            (*use_qq_avatar, *avatar_save_key) =
+                address.identity(*watch == Some(true), options.use_qq_avatar, options.avatar_save_key);
         }
         Request::Resume { client_uid, .. } if !cloud => {
             *client_uid = options.uid
@@ -491,6 +497,8 @@ async fn serve_commands(
     connection: &Connection,
     ws: &mut ServerSocket,
     ticket_requests: &mut mpsc::Receiver<TicketRequest>,
+    address: &Endpoint,
+    mut watching: bool,
 ) -> Result<(), Code> {
     let mut replies = VecDeque::new();
     let mut next_send = Instant::now();
@@ -533,6 +541,9 @@ async fn serve_commands(
                             Reply::Error { code } => error_line(&code),
                             _ => return Err(INVALID_RESPONSE),
                         };
+                        if text.lines().any(|line| line.starts_with("ROOM ")) {
+                            watching = text.lines().any(|line| line.starts_with("WATCH_SELF "));
+                        }
                         connection.push_reply(&text)?;
                         if text == "LEFT\n" || text == "CLOSED\n" {
                             return Ok(());
@@ -552,6 +563,7 @@ async fn serve_commands(
                         .filter(|k| *k != "-" && !k.is_empty())
                         .map(str::to_owned);
                     let cmd = format!("AVATAR {avatar}");
+                    let (use_qq, key) = address.identity(watching, use_qq, key);
                     send(
                         ws,
                         Request::Command {
@@ -854,7 +866,7 @@ mod tests {
             serde_json::json!({
                 "type": "create", "extensions": [123, 456], "capacity": 4, "difficulty": 2, "name_hex": name,
                 "room_password_hex": password, "identity": identity, "avatar": 4,
-                "player_name_hex": name, "allow_spectate": true
+                "player_name_hex": name, "allow_spectate": true, "want_qq_avatar": false
             })
         );
     }

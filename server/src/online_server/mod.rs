@@ -92,6 +92,7 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
     let rooms = Arc::new(
         Rooms::new(settings.max_rooms, settings.empty_room_ttl)
             .with_cloud(settings.cloud.clone())
+            .with_speedrun(settings.speedrun.clone())
             .with_stats(stats)
             .with_coop(settings.coop_pair_rate.is_some())
             .with_game_config(crate::game_config::config_path()?),

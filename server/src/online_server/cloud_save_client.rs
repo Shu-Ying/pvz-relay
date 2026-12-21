@@ -52,7 +52,13 @@ pub(super) struct Creation {
     pub uid: Option<String>,
     pub resume: Option<(String, RunCheckpoint)>,
     pub binding: Option<RoomCloudSaveBinding>,
-    pub qq_avatar: Option<(String, u32)>,
+    pub identity: Identity,
+}
+#[derive(Default)]
+pub(super) struct Identity {
+    pub avatar: Option<(String, u32)>,
+    pub token: Option<String>,
+    pub want: bool,
 }
 pub(super) struct ProfileSyncUpstreamResponse {
     pub status: u16,
@@ -170,6 +176,10 @@ impl Client {
             let h = read_http_head(&mut reader)
                 .await
                 .map_err(|_| ProfileSyncUpstreamError::Unavailable)?;
+            // Submit only consumes the status. A truncated error body cannot turn 4xx into a retry.
+            if subpath == "/internal/pvz/speedrun/submit" {
+                return Ok(ProfileSyncUpstreamResponse { status: h.status, retry_after: None, body: vec![] });
+            }
             let body = read_body_limited(&mut reader, h.length, h.chunked, 256 * 1024)
                 .await
                 .map_err(|_| ProfileSyncUpstreamError::Unavailable)?;
@@ -190,6 +200,37 @@ impl Client {
     ) -> Result<ProfileSyncUpstreamResponse, ProfileSyncUpstreamError> {
         self.raw_request("POST", "/internal/pvz/profile/sync", payload_json)
             .await
+    }
+
+    pub async fn bind_speedrun(&self, key: &str) -> Option<String> {
+        if !key_ok(key) { return None; }
+        let data = serde_json::to_vec(&json!({"save_key":key})).ok()?;
+        let mut client = self.clone();
+        client.limit = Duration::from_millis(1500);
+        let reply = client.raw_request("POST", "/internal/pvz/speedrun/bind", &data).await.ok()?;
+        if reply.status != 200 { return None; }
+        let parsed: Value = serde_json::from_slice(&reply.body).ok()?;
+        let token = parsed["leaderboard_token"].as_str()?;
+        (!token.trim().is_empty()).then(|| token.to_owned())
+    }
+
+    pub async fn submit(&self, payload: Value) {
+        let data = payload.to_string();
+        for attempt in 0..2 {
+            let error = match self.raw_request("POST", "/internal/pvz/speedrun/submit", data.as_bytes()).await {
+                Ok(r) if (200..300).contains(&r.status) => return,
+                Ok(r) if attempt == 0 && (500..600).contains(&r.status) => None,
+                Ok(r) => Some(r.status.to_string()),
+                Err(_) if attempt == 0 => None,
+                Err(ProfileSyncUpstreamError::Timeout) => Some("timeout".into()),
+                Err(_) => Some("network".into()),
+            };
+            if let Some(error) = error {
+                eprintln!("[warn] speedrun match_id={} error={error}", payload["match_id"]);
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     pub async fn bind_avatar(&self, save_key: &str) -> Option<(String, u32)> {

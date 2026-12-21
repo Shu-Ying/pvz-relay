@@ -1,5 +1,6 @@
 {
   "cloud_save_enabled": false,
+  "speedrun_leaderboard_enabled": null,
   "qq_avatar_enabled": false,
   "avatar_cache_max_entries": 512,
   "avatar_cache_max_bytes": 16777216,
