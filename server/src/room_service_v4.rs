@@ -1,6 +1,11 @@
 use std::{fmt::Write as _, time::Instant};
 
-use crate::{room::SeatId, room_wire::{CombatWire, append_deliveries}, stage::{Difficulty, MAX_DIFFICULTY}};
+use crate::{
+    hex_corruption::{HexCorruptionConfig, PersonalCorruptionEntry},
+    room::SeatId,
+    room_wire::{CombatWire, append_deliveries},
+    stage::{Difficulty, GameMode, MAX_DIFFICULTY},
+};
 
 use super::{
     AugmentDraft, MAX_NAME_BYTES, MAX_PASSWORD_BYTES, MemberProfile, Phase, RoomAdmission, RoomError,
@@ -95,10 +100,14 @@ pub(super) enum RoomCommand<'a> {
     Load(&'a str),
     Pick(&'a str),
     Unpick(&'a str),
+    PrepReady(&'a str),
+    PrepUnready(&'a str),
     PlantPreview(&'a str, &'a str, &'a [&'a str]),
     LoadoutPreview(&'a str, &'a str, &'a str, &'a str),
     TestHex(&'a str, &'a str),
     Augment(&'a str, &'a [&'a str]),
+    AugmentReroll(&'a str, &'a [&'a str]),
+    PlantReroll(&'a str, &'a str, &'a str, &'a str),
     EnemyHexReady(&'a str),
     EnemyHexVoteCast(&'a str, &'a str),
     Waves(&'a str),
@@ -169,10 +178,14 @@ impl<'a> RoomCommand<'a> {
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
             ["UNPICK", id] => Self::Unpick(id),
+            ["PREP_READY", id] => Self::PrepReady(id),
+            ["PREP_UNREADY", id] => Self::PrepUnready(id),
             ["PLANT_PREVIEW", id, round, seeds @ ..] => Self::PlantPreview(id, round, seeds),
             ["LOADOUT_PREVIEW", id, slots, pool, picked] => Self::LoadoutPreview(id, slots, pool, picked),
             ["TESTHEX", id, flags] => Self::TestHex(id, flags),
             ["AUGMENT", id, fields @ ..] => Self::Augment(id, fields),
+            ["AUGMENT_REROLL", id, fields @ ..] => Self::AugmentReroll(id, fields),
+            ["PLANT_REROLL", id, seq, round, slot_idx] => Self::PlantReroll(id, seq, round, slot_idx),
             ["ENEMY_HEX_READY", id] => Self::EnemyHexReady(id),
             ["ENEMY_HEX_VOTE_CAST", id, hex] => Self::EnemyHexVoteCast(id, hex),
             ["WAVES", id] => Self::Waves(id),
@@ -201,21 +214,88 @@ fn append_held_augments(reply: &mut String, match_id: u64, member: &super::Membe
     reply.push('\n');
 }
 
+fn append_augment_slot_line(
+    reply: &mut String,
+    match_id: u64,
+    member: &super::Member,
+    idx: usize,
+    slot: &super::AugmentSlot,
+) {
+    let draft = &slot.draft;
+    write!(
+        reply,
+        "AUGMENT {} {} {} {} {} {} {} {} {}",
+        match_id,
+        member.id,
+        idx + 1,
+        slot.tier,
+        u8::from(member.picked),
+        draft.revision,
+        draft.refreshes,
+        draft.status,
+        if draft.selected.is_empty() { "-" } else { &draft.selected }
+    )
+    .expect("string writer");
+    for id in &draft.candidates {
+        write!(reply, " {id}").expect("string writer");
+    }
+    for (quality, id) in &draft.rewards {
+        write!(reply, " {quality}:{id}").expect("string writer");
+    }
+    write!(reply, " SLOTS {}", slot.source.as_u8()).expect("string writer");
+    for slot_state in &draft.slots {
+        write!(reply, " {}", slot_state.encode()).expect("string writer");
+    }
+    reply.push('\n');
+}
+
 fn append_augment_drafts(reply: &mut String, match_id: u64, member: &super::Member) {
     for (idx, slot) in member.augments.iter().enumerate() {
-        let draft = &slot.draft;
-        write!(reply, "AUGMENT {} {} {} {} {} {} {} {} {}", match_id, member.id,
-            idx + 1, slot.tier, u8::from(member.picked), draft.revision, draft.refreshes,
-            draft.status, if draft.selected.is_empty() { "-" } else { &draft.selected })
-            .expect("string writer");
-        for id in &draft.candidates {
-            write!(reply, " {id}").expect("string writer");
-        }
-        for (quality, id) in &draft.rewards {
-            write!(reply, " {quality}:{id}").expect("string writer");
-        }
-        reply.push('\n');
+        append_augment_slot_line(reply, match_id, member, idx, slot);
     }
+}
+
+fn append_stage_sun(reply: &mut String, match_id: u64, member: &super::Member) {
+    writeln!(
+        reply,
+        "STAGE_SUN {} {} {} {} {}",
+        match_id,
+        member.stage_sun_budget,
+        member.plant_reroll_tiers[0],
+        member.plant_reroll_tiers[1],
+        member.plant_reroll_tiers[2],
+    )
+    .expect("string writer");
+}
+
+fn append_personal_corruptions(
+    reply: &mut String,
+    match_id: u64,
+    member: &super::Member,
+    hex_cfg: &HexCorruptionConfig,
+) {
+    let snap = hex_cfg.aggregate_snapshot(&member.personal_corruptions);
+    let sun_pen = hex_cfg.opening_sun_penalty(&member.personal_corruptions);
+    let recycle_loss = hex_cfg.recycle_loss_pct(&member.personal_corruptions);
+    write!(
+        reply,
+        "PERSONAL_CORRUPTIONS {} {} {} {} {} {} {} {} {} {}",
+        match_id,
+        member.id,
+        snap.hp_bonus_pct,
+        snap.armor_bonus_pct,
+        snap.speed_bonus_pct,
+        snap.bite_bonus_pct,
+        snap.elem_resist_pct,
+        snap.prismatic_mask,
+        sun_pen,
+        recycle_loss,
+    )
+    .expect("string writer");
+    for entry in &member.personal_corruptions {
+        write!(reply, " {}:{}", entry.tier, entry.id).expect("string writer");
+    }
+    reply.push('\n');
 }
 
 impl RoomState {
@@ -284,7 +364,7 @@ impl RoomState {
         }
         let host = self.member(self.host_seat()?);
         Some(format!(
-            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {} {} {}",
+            "PVZ_RELAY_ROOM 4 {} {} {} {} {} {} {} {} {} {} {}",
             self.id,
             self.settings.port?,
             self.settings.capacity,
@@ -295,6 +375,7 @@ impl RoomState {
             host.name,
             u8::from(self.phase != Phase::Waiting),
             u8::from(self.settings.allow_spectate),
+            self.settings.game_mode.as_u8(),
         ))
     }
 
@@ -368,6 +449,8 @@ impl RoomState {
         let refreshes = refreshes.parse::<u64>().map_err(|_| "INVALID")?;
         let status = status.parse::<u8>().map_err(|_| "INVALID")?;
         let config = self.game_config.clone();
+        let hex_cfg = HexCorruptionConfig::from_game_config(&config);
+        let game_mode = self.settings.game_mode;
         let member = self.member(seat);
         let unique_reserve = config.boolean(&["perks", "reserve", "uniquePerQuality"], true);
         let held_augments = || member.earned_augments.iter().cloned()
@@ -389,6 +472,7 @@ impl RoomState {
                 && id.len() <= 64
                 && id != "-"
                 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+                && !(game_mode == GameMode::Score && crate::score_mode::is_banned_hex(id))
                 && config.boolean(&["perks", id, "enabled"], true)
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
@@ -412,8 +496,20 @@ impl RoomState {
             }
             rewards.push((quality, id.to_owned()));
         }
+        let selected_slot = if status == 1 {
+            candidates.iter().position(|id| id == selected)
+        } else {
+            None
+        };
+        let slot_tier_for = |idx: usize| -> u8 {
+            match slot.draft.slots.get(idx) {
+                Some(s) if s.promotion_steps > 0 && (1..=3).contains(&s.effective_tier) => s.effective_tier,
+                _ => slot.tier,
+            }
+        };
+        let effective_selected_tier = selected_slot.map_or(slot.tier, slot_tier_for);
         let valid_rewards = if status == 1 && *selected == "transmutation" {
-            match slot.tier {
+            match effective_selected_tier {
                 1 => matches!(rewards.as_slice(), [] | [(2, _)]),
                 2 => matches!(rewards.as_slice(), [] | [(3, _)]),
                 3 => rewards.len() <= 2,
@@ -422,26 +518,35 @@ impl RoomState {
         } else {
             rewards.is_empty()
         };
-        if tier.parse::<u8>() != Ok(slot.tier)
+        let parsed_tier = tier.parse::<u8>();
+        let tier_matches = parsed_tier == Ok(slot.tier)
+            || (status == 1 && parsed_tier == Ok(effective_selected_tier));
+        if !tier_matches
             || revision == 0
             || candidates.len() > 3
             || !valid_rewards
             || candidates.iter().enumerate().any(|(index, id)| {
-                !valid_id(id) || !valid_quality(id, slot.tier) || candidates[..index].contains(id)
+                !valid_id(id) || !valid_quality(id, slot_tier_for(index)) || candidates[..index].contains(id)
             })
             || match status {
                 0 | 2 => candidates.is_empty() || *selected != "-",
-                1 => !candidates.contains(selected),
+                1 => selected_slot.is_none(),
                 3 => !candidates.is_empty() || *selected != "-",
                 _ => true,
             }
         {
             return Err("INVALID");
         }
+        let existing_slots = slot.draft.slots.clone();
         let update = AugmentDraft {
-            revision, refreshes, status, selected: (*selected).into(),
+            revision,
+            refreshes,
+            status,
+            selected: (*selected).into(),
+            selected_slot,
             candidates: candidates.iter().map(|id| (*id).to_owned()).collect(),
             rewards,
+            slots: existing_slots,
         };
         let old = &mut slot.draft;
         if update.revision < old.revision || update == *old {
@@ -450,7 +555,13 @@ impl RoomState {
         let repeats_reserve = |id: &str, quality: u8| {
             unique_reserve && id == "reserve" && reserve_qualities & (1 << quality) != 0
         };
-        if update.candidates.iter().any(|id| repeats_reserve(id, slot.tier))
+        if update.candidates.iter().enumerate().any(|(idx, id)| {
+                let t = match update.slots.get(idx) {
+                    Some(s) if s.promotion_steps > 0 && (1..=3).contains(&s.effective_tier) => s.effective_tier,
+                    _ => slot.tier,
+                };
+                repeats_reserve(id, t)
+            })
             || update.rewards.iter().any(|(quality, id)| repeats_reserve(id, *quality))
             || has_bottomless_pocket && (update.candidates.iter().any(|id| id == "bottomless-pocket")
                 || update.rewards.iter().any(|(_, id)| id == "bottomless-pocket"))
@@ -471,9 +582,33 @@ impl RoomState {
         if !valid {
             return Err("INVALID");
         }
-        let tier = slot.tier;
+        let chosen_pollution = if status == 1 {
+            selected_slot.and_then(|idx| {
+                let s = &update.slots[idx];
+                s.pollution_id.as_ref().map(|pid| PersonalCorruptionEntry {
+                    id: pid.clone(),
+                    tier: effective_selected_tier,
+                })
+            })
+        } else {
+            None
+        };
+        let score_reserve_sun = if status == 1 && game_mode == GameMode::Score {
+            let direct = (*selected == "reserve" && update.rewards.is_empty())
+                .then(|| hex_cfg.reserve_score_stage_sun(&config, effective_selected_tier))
+                .unwrap_or(0);
+            let from_transmute: i32 = update
+                .rewards
+                .iter()
+                .filter(|(_, id)| id == "reserve")
+                .map(|(q, _)| hex_cfg.reserve_score_stage_sun(&config, *q))
+                .sum();
+            direct.saturating_add(from_transmute)
+        } else {
+            0
+        };
         if status == 1 {
-            let granted = std::iter::once((tier, *selected))
+            let granted = std::iter::once((effective_selected_tier, *selected))
                 .chain(update.rewards.iter().map(|(quality, id)| (*quality, id.as_str())));
             let mut colony = false;
             let mut absolute = false;
@@ -491,6 +626,12 @@ impl RoomState {
             member.has_colony_resonance |= colony;
             member.has_absolute_zero |= absolute;
             member.has_glacial_epoch |= glacial;
+            if let Some(entry) = chosen_pollution {
+                member.personal_corruptions.push(entry);
+            }
+            if score_reserve_sun > 0 {
+                member.stage_sun_budget = member.stage_sun_budget.saturating_add(score_reserve_sun);
+            }
         } else {
             *old = update;
         }
@@ -498,12 +639,190 @@ impl RoomState {
         let outputs = self.member(seat).augments[round - 1].draft.rewards.clone();
         #[cfg(feature = "online-server")]
         if let Some(stats) = &mut self.stats {
-            stats.offer(_now, seat - 1, round, candidates, (status == 1).then_some(*selected), tier);
+            stats.offer(_now, seat - 1, round, candidates, (status == 1).then_some(*selected), effective_selected_tier);
             for (quality, id) in &outputs {
-                stats.output(tier, *quality, id);
+                stats.output(effective_selected_tier, *quality, id);
             }
         }
         Ok(())
+    }
+
+    pub(super) fn reroll_augment_slot(&mut self, seat: SeatId, fields: &[&str]) -> Result<String, RoomError> {
+        let [round, revision, slot_idx, cand_t1, cand_t2, cand_t3] = fields else {
+            return Err("INVALID");
+        };
+        let round = round.parse::<usize>().map_err(|_| "INVALID")?;
+        let revision = revision.parse::<u64>().map_err(|_| "INVALID")?;
+        let slot_idx = slot_idx.parse::<usize>().map_err(|_| "INVALID")?;
+        if slot_idx >= 3 {
+            return Err("INVALID");
+        }
+        let config = self.game_config.clone();
+        let hex_cfg = HexCorruptionConfig::from_game_config(&config);
+        let game_mode = self.settings.game_mode;
+        let stage_index = self.run.as_ref().ok_or("STARTED")?.stage_index;
+        let corruption_enabled = hex_cfg.is_enabled(game_mode, stage_index);
+        let active_global_hexes: Vec<&str> = self
+            .run
+            .as_ref()
+            .map(|r| r.active_enemy_hexes.clone())
+            .unwrap_or_default();
+        let projected_sun = self.projected_opening_sun(seat);
+        let unique_reserve = config.boolean(&["perks", "reserve", "uniquePerQuality"], true);
+        let member = self.member(seat);
+        let held_augments = || member.earned_augments.iter().cloned()
+            .chain(member.augments.iter().enumerate()
+                .filter(|(index, _)| index + 1 != round)
+                .flat_map(|(_, slot)| slot.earned()));
+        let has_bottomless_pocket = held_augments().any(|h| h.id == "bottomless-pocket");
+        let reserve_qualities = held_augments()
+            .filter(|h| h.id == "reserve")
+            .fold(0u8, |mask, h| mask | (1 << h.tier));
+        let held_prismatic_mask = hex_cfg.aggregate_snapshot(&member.personal_corruptions).prismatic_mask;
+        let Some(slot) = round.checked_sub(1).and_then(|idx| member.augments.get(idx)) else {
+            return Err("INVALID");
+        };
+        if revision <= slot.draft.revision {
+            let mut reply = String::new();
+            append_augment_slot_line(&mut reply, self.match_id, member, round - 1, slot);
+            append_stage_sun(&mut reply, self.match_id, member);
+            reply.push_str("OK\n");
+            return Ok(reply);
+        }
+        if slot.draft.status != 0
+            || slot.draft.revision == 0
+            || slot.draft.revision.checked_add(1) != Some(revision)
+            || slot_idx >= slot.draft.candidates.len()
+        {
+            return Err("INVALID");
+        }
+        let valid_id = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id != "-"
+                && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+                && !(game_mode == GameMode::Score && crate::score_mode::is_banned_hex(id))
+                && config.boolean(&["perks", id, "enabled"], true)
+                && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
+        };
+        let valid_quality = |id: &str, quality: u8| match id {
+            "bottomless-pocket" => quality == 3,
+            "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
+            _ => true,
+        };
+        let repeats_reserve = |id: &str, quality: u8| {
+            unique_reserve && id == "reserve" && reserve_qualities & (1 << quality) != 0
+        };
+        let raw_cands = [*cand_t1, *cand_t2, *cand_t3];
+        let mut parsed_cands: [Option<&str>; 3] = [None; 3];
+        for (idx, raw) in raw_cands.iter().enumerate() {
+            if *raw == "-" {
+                continue;
+            }
+            let tier = (idx + 1) as u8;
+            if !valid_id(raw)
+                || !valid_quality(raw, tier)
+                || slot.draft.candidates.iter().any(|existing| existing == raw)
+                || repeats_reserve(raw, tier)
+                || (has_bottomless_pocket && *raw == "bottomless-pocket")
+            {
+                return Err("INVALID");
+            }
+            parsed_cands[idx] = Some(*raw);
+        }
+        let available = [parsed_cands[0].is_some(), parsed_cands[1].is_some(), parsed_cands[2].is_some()];
+        if !available.iter().any(|&ok| ok) {
+            return Err("INVALID");
+        }
+        let current_reroll_tier = slot.draft.slots[slot_idx].reroll_tier;
+        let sun_cost = hex_cfg.refresh_sun_cost(game_mode, current_reroll_tier);
+        if game_mode == GameMode::Score && member.stage_sun_budget < sun_cost {
+            return Err("SUN");
+        }
+        let mut new_slot_state = slot.draft.slots[slot_idx].clone();
+        let mut rng = rand::rng();
+        let (chosen_tier, just_purified, just_promoted) = hex_cfg.step_slot_refresh(
+            &mut new_slot_state,
+            corruption_enabled,
+            game_mode,
+            projected_sun,
+            held_prismatic_mask,
+            &active_global_hexes,
+            available,
+            &mut rng,
+        )?;
+        let chosen_cand = parsed_cands[usize::from(chosen_tier - 1)].ok_or("INVALID")?.to_owned();
+        let member = self.member_mut(seat);
+        if game_mode == GameMode::Score && sun_cost > 0 {
+            member.stage_sun_budget -= sun_cost;
+            member.draft_sun_spent = member.draft_sun_spent.saturating_add(sun_cost as u32);
+        }
+        let slot = &mut member.augments[round - 1];
+        slot.draft.candidates[slot_idx] = chosen_cand;
+        slot.draft.slots[slot_idx] = new_slot_state;
+        slot.draft.revision = revision;
+        slot.draft.refreshes = slot.draft.refreshes.saturating_add(1);
+        let mut reply = String::new();
+        append_augment_slot_line(&mut reply, self.match_id, self.member(seat), round - 1, &self.member(seat).augments[round - 1]);
+        append_stage_sun(&mut reply, self.match_id, self.member(seat));
+        writeln!(
+            reply,
+            "AUGMENT_REROLL_FX {} {} {} {}",
+            round,
+            slot_idx,
+            u8::from(just_purified),
+            u8::from(just_promoted),
+        )
+        .expect("string writer");
+        reply.push_str("OK\n");
+        Ok(reply)
+    }
+
+    pub(super) fn reroll_plant_slot(
+        &mut self,
+        seat: SeatId,
+        seq: &str,
+        round: &str,
+        slot_idx: &str,
+    ) -> Result<String, RoomError> {
+        let seq = seq.parse::<u64>().map_err(|_| "INVALID")?;
+        let round = round.parse::<u8>().map_err(|_| "INVALID")?;
+        let slot_idx = slot_idx.parse::<usize>().map_err(|_| "INVALID")?;
+        if slot_idx >= 3 || seq == 0 {
+            return Err("INVALID");
+        }
+        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let game_mode = self.settings.game_mode;
+        let member = self.member(seat);
+        if seq <= member.plant_reroll_seq {
+            let mut reply = String::new();
+            append_stage_sun(&mut reply, self.match_id, member);
+            reply.push_str("OK\n");
+            return Ok(reply);
+        }
+        if member.picked
+            || member.loadout_preview.is_some()
+            || round == 0
+            || round > member.plant_picks
+            || member.plant_reroll_seq.checked_add(1) != Some(seq)
+        {
+            return Err("INVALID");
+        }
+        let sun_cost = hex_cfg.refresh_sun_cost(game_mode, member.plant_reroll_tiers[slot_idx]);
+        if game_mode == GameMode::Score && member.stage_sun_budget < sun_cost {
+            return Err("SUN");
+        }
+        let member = self.member_mut(seat);
+        if game_mode == GameMode::Score && sun_cost > 0 {
+            member.stage_sun_budget -= sun_cost;
+            member.draft_sun_spent = member.draft_sun_spent.saturating_add(sun_cost as u32);
+        }
+        member.plant_reroll_tiers[slot_idx] = member.plant_reroll_tiers[slot_idx].saturating_add(1);
+        member.plant_reroll_seq = seq;
+        let mut reply = String::new();
+        append_stage_sun(&mut reply, self.match_id, self.member(seat));
+        reply.push_str("OK\n");
+        Ok(reply)
     }
 
     pub(super) fn waves_reply(&self, seat: SeatId) -> String {
@@ -543,7 +862,7 @@ impl RoomState {
         if viewer.watch_capable {
             self.append_watch_seats(&mut reply);
         }
-        let coop = self.coop_enabled && (is_partner || viewer.coop_capable);
+        let coop = self.effective_coop_enabled() && (is_partner || viewer.coop_capable);
         if coop {
             let member = self.member(seat);
             let role = if is_partner { 2 } else if observer.is_none() && member.partner.is_some() { 1 } else { 0 };
@@ -649,6 +968,10 @@ impl RoomState {
         if observer.is_some() {
             reply.push('\n');
             writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
+            writeln!(reply, "GAME_MODE {}", self.settings.game_mode.as_u8()).expect("string writer");
+            if self.settings.game_mode == GameMode::Score {
+                self.append_score_sync_lines(None, &mut reply);
+            }
             #[cfg(feature = "online-server")]
             self.append_cloud(&mut reply, seat, viewer, true);
             self.append_finish(true, now, &mut reply);
@@ -681,6 +1004,7 @@ impl RoomState {
         }
         reply.push('\n');
         writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
+        writeln!(reply, "GAME_MODE {}", self.settings.game_mode.as_u8()).expect("string writer");
         // ROOM replaces client RoomInfo, so cloud fields must follow it.
         #[cfg(feature = "online-server")]
         self.append_cloud(&mut reply, seat, viewer, false);
@@ -721,8 +1045,15 @@ impl RoomState {
                 writeln!(reply, "COOP_SUN {} {coop_base} {seat_bonus}", self.match_id).expect("string writer");
             }
             if !is_partner {
-                let opening_sun = opening_base + seat_bonus + column_bonus;
+                let opening_sun = if self.settings.game_mode == GameMode::Score {
+                    self.member(seat).stage_sun_budget
+                } else {
+                    opening_base + seat_bonus + column_bonus
+                };
                 writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
+            }
+            if matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep) {
+                append_stage_sun(&mut reply, self.match_id, self.member(seat));
             }
             let stage = run.current_stage();
             let (yeti_wave, yeti_seat) = run
@@ -765,17 +1096,22 @@ impl RoomState {
                 run.snow_columns,
             )
             .expect("string writer");
-            if !is_partner && matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
+            if !is_partner && matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep) {
                 append_waves(&mut reply, &seat_stage.waves);
+            }
+            if self.settings.game_mode == GameMode::Score {
+                self.append_score_sync_lines(Some(seat), &mut reply);
             }
             if let Some(boss) = &run.boss {
                 writeln!(reply, "{}", boss.sync_line(self.match_id, seat)).expect("string writer");
             }
         }
         self.append_enemy_hexes(seat, is_partner, now, &mut reply);
+        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
         if is_partner {
             if matches!(self.phase, Phase::Choosing | Phase::Playing) {
                 append_held_augments(&mut reply, self.match_id, self.member(seat));
+                append_personal_corruptions(&mut reply, self.match_id, self.member(seat), &hex_cfg);
             }
             if self.phase == Phase::Choosing {
                 append_augment_drafts(&mut reply, self.match_id, self.member(seat));
@@ -796,9 +1132,13 @@ impl RoomState {
                 }
                 append_held_augments(&mut reply, self.match_id, member);
                 append_augment_drafts(&mut reply, self.match_id, member);
+                append_personal_corruptions(&mut reply, self.match_id, member, &hex_cfg);
             }
         }
         if self.phase == Phase::Playing {
+            for member in self.members.iter().flatten() {
+                append_personal_corruptions(&mut reply, self.match_id, member, &hex_cfg);
+            }
             if self.run.as_ref().is_some_and(|run| run.mutators.active_mutator_id() == Some(super::SNOW_SKATING)) {
                 for member in self.members.iter().flatten() {
                     append_held_augments(&mut reply, self.match_id, member);
@@ -819,8 +1159,13 @@ impl RoomState {
                     cast.flat_damage, u8::from(cast.aftershock), u8::from(cast.absolute_zero)).expect("string writer");
             }
             for (id, xp) in self.member(seat).charm_kill_xps.iter().take(32) {
-                writeln!(reply, "CHARMKILLXP {} {} {} {}", id.seat, id.sequence, xp.stage_index, xp.xp_amount)
-                    .expect("string writer");
+                if xp.score_points > 0 {
+                    writeln!(reply, "CHARMKILLXP {} {} {} {} {}", id.seat, id.sequence, xp.stage_index, xp.xp_amount, xp.score_points)
+                        .expect("string writer");
+                } else {
+                    writeln!(reply, "CHARMKILLXP {} {} {} {}", id.seat, id.sequence, xp.stage_index, xp.xp_amount)
+                        .expect("string writer");
+                }
             }
         }
         if results {
@@ -859,12 +1204,20 @@ impl RoomState {
 
 impl RoomSettings {
     pub fn parse(parts: &[&str]) -> Result<Self, RoomError> {
-        let (capacity, difficulty, port, allow_spectate, name, password) = match *parts {
+        Self::parse_with_default_mode(parts, GameMode::Race)
+    }
+
+    pub(super) fn parse_with_default_mode(parts: &[&str], default_mode: GameMode) -> Result<Self, RoomError> {
+        let (capacity, difficulty, port, allow_spectate, name, password, game_mode) = match *parts {
+            [capacity, difficulty, port, allow_spectate @ ("0" | "1"), name, password, mode @ ("0" | "1")] => {
+                let parsed_mode = if mode == "1" { GameMode::Score } else { GameMode::Race };
+                (capacity, difficulty, port, allow_spectate == "1", name, password, parsed_mode)
+            }
             [capacity, difficulty, port, allow_spectate @ ("0" | "1"), name, password] => {
-                (capacity, difficulty, port, allow_spectate == "1", name, password)
+                (capacity, difficulty, port, allow_spectate == "1", name, password, default_mode)
             }
             [capacity, difficulty, port, name, password] => {
-                (capacity, difficulty, port, true, name, password)
+                (capacity, difficulty, port, true, name, password, default_mode)
             }
             _ => return Err("COMMAND"),
         };
@@ -890,18 +1243,23 @@ impl RoomSettings {
             difficulty,
             port: Some(port),
             allow_spectate,
+            game_mode,
             name: name.into(),
             password: password.into(),
         })
     }
 
-    pub(super) fn parse_hosted(parts: &[&str]) -> Result<Self, RoomError> {
-        let (capacity, difficulty, allow_spectate, name, password) = match *parts {
+    pub(super) fn parse_hosted_with_default_mode(parts: &[&str], default_mode: GameMode) -> Result<Self, RoomError> {
+        let (capacity, difficulty, allow_spectate, name, password, game_mode) = match *parts {
+            [capacity, difficulty, allow_spectate @ ("0" | "1"), name, password, mode @ ("0" | "1")] => {
+                let parsed_mode = if mode == "1" { GameMode::Score } else { GameMode::Race };
+                (capacity, difficulty, allow_spectate == "1", name, password, parsed_mode)
+            }
             [capacity, difficulty, allow_spectate @ ("0" | "1"), name, password] => {
-                (capacity, difficulty, allow_spectate == "1", name, password)
+                (capacity, difficulty, allow_spectate == "1", name, password, default_mode)
             }
             [capacity, difficulty, name, password] => {
-                (capacity, difficulty, true, name, password)
+                (capacity, difficulty, true, name, password, default_mode)
             }
             _ => return Err("COMMAND"),
         };
@@ -911,7 +1269,7 @@ impl RoomSettings {
             .filter(|n| (1..=4).contains(n))
             .ok_or("CAPACITY")?;
         let difficulty = difficulty.parse().map_err(|_| "INVALID")?;
-        Self::hosted_with_spectate(capacity, difficulty, allow_spectate, name, password)
+        Self::hosted_with_mode(capacity, difficulty, allow_spectate, game_mode, name, password)
     }
 }
 
@@ -921,6 +1279,7 @@ impl Phase {
             Self::Waiting => 'W',
             Self::Loading(_) => 'L',
             Self::Choosing => 'C',
+            Self::Prep => 'R',
             Self::Playing => 'P',
             Self::Finished { .. } => 'F',
             Self::Closed => 'X',

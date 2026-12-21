@@ -57,7 +57,9 @@ pub fn write(c: &mut Connection, e: &MatchStatsEvent) -> Result<()> {
     let tx = c.transaction()?;
     let id = e.id.to_string();
     let last = e.stages.last().ok_or(rusqlite::Error::InvalidQuery)?;
-    let mode = if e.coop > 0 {
+    let mode = if e.is_score_mode {
+        "score_roguelike"
+    } else if e.coop > 0 {
         "coop_roguelike"
     } else {
         "relay_roguelike"

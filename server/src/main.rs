@@ -87,6 +87,7 @@ fn sample_zombie() -> Zombie {
         element_resistance_ticks: Default::default(),
         reactions: None,
         blind_box: None,
+        personal_corruption: None,
         thrown: Default::default(),
     }
 }

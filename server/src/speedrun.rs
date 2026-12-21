@@ -217,6 +217,8 @@ fn participant(
     m: &Member,
     owner: &Member,
     top: Option<(i32, u32)>,
+    hex_cfg: &crate::hex_corruption::HexCorruptionConfig,
+    is_score_mode: bool,
 ) -> Value {
     let bound = m.leaderboard_token.is_some();
     let top = top.filter(|_| bound);
@@ -247,15 +249,47 @@ fn participant(
             })
         })
         .collect();
-    json!({
+    let snap = hex_cfg.aggregate_snapshot(&owner.personal_corruptions);
+    let sun_penalty = hex_cfg.opening_sun_penalty(&owner.personal_corruptions);
+    let recycle_loss = hex_cfg.recycle_loss_pct(&owner.personal_corruptions);
+    let entries: Vec<_> = owner
+        .personal_corruptions
+        .iter()
+        .map(|entry| {
+            let tier = match entry.tier {
+                1 => "silver",
+                2 => "gold",
+                _ => "prismatic",
+            };
+            json!({ "id": entry.id, "tier": tier })
+        })
+        .collect();
+    let personal_corruptions = json!({
+        "hp_bonus_pct": snap.hp_bonus_pct,
+        "armor_bonus_pct": snap.armor_bonus_pct,
+        "speed_bonus_pct": snap.speed_bonus_pct,
+        "bite_bonus_pct": snap.bite_bonus_pct,
+        "elem_resist_pct": snap.elem_resist_pct,
+        "prismatic_mask": snap.prismatic_mask,
+        "opening_sun_penalty": sun_penalty,
+        "recycle_loss_pct": recycle_loss,
+        "count": entries.len(),
+        "entries": entries
+    });
+    let mut obj = json!({
         "seat_index": seat, "role": role, "is_bound": bound,
         "leaderboard_token": m.leaderboard_token,
         "nickname": nickname, "show_qq_avatar": bound && m.show_qq_avatar,
         "main_plant_id": top.map(|v| v.0),
         "main_plant_name": top.map(|v| plant_name(v.0)),
         "main_plant_count": top.map(|v| v.1),
-        "hexes": hexes
-    })
+        "hexes": hexes,
+        "personal_corruptions": personal_corruptions
+    });
+    if is_score_mode {
+        obj["seat_score"] = json!(owner.seat_output_score);
+    }
+    obj
 }
 
 impl RoomState {
@@ -337,12 +371,58 @@ impl RoomState {
         Ok("OK\n".into())
     }
     pub(crate) fn take_speedrun_submission(&mut self) -> Option<Value> {
-        // Let every lawn flush its post-CLEAR counts during the existing results
-        // window. The race clock and the roster were already frozen at victory.
+        // Let every lawn flush its post-CLEAR / post-Defeat counts during the results window.
         if matches!(self.phase, Phase::Finished { result: 'V', .. }) && !self.is_empty() {
             return None;
         }
+        if matches!(
+            self.run.as_ref().and_then(|r| r.results.finish),
+            Some(super::FinishReport::DefeatPending { .. })
+        ) && !self.is_empty()
+        {
+            return None;
+        }
         self.speedrun.pending.take()
+    }
+
+    pub(super) fn refresh_score_submission_totals(&mut self) {
+        if self.settings.game_mode != crate::stage::GameMode::Score {
+            return;
+        }
+        let Some(payload) = &mut self.speedrun.pending else {
+            return;
+        };
+        let Some(state) = &self.run else {
+            return;
+        };
+        let seat_scores: Vec<i64> = self
+            .members
+            .iter()
+            .flatten()
+            .map(|m| m.seat_output_score)
+            .collect();
+        let raw_total: i64 = state
+            .team_public_score
+            .saturating_add(seat_scores.iter().copied().fold(0i64, i64::saturating_add));
+        let normalized = crate::score_mode::normalized_rank_score(
+            state.team_public_score,
+            &seat_scores,
+            state.initial_seat_count,
+        );
+        payload["team_public_score"] = json!(state.team_public_score);
+        payload["raw_team_total_score"] = json!(raw_total);
+        payload["normalized_rank_score"] = json!(normalized);
+        if let Some(players) = payload["participants"].as_array_mut() {
+            let mut seat_idx = 0usize;
+            for m in self.members.iter().flatten() {
+                for player in players.iter_mut() {
+                    if player["seat_index"] == seat_idx {
+                        player["seat_score"] = json!(m.seat_output_score);
+                    }
+                }
+                seat_idx += 1;
+            }
+        }
     }
 
     pub(super) fn finish_speedrun_stage(&mut self, now: Instant, result: char) {
@@ -350,55 +430,105 @@ impl RoomState {
             return;
         };
         let (rta, combat) = run.stop(now);
-        if result != 'V' {
+        let is_score_mode = self.settings.game_mode == crate::stage::GameMode::Score;
+        if result != 'V' && !(is_score_mode && result == 'D') {
             return;
         }
-        if self.has_next_stage() {
+        if result == 'V' && self.has_next_stage() {
             self.speedrun.active = Some(run);
             return;
         }
         let Some(difficulty) = Difficulty::from_u8(self.settings.difficulty) else {
             return;
         };
+        let hex_cfg = crate::hex_corruption::HexCorruptionConfig::from_game_config(&self.game_config);
         let mut participants = vec![];
         let mut seats = 0;
         let mut bound = false;
+        let mut seat_scores = Vec::new();
         for (index, m) in self.members.iter().enumerate() {
             let Some(m) = m else { continue };
             run.final_seats.insert(index, seats);
             let top = run.top(index);
             bound |= m.leaderboard_token.is_some();
-            participants.push(participant(seats, "main", m, m, top));
-            if let Some(p) = m.partner.as_deref().filter(|p| !p.coop_departed) {
+            seat_scores.push(m.seat_output_score);
+            participants.push(participant(seats, "main", m, m, top, &hex_cfg, is_score_mode));
+            if !is_score_mode
+                && let Some(p) = m.partner.as_deref().filter(|p| !p.coop_departed)
+            {
                 run.has_coop = true;
                 bound |= p.leaderboard_token.is_some();
-                participants.push(participant(seats, "coop_p2", p, m, top));
+                participants.push(participant(seats, "coop_p2", p, m, top, &hex_cfg, is_score_mode));
             }
             seats += 1;
         }
         if !bound {
             return;
         }
-        let id = self
-            .stats
-            .as_ref()
-            .map_or_else(uuid::Uuid::new_v4, |s| s.id);
         let Some(state) = &self.run else { return };
+        let id = state
+            .stats_match_id
+            .or_else(|| self.stats.as_ref().map(|s| s.id))
+            .unwrap_or_else(uuid::Uuid::new_v4);
         let mowers = mower_summary(self.used_mower_rows);
-        self.speedrun.pending = Some(json!({
-            "match_id":id.to_string(),"difficulty":difficulty.config_key(),
-            "config_hash":self.game_config.hash().chars().take(8).collect::<String>(),
-            "server_version":crate::stats::version(),"seat_count":seats,"has_coop":run.has_coop,
-            "rta_ms":rta,"combat_ms":combat,
+        let reached_stage = state.stage_index + 1;
+        let result_str = if result == 'V' { "victory" } else { "defeat" };
+        let raw_total: i64 = state
+            .team_public_score
+            .saturating_add(seat_scores.iter().copied().fold(0i64, i64::saturating_add));
+        let normalized = crate::score_mode::normalized_rank_score(
+            state.team_public_score,
+            &seat_scores,
+            state.initial_seat_count,
+        );
+        let stages_json: Vec<Value> = if is_score_mode {
+            state
+                .score_plans
+                .iter()
+                .take(reached_stage)
+                .enumerate()
+                .map(|(i, plan)| {
+                    let mid = plan.mutator_id.as_deref();
+                    json!({
+                        "stage": i + 1,
+                        "terrain_id": crate::score_mode::terrain_id(plan.map),
+                        "terrain_name": crate::score_mode::terrain_name(plan.map),
+                        "mutator_id": mid,
+                        "mutator_name": mid.map(crate::score_mode::mutator_name),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut payload = json!({
+            "match_id": id.to_string(),
+            "mode": self.settings.game_mode.config_key(),
+            "result": result_str,
+            "reached_stage": reached_stage,
+            "difficulty": difficulty.config_key(),
+            "config_hash": self.game_config.hash().chars().take(8).collect::<String>(),
+            "server_version": crate::stats::version(),
+            "seat_count": seats,
+            "has_coop": run.has_coop,
+            "rta_ms": rta,
+            "combat_ms": combat,
             "mowers_remaining": mowers.remaining,
             "mowers_total": mowers.total,
             "mowers_lost": mowers.lost,
             "mowers_lost_land": mowers.lost_land,
             "mowers_lost_water": mowers.lost_water,
-            "completed_at":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+            "completed_at": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
             "enemy_hexes": speedrun_enemy_hexes(&state.active_enemy_hexes),
-            "participants":participants
-        }));
+            "participants": participants
+        });
+        if is_score_mode {
+            payload["normalized_rank_score"] = json!(normalized);
+            payload["raw_team_total_score"] = json!(raw_total);
+            payload["team_public_score"] = json!(state.team_public_score);
+            payload["stages"] = json!(stages_json);
+        }
+        self.speedrun.pending = Some(payload);
         self.speedrun.active = Some(run);
     }
 }
@@ -620,6 +750,7 @@ mod tests {
         for (tier, id) in [(1, "production"), (2, "haste"), (1, "transmutation")] {
             r.member_mut(1).augments.push(AugmentSlot {
                 tier,
+                source: AugmentSource::StageClear,
                 draft: AugmentDraft {
                     selected: id.into(),
                     status: 1,
@@ -650,6 +781,9 @@ mod tests {
             keys,
             BTreeSet::from([
                 "match_id",
+                "mode",
+                "result",
+                "reached_stage",
                 "difficulty",
                 "config_hash",
                 "server_version",
@@ -667,6 +801,10 @@ mod tests {
                 "enemy_hexes",
             ])
         );
+        assert_eq!(payload["mode"], "race");
+        assert_eq!(payload["result"], "victory");
+        assert_eq!(payload["reached_stage"], 2);
+        assert!(payload["participants"][0]["personal_corruptions"].is_object());
         assert_eq!(
             payload["enemy_hexes"],
             json!([
@@ -712,7 +850,30 @@ mod tests {
         assert_eq!(payload["participants"][0]["main_plant_name"], "冰西瓜");
         assert_eq!(
             payload["participants"][2],
-            json!({"seat_index":1,"role":"main","is_bound":false,"nickname":null,"leaderboard_token":null,"main_plant_name":null,"main_plant_id":null,"main_plant_count":null,"hexes":[],"show_qq_avatar":false})
+            json!({
+                "seat_index": 1,
+                "role": "main",
+                "is_bound": false,
+                "nickname": null,
+                "leaderboard_token": null,
+                "main_plant_name": null,
+                "main_plant_id": null,
+                "main_plant_count": null,
+                "hexes": [],
+                "show_qq_avatar": false,
+                "personal_corruptions": {
+                    "hp_bonus_pct": 0,
+                    "armor_bonus_pct": 0,
+                    "speed_bonus_pct": 0,
+                    "bite_bonus_pct": 0,
+                    "elem_resist_pct": 0,
+                    "prismatic_mask": 0,
+                    "opening_sun_penalty": 0,
+                    "recycle_loss_pct": 0,
+                    "count": 0,
+                    "entries": []
+                }
+            })
         );
     }
 }

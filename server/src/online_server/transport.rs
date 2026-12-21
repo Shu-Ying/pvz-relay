@@ -640,6 +640,7 @@ async fn dispatch(
             capacity,
             difficulty,
             allow_spectate,
+            game_mode,
             name_hex,
             room_password_hex,
             identity,
@@ -649,10 +650,12 @@ async fn dispatch(
             use_qq_avatar,
             avatar_save_key,
         } => {
-            let room_settings = RoomSettings::hosted_with_spectate(
+            let game_mode = crate::stage::GameMode::from_u8(game_mode).ok_or("INVALID")?;
+            let room_settings = RoomSettings::hosted_with_mode(
                 capacity,
                 difficulty,
                 allow_spectate,
+                game_mode,
                 &name_hex,
                 room_password_hex.as_deref().unwrap_or("-"),
             )?;
@@ -666,6 +669,9 @@ async fn dispatch(
             };
             let mut creation =
                 if cloud_save_key.is_some() || cloud_save_slot.is_some() || resume_code.is_some() {
+                    if game_mode == crate::stage::GameMode::Score {
+                        return Err("CLOUD_SAVE_DISABLED");
+                    }
                     let client = rooms.cloud.as_ref().ok_or("CLOUD_SAVE_DISABLED")?;
                     rooms.check_capacity()?;
                     crate::room_service::validate_online_host(profile)?;

@@ -1,5 +1,5 @@
 use super::Rooms;
-use crate::stats::{Endpoint, Query};
+use crate::stats::{Endpoint, ModeFilter, Query};
 use ring::{
     digest::{SHA256, digest},
     hmac,
@@ -108,6 +108,7 @@ fn parse(target: &str) -> Result<Query, &'static str> {
         days: Some(7),
         current: true,
         min: 10,
+        mode: ModeFilter::Race,
     };
     let mut seen = 0;
     for pair in raw.split('&').filter(|p| !p.is_empty()) {
@@ -137,6 +138,15 @@ fn parse(target: &str) -> Result<Query, &'static str> {
                     .filter(|n| (1..=10000).contains(n))
                     .ok_or(BAD)?;
                 4
+            }
+            "mode" if endpoint != Endpoint::Meta => {
+                q.mode = match v {
+                    "race" => ModeFilter::Race,
+                    "score" => ModeFilter::Score,
+                    "all" => ModeFilter::All,
+                    _ => return Err(BAD),
+                };
+                8
             }
             _ => return Err(BAD),
         };
@@ -224,8 +234,17 @@ mod tests {
                 endpoint: Endpoint::Hexes,
                 days: None,
                 current: false,
-                min: 2
+                min: 2,
+                mode: ModeFilter::Race
             }
+        );
+        assert_eq!(
+            parse("/api/stats/overview?mode=score").unwrap().mode,
+            ModeFilter::Score
+        );
+        assert_eq!(
+            parse("/api/stats/levels?mode=all").unwrap().mode,
+            ModeFilter::All
         );
     }
 }

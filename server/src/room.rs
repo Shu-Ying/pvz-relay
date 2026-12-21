@@ -6,6 +6,7 @@ pub type SeatId = usize;
 // Matches ZombieType::ZOMBIE_PAIL in the C++ client.
 pub const BUCKETHEAD_ZOMBIE: u32 = 4;
 pub const MAX_SUN: u32 = 9990;
+pub const RELAY_ZOMBIE_NO_SUN_DROP: u32 = 1 << 7;
 const SUN_GIFT_AMOUNT: u32 = 80;
 const COLONY_SUN_AMOUNT: u32 = 15;
 pub const SUN_GIFT_COST: u32 = 100;
@@ -99,6 +100,7 @@ pub struct Zombie {
     pub element_resistance_ticks: [u16; 4],
     pub reactions: Option<ElementReactions>,
     pub blind_box: Option<BlindBoxState>,
+    pub personal_corruption: Option<crate::hex_corruption::PersonalCorruptionSnapshot>,
     pub thrown: ThrownZombie,
 }
 
@@ -225,7 +227,16 @@ pub struct ArmorState {
 }
 
 impl ArmorState {
-    fn is_valid(self, kind: u32, body_hp: u32, helm_hp: u32, shield_hp: u32, charm: Option<CharmStats>, config: &crate::game_config::GameConfig) -> bool {
+    fn is_valid(
+        self,
+        kind: u32,
+        body_hp: u32,
+        helm_hp: u32,
+        shield_hp: u32,
+        charm: Option<CharmStats>,
+        personal: Option<crate::hex_corruption::PersonalCorruptionSnapshot>,
+        config: &crate::game_config::GameConfig,
+    ) -> bool {
         use crate::stage::{
             ZOMBIE_BOBSLED, ZOMBIE_DIGGER, ZOMBIE_DOOR, ZOMBIE_DUCKY_TUBE, ZOMBIE_FOOTBALL,
             ZOMBIE_IMP, ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL, ZOMBIE_PAIL,
@@ -240,12 +251,18 @@ impl ArmorState {
             return false;
         }
 
+        let personal_armor_pct = personal.map_or(0u32, |p| u32::from(p.armor_bonus_pct));
+        let personal_hp_pct = personal.map_or(0u32, |p| u32::from(p.hp_bonus_pct));
+        let max_body_limit = 100_000u32.saturating_add(100_000u32.saturating_mul(personal_hp_pct) / 100).min(1_000_000);
+        let max_armor_limit = 10_000u32.saturating_add(10_000u32.saturating_mul(personal_armor_pct) / 100).min(200_000);
+
         if let Some(hex) = self.enemy_hex {
-            if !(body_hp..=100_000).contains(&hex.body_max)
-                || !(helm_hp..=10_000).contains(&hex.helm_max)
-                || !(self.extra_helm_hp..=10_000).contains(&hex.extra_max)
-                || !(shield_hp..=10_000).contains(&hex.shield_max)
-                || hex.initial_points > 32 || !(hex.body_max..=120_000).contains(&hex.initial_max)
+            if !(body_hp..=max_body_limit).contains(&hex.body_max)
+                || !(helm_hp..=max_armor_limit).contains(&hex.helm_max)
+                || !(self.extra_helm_hp..=max_armor_limit).contains(&hex.extra_max)
+                || !(shield_hp..=max_armor_limit).contains(&hex.shield_max)
+                || hex.initial_points > 32
+                || !(hex.body_max..=max_body_limit.saturating_add(max_armor_limit.saturating_mul(3))).contains(&hex.initial_max)
                 || hex.age > 4_800 || hex.barrier_hp > 500 || hex.barrier_ticks > 400 || hex.repair_ticks >= 300
                 || (hex.barrier_hp > 0 && (!hex.barrier_triggered || hex.barrier_ticks == 0))
             {
@@ -256,9 +273,9 @@ impl ArmorState {
         let charm_armor = charm.and_then(|stats| stats.armor);
         if let Some(armor) = charm_armor {
             if self.enemy_hex.is_some()
-                || !(helm_hp..=10_000).contains(&armor.helm_max)
-                || !(self.extra_helm_hp..=10_000).contains(&armor.extra_max)
-                || !(shield_hp..=10_000).contains(&armor.shield_max)
+                || !(helm_hp..=max_armor_limit).contains(&armor.helm_max)
+                || !(self.extra_helm_hp..=max_armor_limit).contains(&armor.extra_max)
+                || !(shield_hp..=max_armor_limit).contains(&armor.shield_max)
             {
                 return false;
             }
@@ -270,12 +287,16 @@ impl ArmorState {
             config.int(&["armor", "helm", "3"], 1700, 1, 8000) as u32];
         let shields = [0, config.int(&["armor", "shield", "1"], 1300, 1, 8000) as u32,
             config.int(&["armor", "shield", "2"], 180, 1, 8000) as u32];
+        let scaled_armor_cap = |base: u32, extra_global_pct: u32| -> u32 {
+            let pct = 100u32.saturating_add(extra_global_pct).saturating_add(personal_armor_pct);
+            ((u64::from(base) * u64::from(pct) + 50) / 100).min(u64::from(max_armor_limit)) as u32
+        };
         if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
             let max_armor = |base: u32, carried: fn(EnemyHexCarry) -> u32| {
                 if base == 0 { 0 }
                 else if let Some(hex) = self.enemy_hex { carried(hex) }
-                else if charm_armor.is_some() { (base * 5 + 2) / 4 }
-                else { base }
+                else if charm_armor.is_some() { scaled_armor_cap(base, 25) }
+                else { scaled_armor_cap(base, 0) }
             };
             return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_armor(max, |hex| hex.helm_max))
                 && helms.get(usize::from(self.extra_helm_type)).is_some_and(|&max| self.extra_helm_hp <= max_armor(max, |hex| hex.extra_max))
@@ -285,9 +306,9 @@ impl ArmorState {
         }
 
         let special_helm_limit = match (kind, self.helm_type) {
-            (ZOMBIE_WALLNUT_HEAD, 8) => Some(config.int(&["armor", "helm", "8"], 1300, 1, 8000) as u32),
-            (ZOMBIE_TALLNUT_HEAD, 9) => Some(config.int(&["armor", "helm", "9"], 2600, 1, 8000) as u32),
-            (ZOMBIE_IMP, 2) if charm_armor.is_some() => Some((helms[2] * 5 + 2) / 4),
+            (ZOMBIE_WALLNUT_HEAD, 8) => Some(scaled_armor_cap(config.int(&["armor", "helm", "8"], 1300, 1, 8000) as u32, 25)),
+            (ZOMBIE_TALLNUT_HEAD, 9) => Some(scaled_armor_cap(config.int(&["armor", "helm", "9"], 2600, 1, 8000) as u32, 25)),
+            (ZOMBIE_IMP, 2) if charm_armor.is_some() => Some(scaled_armor_cap(helms[2], 25)),
             _ => None,
         };
         if special_helm_limit.is_some_and(|limit| {
@@ -702,6 +723,10 @@ impl Room {
         } else {
             crate::stage::is_breachable_zombie(zombie.kind)
         };
+        let personal_hp_pct = zombie.personal_corruption.map_or(0u32, |p| u32::from(p.hp_bonus_pct));
+        let max_charm_body = 150_000u32
+            .saturating_add(150_000u32.saturating_mul(personal_hp_pct) / 100)
+            .min(1_000_000);
         let valid_charm = if zombie.mind_controlled {
             (zombie.charm_owner_seat == -1
                 || (zombie.charm_owner_seat >= 1
@@ -709,7 +734,7 @@ impl Room {
                 && (zombie.special_phase == 0
                     || (zombie.kind == crate::stage::ZOMBIE_DIGGER && zombie.special_phase <= 2))
                 && zombie.charm_stats.is_some_and(|stats| {
-                    (zombie.body_hp..=150_000).contains(&stats.body_max)
+                    (zombie.body_hp..=max_charm_body).contains(&stats.body_max)
                         && stats.health_percent <= 100
                         && stats.damage_percent <= 100
                 })
@@ -758,8 +783,9 @@ impl Room {
             || zombie.freeze_meter_bp > 10_000
             || !zombie.element.is_valid(id.seat)
             || zombie.reactions.is_some_and(|reactions| !reactions.is_valid())
+            || zombie.personal_corruption.is_some_and(|p| !p.is_valid())
             || zombie.armor.is_some_and(|armor| !armor.is_valid(
-                zombie.kind, zombie.body_hp, zombie.helmet_hp, zombie.shield_hp, zombie.charm_stats, &self.game_config))
+                zombie.kind, zombie.body_hp, zombie.helmet_hp, zombie.shield_hp, zombie.charm_stats, zombie.personal_corruption, &self.game_config))
             || !valid_kind
             || !valid_charm
             || !valid_slots

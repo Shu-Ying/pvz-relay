@@ -6,7 +6,8 @@ param(
     [string]$BuildDirectory,
     [int]$ParallelJobs = 0,
     [switch]$ClientOnly,
-    [switch]$UsePreparedResources
+    [switch]$UsePreparedResources,
+    [switch]$ForceVcpkgInstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,10 +62,24 @@ if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt') -PathType 
     throw "PvZ-Portable source is missing from $source"
 }
 
+$triplet = 'x64-windows-static'
+$vcpkgInstalledDir = Join-Path $build 'vcpkg_installed'
+$vcpkgManifestInfo = Join-Path $vcpkgInstalledDir 'vcpkg\manifest-info.json'
+$vcpkgTripletDir = Join-Path $vcpkgInstalledDir $triplet
+$manifestInstall = 'ON'
+if (-not $ForceVcpkgInstall -and (Test-Path -LiteralPath $vcpkgManifestInfo -PathType Leaf) -and (Test-Path -LiteralPath $vcpkgTripletDir -PathType Container)) {
+    $vcpkgJsonTime = (Get-Item -LiteralPath (Join-Path $source 'vcpkg.json')).LastWriteTimeUtc
+    $installedTime = (Get-Item -LiteralPath $vcpkgManifestInfo).LastWriteTimeUtc
+    if ($installedTime -ge $vcpkgJsonTime) {
+        $manifestInstall = 'OFF'
+        Write-Host "Using existing vcpkg dependencies in $vcpkgInstalledDir (pass -ForceVcpkgInstall to reinstall)."
+    }
+}
+
 Write-Host "Using $generator ($vs)"
 & $cmake -S $source -B $build -G $generator -A x64 `
-    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DVCPKG_TARGET_TRIPLET=x64-windows-static' '-DCONSOLE=OFF' `
-    '-DVCPKG_MANIFEST_INSTALL:BOOL=ON' `
+    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DVCPKG_TARGET_TRIPLET=$triplet" '-DCONSOLE=OFF' `
+    "-DVCPKG_MANIFEST_INSTALL:BOOL=$manifestInstall" `
     '-DPVZ_RELAY_RELEASE_VERSION:STRING='
 if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"
@@ -137,7 +152,22 @@ $uiSrcDir = Join-Path $root 'assets\ui'
 if (-not (Test-Path -LiteralPath $uiSrcDir -PathType Container)) {
     $uiSrcDir = Join-Path $root 'client\assets\ui'
 }
-foreach ($name in @('main_menu_relay_grave.png')) {
+$requiredUiAssets = @(
+    'main_menu_relay_grave.png',
+    'draft_panel_frame.png',
+    'plant_card_bg.png',
+    'hex_card_silver.png',
+    'hex_card_gold.png',
+    'hex_card_prismatic.png',
+    'hex_card_amplified.png',
+    'hex_card_pact.png',
+    'hex_pollution_tray.png',
+    'btn_refresh_normal.png',
+    'btn_refresh_amplified.png',
+    'btn_refresh_pact.png',
+    'fx_star_sparkle.png'
+)
+foreach ($name in $requiredUiAssets) {
     $src = Join-Path $uiSrcDir $name
     if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
         throw "Missing UI asset: $src"

@@ -9,12 +9,35 @@ pub enum Endpoint {
     Levels,
     Meta,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModeFilter {
+    #[default]
+    Race,
+    Score,
+    All,
+}
+
+impl ModeFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Race => "race",
+            Self::Score => "score",
+            Self::All => "all",
+        }
+    }
+
+    pub fn sql_code(self) -> &'static str {
+        self.as_str()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Query {
     pub endpoint: Endpoint,
     pub days: Option<u8>,
     pub current: bool,
     pub min: u32,
+    pub mode: ModeFilter,
 }
 
 fn rate(n: i64, d: i64) -> f64 {
@@ -28,11 +51,13 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
     let tx = c.transaction()?;
     let since = q.days.map_or(0, |d| now - i64::from(d) * 86400);
     let cfg = q.current.then_some(hash);
-    let args = params![since, cfg];
+    let mode_filter = q.mode.sql_code();
+    let args = params![since, cfg, mode_filter];
     let mut v = json!({
         "window_days": q.days,
         "config_scope": if q.current {"current"} else {"all"},
         "config_hash": cfg,
+        "mode": q.mode.as_str(),
         "cached_at": now,
     });
     match q.endpoint {
@@ -65,7 +90,9 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                         CAST(round(avg(duration_sec) FILTER (WHERE result='win' AND duration_sec>=10)) AS INTEGER),
                         count(*) FILTER (WHERE player_count=1), count(*) FILTER (WHERE player_count=2),
                         count(*) FILTER (WHERE player_count=3), count(*) FILTER (WHERE player_count=4)
-                   FROM matches WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)"
+                   FROM matches
+                  WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
+                    AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike'))"
             )?;
             let mut rows = stmt.query(args)?;
             let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
@@ -82,6 +109,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
             let mut stmt = tx.prepare(
                 "SELECT killer_zombie, count(*) FROM matches
                   WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
+                    AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike'))
                     AND result='lose' AND killer_zombie IS NOT NULL
                   GROUP BY killer_zombie ORDER BY 2 DESC,1 LIMIT 10",
             )?;
@@ -115,6 +143,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                     count(DISTINCT match_id) FILTER (WHERE NOT offered AND result='win')
                  FROM events JOIN matches USING(match_id)
                  WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
+                   AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike'))
                  GROUP BY hex_id,tier ORDER BY 3 DESC,1,2",
             )?;
             let mut rows = stmt.query(args)?;
@@ -207,6 +236,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                 "WITH stages AS (
                     SELECT m.mode,s.* FROM matches m JOIN match_stages s USING(match_id)
                     WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
+                      AND (?3='all' OR (?3='score' AND m.mode='score_roguelike') OR (?3='race' AND m.mode!='score_roguelike'))
                  ), failures AS (
                     SELECT mode, level_id, end_wave,
                            row_number() OVER(PARTITION BY mode,level_id ORDER BY count(*) DESC,end_wave) AS rank

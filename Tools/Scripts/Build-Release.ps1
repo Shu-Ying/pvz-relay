@@ -272,7 +272,22 @@ function Assert-ModImages($archive, $prefix) {
             throw "Missing widescreen bush image in package: $path"
         }
     }
-    foreach ($name in @('main_menu_relay_grave.png')) {
+    $uiAssets = @(
+        'main_menu_relay_grave.png',
+        'draft_panel_frame.png',
+        'plant_card_bg.png',
+        'hex_card_silver.png',
+        'hex_card_gold.png',
+        'hex_card_prismatic.png',
+        'hex_card_amplified.png',
+        'hex_card_pact.png',
+        'hex_pollution_tray.png',
+        'btn_refresh_normal.png',
+        'btn_refresh_amplified.png',
+        'btn_refresh_pact.png',
+        'fx_star_sparkle.png'
+    )
+    foreach ($name in $uiAssets) {
         $path = "assets/ui/$name"
         $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
         if ($null -eq $entry -or $entry.Length -eq 0) {

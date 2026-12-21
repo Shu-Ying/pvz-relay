@@ -120,7 +120,22 @@ if ($Upstream) {
     }
     $runtimeUiDir = Join-Path $runtime 'assets\ui'
     New-Item -ItemType Directory -Path $runtimeUiDir -Force | Out-Null
-    foreach ($name in @('main_menu_relay_grave.png')) {
+    $requiredUiAssets = @(
+        'main_menu_relay_grave.png',
+        'draft_panel_frame.png',
+        'plant_card_bg.png',
+        'hex_card_silver.png',
+        'hex_card_gold.png',
+        'hex_card_prismatic.png',
+        'hex_card_amplified.png',
+        'hex_card_pact.png',
+        'hex_pollution_tray.png',
+        'btn_refresh_normal.png',
+        'btn_refresh_amplified.png',
+        'btn_refresh_pact.png',
+        'fx_star_sparkle.png'
+    )
+    foreach ($name in $requiredUiAssets) {
         $src = Join-Path $uiSourceDir $name
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
             throw "Missing UI asset: $src"

@@ -57,6 +57,8 @@ struct SavedSeat {
     #[serde(flatten)]
     build: Loadout,
     held_augments: Vec<HeldAugment>,
+    #[serde(default)]
+    personal_corruptions: Vec<crate::hex_corruption::PersonalCorruptionEntry>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedResultRow {
@@ -124,6 +126,8 @@ struct SavedSeatSummary {
     card_slot_limit: u8,
     unlocked_plant_count: usize,
     core_hexes: Vec<HeldAugment>,
+    #[serde(default)]
+    personal_corruptions: Vec<crate::hex_corruption::PersonalCorruptionEntry>,
 }
 #[derive(Serialize)]
 struct MissingExtensionInfo {
@@ -359,6 +363,10 @@ impl RunCheckpoint {
                 || s.held_augments
                     .iter()
                     .any(|h| !(1..=3).contains(&h.tier) || !valid_id(&h.id))
+                || s.personal_corruptions.len() > 256
+                || s.personal_corruptions
+                    .iter()
+                    .any(|c| !crate::hex_corruption::is_valid_corruption_entry(&c.id, c.tier))
                 || s.last_avatar_id >= 5
                 || s.last_nickname.len() > MAX_NAME_BYTES
                 || s.coop_partner_nickname
@@ -439,6 +447,7 @@ impl RunCheckpoint {
                             + u8::from(s.build.bonus_slot_index >= 0),
                         unlocked_plant_count: s.build.owned_seeds.len(),
                         core_hexes,
+                        personal_corruptions: s.personal_corruptions.clone(),
                     }
                 })
                 .collect(),
@@ -790,6 +799,7 @@ impl RoomState {
                     claimed_level: m.claimed_level,
                     build: m.cloud.loadout.clone(),
                     held_augments: held(m),
+                    personal_corruptions: m.personal_corruptions.clone(),
                 }
             })
             .collect();
@@ -913,6 +923,7 @@ impl RoomState {
             &mut run,
             &self.game_config,
             d,
+            GameMode::Race,
             &seats,
             cp.enemy_hex_selected.as_deref() == Some("steel_reinforcement"),
         );
@@ -953,6 +964,7 @@ impl RoomState {
             });
             m.claimed_level = s.claimed_level;
             m.earned_augments = s.held_augments;
+            m.personal_corruptions = s.personal_corruptions;
             m.augments.clear();
             m.plant_picks = 0;
             m.cloud.loadout = s.build;

@@ -33,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 36;
+pub(super) const VERSION: u32 = 37;
 
 fn default_true() -> bool {
     true
@@ -80,6 +80,7 @@ pub(super) enum Request<'a> {
         capacity: usize,
         difficulty: u8,
         allow_spectate: bool,
+        game_mode: u8,
         name_hex: &'a str,
         room_password_hex: Option<&'a str>,
         identity: &'a str,
@@ -176,6 +177,8 @@ pub(super) struct Listing {
     started: bool,
     #[serde(default = "default_true")]
     allow_spectate: bool,
+    #[serde(default)]
+    game_mode: u8,
 }
 
 #[derive(Deserialize)]
@@ -712,7 +715,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
         }
         writeln!(
             result,
-            "{} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {}",
             room.room_id,
             room.capacity,
             room.occupied,
@@ -722,6 +725,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
             room.host_name_hex,
             u8::from(room.started),
             u8::from(room.allow_spectate),
+            room.game_mode,
         )
         .expect("string writer");
     }

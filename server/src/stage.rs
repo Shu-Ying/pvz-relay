@@ -48,6 +48,34 @@ pub const NORMAL_LEVEL_REQUIREMENTS: [u32; 5] = [2_500, 3_500, 4_500, 5_500, 6_0
 pub const HARD_LEVEL_REQUIREMENTS: [u32; 5] = [3_000, 4_000, 5_000, 6_000, 7_000];
 pub const EXTREME_LEVEL_REQUIREMENTS: [u32; 5] = [4_800, 6_200, 7_800, 9_400, 10_800];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GameMode {
+    #[default]
+    Race = 0,
+    Score = 1,
+}
+
+impl GameMode {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Race),
+            1 => Some(Self::Score),
+            _ => None,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Race => "race",
+            Self::Score => "score",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difficulty {
     Fast = 0,
@@ -197,7 +225,7 @@ pub struct SpawnArmor {
     pub shield_type: Option<u8>,
 }
 
-const NO_SPAWN_ARMOR: SpawnArmor = SpawnArmor {
+pub(crate) const NO_SPAWN_ARMOR: SpawnArmor = SpawnArmor {
     helm_type: None,
     extra_helm_type: None,
     shield_type: None,
@@ -470,7 +498,7 @@ const fn armored(
     }
 }
 
-const ARMORED_SPAWNS: &[(f32, ZombieConfig)] = &[
+pub(crate) const ARMORED_SPAWNS: &[(f32, ZombieConfig)] = &[
     (0.15, armored(ZOMBIE_NORMAL, CONE, None, Some(NEWSPAPER), 3, 2, 2200, false)),
     (0.25, armored(ZOMBIE_NORMAL, CONE, Some(CONE), None, 4, 4, 1800, true)),
     (0.25, armored(ZOMBIE_NORMAL, CONE, None, Some(DOOR), 5, 4, 1800, true)),
@@ -496,7 +524,7 @@ pub(crate) fn is_giant_toss_escort(id: u32) -> bool {
 }
 
 const DEFAULT_FLAG_BUDGET_MULTIPLIER: f32 = 2.5;
-const MAX_WAVE_ENTRIES: usize = 199;
+pub(crate) const MAX_WAVE_ENTRIES: usize = 199;
 
 fn late_assault_enabled(progress: f32, config: &GameConfig) -> bool {
     progress >= config.float(&["waves", "lateAssault", "minProgress"], 0.45, 0.0, 1.0)

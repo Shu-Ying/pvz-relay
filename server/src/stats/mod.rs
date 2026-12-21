@@ -5,7 +5,7 @@ mod queries;
 #[cfg(test)]
 mod tests;
 pub(crate) use model::MatchStatsEvent;
-pub(crate) use queries::{Endpoint, Query};
+pub(crate) use queries::{Endpoint, ModeFilter, Query};
 use std::{
     collections::HashMap,
     path::Path,
@@ -26,7 +26,7 @@ pub fn report_drop() {
     DROPPED.fetch_add(1, Ordering::Relaxed);
 }
 
-type Key = (Endpoint, Option<u8>, bool, String);
+type Key = (Endpoint, Option<u8>, bool, ModeFilter, String);
 #[derive(Clone)]
 enum Cached {
     Raw(Arc<str>),
@@ -140,7 +140,7 @@ impl Service {
                         continue;
                     }
 
-                    let key = (q.endpoint, q.days, q.current, hash);
+                    let key = (q.endpoint, q.days, q.current, q.mode, hash);
                     if let Some(entry) = worker_cache.get(&key) {
                         let _ = reply.send(entry.materialize(q.min));
                         continue;
@@ -150,7 +150,7 @@ impl Service {
                     } else {
                         q
                     };
-                    match queries::run(&mut reader, db_query, &key.3, unix()) {
+                    match queries::run(&mut reader, db_query, &key.4, unix()) {
                         Ok(value) => {
                             let entry = if q.endpoint == Endpoint::Hexes {
                                 Cached::Hexes(Arc::new(value))
@@ -176,7 +176,7 @@ impl Service {
         ))
     }
     pub async fn query(&self, q: Query, hash: String) -> Option<Arc<str>> {
-        let key = (q.endpoint, q.days, q.current, hash.clone());
+        let key = (q.endpoint, q.days, q.current, q.mode, hash.clone());
         if let Some(entry) = self.cache.get(&key) {
             return Some(entry.materialize(q.min));
         }

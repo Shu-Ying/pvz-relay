@@ -71,6 +71,22 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                         .expect("string writer");
                 }
             }
+            if let Some(phex) = zombie
+                .personal_corruption
+                .filter(|p| !p.is_empty() && matches!(wire, CombatWire::Room))
+            {
+                write!(
+                    reply,
+                    " PHEX {} {} {} {} {} {}",
+                    phex.hp_bonus_pct,
+                    phex.armor_bonus_pct,
+                    phex.speed_bonus_pct,
+                    phex.bite_bonus_pct,
+                    phex.elem_resist_pct,
+                    phex.prismatic_mask
+                )
+                .expect("string writer");
+            }
             if let Some(bb) = zombie.blind_box {
                 write!(reply, " BLINDBOX 1 {} {} {} {} {} {} {}",
                     bb.shell_hp, u8::from(bb.is_sun_egg), bb.real_kind,
@@ -142,6 +158,33 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
             ));
         }
     }
+}
+
+fn split_personal_corruption<'a, 'b>(
+    tail: &'a [&'b str],
+    wire: CombatWire,
+) -> Option<(&'a [&'b str], Option<crate::hex_corruption::PersonalCorruptionSnapshot>)> {
+    let Some(index) = tail.iter().position(|&field| field == "PHEX") else {
+        return Some((tail, None));
+    };
+    if !matches!(wire, CombatWire::Room) {
+        return None;
+    }
+    let (prefix, fields) = tail.split_at(index);
+    let ["PHEX", hp, armor, speed, bite, elem, mask] = fields else {
+        return None;
+    };
+    Some((
+        prefix,
+        Some(crate::hex_corruption::PersonalCorruptionSnapshot {
+            hp_bonus_pct: hp.parse().ok()?,
+            armor_bonus_pct: armor.parse().ok()?,
+            speed_bonus_pct: speed.parse().ok()?,
+            bite_bonus_pct: bite.parse().ok()?,
+            elem_resist_pct: elem.parse().ok()?,
+            prismatic_mask: mask.parse().ok()?,
+        }),
+    ))
 }
 
 fn split_blind_box<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<BlindBoxState>)> {
@@ -396,6 +439,9 @@ pub(crate) fn combat_command(
             let Some((tail, blind_box)) = split_blind_box(tail) else {
                 return Some(format!("REJECT {sequence}\n"));
             };
+            let Some((tail, personal_corruption)) = split_personal_corruption(tail, wire) else {
+                return Some(format!("REJECT {sequence}\n"));
+            };
             let Some((tail, armor)) = split_armor(tail) else {
                 return Some(format!("REJECT {sequence}\n"));
             };
@@ -432,6 +478,7 @@ pub(crate) fn combat_command(
                 element_resistance_ticks,
                 reactions,
                 blind_box,
+                personal_corruption,
                 thrown,
             };
             let id = BreachId { seat, sequence };

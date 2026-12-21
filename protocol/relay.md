@@ -8,18 +8,18 @@
 
 | 本地命令 | 子进程响应与效果 |
 | --- | --- |
-| `CREATE 4 capacity difficulty port [allow_spectate] name_hex password_hex` | `CREATED room_id` 或 `ERR code`。容量为 1–4，难度为 0–3（0=Fast、1=Normal、2=Hard、3=Extreme），`allow_spectate` 为 `0` 或 `1`（缺省 `1`）。房主应随后从环回地址连接。 |
+| `CREATE 4 capacity difficulty port [allow_spectate] name_hex password_hex [game_mode]` | `CREATED room_id` 或 `ERR code`。容量为 1–4，难度为 0–3（0=Fast、1=Normal、2=Hard、3=Extreme），`allow_spectate` 为 `0` 或 `1`（缺省 `1`），`game_mode` 为 `0`（竞速模式）或 `1`（计分模式，缺省 `0`）。房主应随后从环回地址连接。 |
 | `PORT 4 room_id` | `PORT port` 或 `ERR CLOSED`。房主在重新连接时查询已生效的端口。 |
 | `QUIT` | 释放监听并退出。已连接客户端在退出前的短时间内可收到关闭错误。此命令没有标准输出。 |
 
-大厅向 UDP `27016` 广播 `PVZ_RELAY_DISCOVER 4`。有房主且尚未关闭的房间会单播回复 `PVZ_RELAY_ROOM 4 room_id port capacity occupied difficulty locked name_hex host_hex started allow_spectate`。`started` 和 `allow_spectate` 均为 `0` 或 `1`。离线保留座位计入 `occupied`，`locked` 为 `0` 或 `1`。
+大厅向 UDP `27016` 广播 `PVZ_RELAY_DISCOVER 4`。有房主且尚未关闭的房间会单播回复 `PVZ_RELAY_ROOM 4 room_id port capacity occupied difficulty locked name_hex host_hex started allow_spectate [game_mode]`。`started` 和 `allow_spectate` 均为 `0` 或 `1`，`game_mode` 为 `0`（竞速）或 `1`（计分）。离线保留座位计入 `occupied`，`locked` 为 `0` 或 `1`。
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 38 room_id host_secret key identity avatar name_hex [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 38 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 38 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位。 |
-| 观战 | `WATCH 38 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。观战者不参与开局交集；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 39 room_id host_secret key identity avatar name_hex [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 39 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 39 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位。 |
+| 观战 | `WATCH 39 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。观战者不参与开局交集；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
 服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_plants/explorer/` 下所有文件计算 FNV-1a 64 位指纹。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6，使用普僵占位。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
@@ -313,7 +313,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 
 ## 公网 v34 QQ 头像与热发公告
 
-仅适用于公网 `/game` 及 `/avatar/*`。局域网握手版本为 `38`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；观战快照载荷版本为 `37`。
+仅适用于公网 `/game` 及 `/avatar/*`。局域网握手版本为 `39`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；公网主协议版本为 `37`（`Request::Create` 与 `HostedListing` 新增 `game_mode`，`SYNC` 在 `ALLOW_SPECTATE` 后新增 `GAME_MODE 0|1`、`STAGE_SUN`、`PERSONAL_CORRUPTIONS`、`AUGMENT ... SLOTS ...`，新增单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL`，`BREACH`/`ZOMBIE` 新增可选 `PHEX` 段）；观战快照载荷版本维持 `37`。
 
 - **健康检查**。公网 v36 的 `GET /health` 返回 `cloud_save_enabled`、`profile_sync_enabled`、`qq_avatar_enabled` 和 `speedrun_leaderboard_enabled`。客户端健康检查操作码 `4` 在延迟、版本、口令、观战之后依次返回这四个 0/1 能力位，缺失的能力默认关闭。操作码 `0` 不变。
 - **服务端配置**（`deploy/pvz-relay-server.json` 与环境变量，环境变量优先）：
@@ -332,3 +332,11 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 ### 合作手套槽（CoopVersion 9 可选能力）
 
 基础协商成功后可发 `COOP_CAP 1 2 1`，响应 `COOP_CAPABLE 1 2 1` 表示支持能力位 0。2P 在控制通道 PartnerStarTableSync 额外声明 `glove-slot`。仅双方支持时，1P 的私有 DualHudState 扩展位 7 表示拥有独立手套槽，紧跟扩展字节写入 u16 小端剩余冷却（0–10000，每秒 100 ticks）。旧端仅用位 5 表示就绪，公开观战帧不带手套状态。光标工具编号和操作权限不变。
+
+## 公网 v37 / LAN v39 计分模式（Score Mode）扩展
+
+- **四步准备流转（`Phase::Prep` = `'R'`）**：计分模式全员在 `Choosing ('C')` 完成 `PICK` 后单向进入 `Prep ('R')`（不可再 `UNPICK`）。客户端发 `PREP_READY match_id` / `PREP_UNREADY match_id` 切换布防就绪；`SYNC` 下发 `PREP match_id ready_count total_count self_ready ready_mask`。全员就绪后进入 `Playing ('P')` 并开始纯战斗计时。
+- **P1–P3 圆圈催波与 60s 无封顶倍率胶囊**：上行 `M match_id RUSH_WAVE seq wave progress_bp`，服务端回复 `RUSHED seq sun_grant mult_bp duration_ms temp_csv`；`SYNC` 同步 `RUSH_STATE match_id mult_bp capsule_count [mult_bp:rem_ms ...]`。催波追加的临时僵尸通过 `BREACH`/`ZOMBIE` 的 `flags` bit 7（`0x80`，`no_sun_drop`）跨座透传：本席击杀 `0` 掉阳，跨座后被下游击杀掉落 `50%` 身价救场阳光。
+- **击杀/敛财/跨座魅惑/阶段回收与 64 位积分**：上行 `M match_id SCORE_KILL seq sun_value`（回复 `SCORED_KILL seq`）、`M match_id SCORE_HOARD seq hundreds`（回复 `SCORED_HOARD seq`）、`M match_id RECYCLE stage_index recycle_sun remaining_sun`（`stage_index` 为 1-based `1..=4`，回复 `OK`）；`M match_id CHARMKILLXP seq target_seat stage_index kind armor_xp [sun_value]` 放宽至支持计分模式 `1.5×` 跨座魅惑回传。`SYNC` 下发 `SCORE match_id team_public normalized_rank raw_team_total seat_score [s1:score ...]` 与过关下幕预揭晓 `NEXT_STAGE match_id next_stage map_id rows mutator_id`。
+- **P4 限时 150 秒混合无限尸潮**：`SYNC` 下发 `ENDLESS match_id seed_u64 remaining_ms`，双端以确定性 `SplitMix64(seed, batch_seq)` 同步批次生成；客户端每次本地触发新批上报 `M match_id ENDLESS_BATCH batch_seq`（回复 `OK`），服务端按暂停感知倒计时归零结单。
+- **统计隔离与双模式排行榜上报**：`stats.db` 的计分模式局写入 `mode = "score_roguelike"`，查询接口默认聚合竞速模式并支持 `?mode=race|score|all`。`/internal/pvz/speedrun/submit` 顶层扩展 `mode`（`"race"|"score"`）、`result`（`"victory"|"defeat"`）、`reached_stage`、`normalized_rank_score`、`raw_team_total_score`、`team_public_score`、`stages`，各 `participants[]` 增加 `seat_score` 与 `personal_corruptions`；计分模式破防团灭延后至 `DefeatPending -> Terminal` 冻结并正常上榜。

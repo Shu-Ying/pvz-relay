@@ -75,7 +75,7 @@ impl Rooms {
     pub fn coop_hub(&self, id: &str) -> Option<crate::coop::Hub> {
         let room = self.rooms.lock().unwrap().get(id)?.clone();
         let room = room.lock().unwrap();
-        (!room.retired && room.state.coop_enabled).then(|| room.state.coop_hub.clone())
+        (!room.retired && room.state.effective_coop_enabled()).then(|| room.state.coop_hub.clone())
     }
 
     pub fn with_game_config(mut self, path: std::path::PathBuf) -> Self {

@@ -3,11 +3,14 @@ use std::time::{Duration, Instant};
 
 use crate::coop;
 use crate::game_config::{GameConfig, SeatModifiers};
-use rand::{SeedableRng, rngs::StdRng};
+use crate::hex_corruption::{
+    AugmentSource, HexCorruptionConfig, HexSlotState, PersonalCorruptionEntry,
+};
+use rand::{Rng, SeedableRng, rngs::StdRng};
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
 use crate::stage::{
-    Difficulty, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL, SNOW_SKATING, LIGHTNING_NIGHT, StageMap, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
+    Difficulty, GameMode, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL, SNOW_SKATING, LIGHTNING_NIGHT, StageMap, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
     build_configured_run_stages, generate_column_waves, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
 #[path = "room_service_enemy_hex.rs"]
@@ -54,7 +57,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "38";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "39";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -67,6 +70,7 @@ pub struct RoomSettings {
     difficulty: u8,
     port: Option<u16>,
     pub(crate) allow_spectate: bool,
+    pub(crate) game_mode: GameMode,
     name: String,
     password: String,
 }
@@ -78,7 +82,7 @@ impl RoomSettings {
         name_hex: &str,
         password_hex: &str,
     ) -> Result<Self, RoomError> {
-        Self::hosted_with_spectate(capacity, difficulty, true, name_hex, password_hex)
+        Self::hosted_with_mode(capacity, difficulty, true, GameMode::Race, name_hex, password_hex)
     }
 
     pub fn hosted_with_spectate(
@@ -88,7 +92,18 @@ impl RoomSettings {
         name_hex: &str,
         password_hex: &str,
     ) -> Result<Self, RoomError> {
-        Self::validated(capacity, difficulty, None, allow_spectate, name_hex, password_hex)
+        Self::hosted_with_mode(capacity, difficulty, allow_spectate, GameMode::Race, name_hex, password_hex)
+    }
+
+    pub fn hosted_with_mode(
+        capacity: usize,
+        difficulty: u8,
+        allow_spectate: bool,
+        game_mode: GameMode,
+        name_hex: &str,
+        password_hex: &str,
+    ) -> Result<Self, RoomError> {
+        Self::validated(capacity, difficulty, None, allow_spectate, game_mode, name_hex, password_hex)
     }
 
     fn validated(
@@ -96,6 +111,7 @@ impl RoomSettings {
         difficulty: u8,
         port: Option<u16>,
         allow_spectate: bool,
+        game_mode: GameMode,
         name: &str,
         password: &str,
     ) -> Result<Self, RoomError> {
@@ -112,6 +128,7 @@ impl RoomSettings {
             difficulty,
             port,
             allow_spectate,
+            game_mode,
             name: name.into(),
             password: password.into(),
         })
@@ -127,6 +144,7 @@ enum Phase {
     Waiting,
     Loading(Instant),
     Choosing,
+    Prep,
     Playing,
     Finished { until: Instant, result: char },
     Closed,
@@ -279,6 +297,15 @@ struct Member {
     ready: bool,
     loaded: bool,
     picked: bool,
+    prep_ready: bool,
+    rush_capsules: Vec<crate::score_mode::RushCapsule>,
+    last_rush_seq: u64,
+    last_score_kill_seq: u64,
+    last_score_hoard_seq: u64,
+    seat_output_score: i64,
+    pending_recycle_sun: i32,
+    stage_recycle_reported: Option<usize>,
+    endless_max_batch: u32,
     loadout_preview: Option<String>,
     plant_preview: Option<(u8, Vec<u8>)>,
     augments: Vec<AugmentSlot>,
@@ -291,6 +318,11 @@ struct Member {
     charm_kill_xps: BTreeMap<BreachId, CharmKillXp>,
     claimed_level: usize,
     plant_picks: u8,
+    stage_sun_budget: i32,
+    draft_sun_spent: u32,
+    plant_reroll_tiers: [u8; 3],
+    plant_reroll_seq: u64,
+    personal_corruptions: Vec<PersonalCorruptionEntry>,
     notice: Option<RoomError>,
     progress: Option<PlayerProgress>,
     element_credits: BTreeMap<(u64, BreachId, Option<u64>), (i8, bool)>,
@@ -300,6 +332,7 @@ struct Member {
 #[derive(Default, PartialEq, Eq)]
 struct AugmentSlot {
     tier: u8,
+    source: AugmentSource,
     draft: AugmentDraft,
 }
 
@@ -313,10 +346,21 @@ struct HeldAugment {
 }
 
 impl AugmentSlot {
+    fn selected_effective_tier(&self) -> u8 {
+        if let Some(idx) = self.draft.selected_slot
+            && let Some(slot) = self.draft.slots.get(idx)
+            && (1..=3).contains(&slot.effective_tier)
+        {
+            return slot.effective_tier;
+        }
+        self.tier
+    }
+
     fn earned(&self) -> impl Iterator<Item = HeldAugment> + '_ {
         let draft = &self.draft;
+        let effective_tier = self.selected_effective_tier();
         let ordinary = draft.status == 1 && draft.selected != "transmutation" && draft.rewards.is_empty();
-        ordinary.then(|| (self.tier, draft.selected.clone())).into_iter()
+        ordinary.then(|| (effective_tier, draft.selected.clone())).into_iter()
             .chain(draft.rewards.iter().filter(move |_| draft.status == 1).cloned())
             .map(move |(tier, id)| HeldAugment { tier, id, from_transmutation: !ordinary })
     }
@@ -328,8 +372,10 @@ struct AugmentDraft {
     refreshes: u64,
     status: u8,
     selected: String,
+    selected_slot: Option<usize>,
     candidates: Vec<String>,
     rewards: Vec<(u8, String)>,
+    slots: [HexSlotState; 3],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -346,6 +392,7 @@ struct CharmKillXp {
     kind: u32,
     stage_index: usize,
     xp_amount: u32,
+    score_points: i64,
 }
 
 struct SeatStage {
@@ -386,6 +433,15 @@ struct RunState {
     pending_sunflower_tier: Option<u8>,
     boss: Option<crate::boss_zomboss::BossState>,
     last_boss_tick: Option<Instant>,
+    score_plans: Vec<crate::score_mode::ScoreStagePlan>,
+    initial_seat_count: usize,
+    team_public_score: i64,
+    endless_seed: u64,
+    endless_remaining_ms: u64,
+    last_score_tick: Option<Instant>,
+    #[cfg(feature = "online-server")]
+    stats_match_id: Option<uuid::Uuid>,
+    score_terminal_finalized: bool,
 }
 
 impl RunState {
@@ -462,6 +518,7 @@ pub(crate) struct HostedListing {
     difficulty: u8,
     locked: bool,
     allow_spectate: bool,
+    game_mode: u8,
 }
 
 pub struct RoomState {
@@ -507,6 +564,7 @@ fn generate_waves_for_seats(
     run: &mut RunState,
     config: &GameConfig,
     difficulty: Difficulty,
+    game_mode: GameMode,
     active_seats: &[SeatId],
     late_steel: bool,
 ) {
@@ -523,12 +581,38 @@ fn generate_waves_for_seats(
         stage_cfg.map = StageMap::Roof;
     }
     let lightning_night = run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT);
-    let is_boss_stage = run.stage_index + 1 == run.stages.len()
+    let is_boss_stage = game_mode != GameMode::Score
+        && run.stage_index + 1 == run.stages.len()
         && config.boolean(&["boss_zomboss", "enabled"], true);
     let wave_seed = run.wave_seed;
+    let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(config);
     run.seats = std::array::from_fn(|_| None);
     for (distance, &seat) in active_seats.iter().rev().enumerate() {
-        let modifiers = config.seat_modifiers(distance);
+        let modifiers = if game_mode == GameMode::Score {
+            SeatModifiers {
+                budget_mult: 1.0,
+                elite_weight_mult: 1.0,
+                bonus_sun: 0,
+                seed_cd_reduction: 0.0,
+            }
+        } else {
+            config.seat_modifiers(distance)
+        };
+        if game_mode == GameMode::Score {
+            let seat_salt = (seat as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let waves = crate::score_mode::generate_score_stage_waves(
+                run.stage_index,
+                stage_cfg.map,
+                run.mutators.active_mutator_id(),
+                &run.extensions,
+                wave_seed,
+                seat_salt,
+                &score_cfg,
+                config,
+            );
+            run.seats[seat - 1] = Some(SeatStage { modifiers, waves });
+            continue;
+        }
         let mut wave_rng = StdRng::seed_from_u64(wave_seed);
         let mut waves = if is_boss_stage {
             Vec::new()
@@ -1116,9 +1200,9 @@ impl RoomState {
                 self.require_waiting()?;
                 require_host(host)?;
                 self.configure(if self.settings.port.is_some() {
-                    RoomSettings::parse(settings)?
+                    RoomSettings::parse_with_default_mode(settings, self.settings.game_mode)?
                 } else {
-                    RoomSettings::parse_hosted(settings)?
+                    RoomSettings::parse_hosted_with_default_mode(settings, self.settings.game_mode)?
                 })?;
             }
             RoomCommand::Kick(target, member_id) => {
@@ -1184,6 +1268,21 @@ impl RoomState {
                 }
                 self.member_mut(seat).picked = false;
             }
+            RoomCommand::PrepReady(id) => {
+                self.require_match(id)?;
+                if self.settings.game_mode != GameMode::Score || self.phase != Phase::Prep {
+                    return Err("STARTED");
+                }
+                self.member_mut(seat).prep_ready = true;
+                self.begin_pending_battle(now);
+            }
+            RoomCommand::PrepUnready(id) => {
+                self.require_match(id)?;
+                if self.settings.game_mode != GameMode::Score || self.phase != Phase::Prep {
+                    return Err("STARTED");
+                }
+                self.member_mut(seat).prep_ready = false;
+            }
             RoomCommand::PlantPreview(id, round, seeds) => {
                 self.require_match(id)?;
                 if self.phase != Phase::Choosing {
@@ -1195,6 +1294,7 @@ impl RoomState {
                 let primal_enabled = extensions.get(2).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_sunflower", "draft_weight"], 100, 0, 10000) > 0;
                 let iceberg_enabled = extensions.get(1).copied().unwrap_or(0) != 0 && self.game_config.int(&["iceberg_lettuce", "draft_weight"], 100, 0, 10000) > 0;
                 let bloom_enabled = extensions.get(0).copied().unwrap_or(0) != 0 && self.game_config.int(&["bloomerang", "draft_weight"], 100, 0, 10000) > 0;
+                let is_score = self.settings.game_mode == GameMode::Score;
                 let member = self.member_mut(seat);
                 let round = round.parse::<u8>().map_err(|_| "INVALID")?;
                 if round == 0 && seeds.is_empty() {
@@ -1208,7 +1308,9 @@ impl RoomState {
                     let mut preview = Vec::with_capacity(seeds.len());
                     for seed in seeds {
                         let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
-                        if !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled) || (seed == 79 && reed_enabled)) || preview.contains(&seed) {
+                        if (is_score && crate::score_mode::BANNED_SUN_PLANTS.contains(&i32::from(seed)))
+                            || !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled) || (seed == 79 && reed_enabled)) || preview.contains(&seed)
+                        {
                             return Err("INVALID");
                         }
                         preview.push(seed);
@@ -1222,7 +1324,11 @@ impl RoomState {
                     return Err("STARTED");
                 }
                 let preview = v4::validate_loadout_preview(slots, pool, picked).ok_or("INVALID")?;
-                if pool.split(',').filter_map(|s| s.parse::<u8>().ok()).any(|s| !allowed_seed(extensions, s)) {
+                let is_score = self.settings.game_mode == GameMode::Score;
+                if pool.split(',').filter_map(|s| s.parse::<u8>().ok()).any(|s| {
+                    !allowed_seed(extensions, s)
+                        || (is_score && crate::score_mode::BANNED_SUN_PLANTS.contains(&i32::from(s)))
+                }) {
                     return Err("INVALID");
                 }
                 let member = self.member_mut(seat);
@@ -1261,6 +1367,20 @@ impl RoomState {
                     return Err("STARTED");
                 }
                 self.update_augment(seat, fields, now)?;
+            }
+            RoomCommand::AugmentReroll(id, fields) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                return self.reroll_augment_slot(seat, fields);
+            }
+            RoomCommand::PlantReroll(id, seq, round, slot_idx) => {
+                self.require_match(id)?;
+                if self.phase != Phase::Choosing {
+                    return Err("STARTED");
+                }
+                return self.reroll_plant_slot(seat, seq, round, slot_idx);
             }
             RoomCommand::EnemyHexReady(id) => {
                 self.require_match(id)?;
@@ -1408,9 +1528,182 @@ impl RoomState {
                         && let Some(run) = &mut self.run
                         && run.yeti_event.is_some()
                     {
+                        if !run.yeti_killed_this_stage && self.settings.game_mode == GameMode::Score {
+                            let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                            run.team_public_score = run.team_public_score.saturating_add(score_cfg.yeti_kill_score);
+                        }
                         run.yeti_killed_this_stage = true;
                     }
                     return Ok(format!("KILLED {sequence}\n"));
+                }
+                if let ["RUSH_WAVE", sequence, wave, progress_bp] = combat {
+                    if self.settings.game_mode != GameMode::Score {
+                        return Err("COMMAND");
+                    }
+                    let sequence: u64 = sequence.parse().map_err(|_| "INVALID")?;
+                    let wave: u32 = wave.parse().map_err(|_| "INVALID")?;
+                    let progress_bp: u16 = progress_bp.parse().map_err(|_| "INVALID")?;
+                    if sequence == 0 || wave == 0 || progress_bp == 0 || progress_bp > 10_000 {
+                        return Err("INVALID");
+                    }
+                    if self.phase != Phase::Playing {
+                        return Ok(format!("REJECT {sequence}\n"));
+                    }
+                    let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                    let mult_bp = crate::score_mode::rush_multiplier_bp(progress_bp);
+                    let member_last = self.member(seat).last_rush_seq;
+                    let (stage_index, map, mutator, seed, has_exp) = {
+                        let run = self.run.as_ref().ok_or("STARTED")?;
+                        if run.stage_index >= 3 {
+                            return Ok(format!("REJECT {sequence}\n"));
+                        }
+                        let st = run.current_stage();
+                        (
+                            run.stage_index,
+                            st.map,
+                            run.mutators.active_mutator_id().map(str::to_owned),
+                            run.wave_seed ^ ((seat as u64).wrapping_mul(0x517c_c1b7_2722_0a95)),
+                            crate::stage::has_explorer(&run.extensions),
+                        )
+                    };
+                    let temp_spawns = crate::score_mode::generate_rush_temp_zombies(
+                        seed,
+                        sequence,
+                        stage_index,
+                        map,
+                        mutator.as_deref(),
+                        has_exp,
+                        &score_cfg,
+                        &self.game_config,
+                    );
+                    if sequence > member_last {
+                        if sequence != member_last + 1 {
+                            return Ok(format!("REJECT {sequence}\n"));
+                        }
+                        let member = self.member_mut(seat);
+                        member.last_rush_seq = sequence;
+                        member.rush_capsules.push(crate::score_mode::RushCapsule {
+                            mult_bp,
+                            remaining_ms: score_cfg.rush_capsule_duration_ms,
+                        });
+                    }
+                    let mut csv = String::new();
+                    for (i, z) in temp_spawns.iter().enumerate() {
+                        if i > 0 {
+                            csv.push(',');
+                        }
+                        if z.armor != crate::stage::NO_SPAWN_ARMOR {
+                            let _ = std::fmt::Write::write_fmt(
+                                &mut csv,
+                                format_args!(
+                                    "{}:{}:{}:{}",
+                                    z.kind,
+                                    z.armor.helm_type.unwrap_or(0),
+                                    z.armor.extra_helm_type.unwrap_or(0),
+                                    z.armor.shield_type.unwrap_or(0),
+                                ),
+                            );
+                        } else {
+                            let _ = std::fmt::Write::write_fmt(&mut csv, format_args!("{}", z.kind));
+                        }
+                    }
+                    if csv.is_empty() {
+                        csv.push('-');
+                    }
+                    return Ok(format!(
+                        "RUSHED {sequence} {} {mult_bp} {} {csv}\n",
+                        score_cfg.rush_bonus_sun, score_cfg.rush_capsule_duration_ms
+                    ));
+                }
+                if let ["SCORE_KILL", sequence, sun_value] = combat {
+                    if self.settings.game_mode != GameMode::Score {
+                        return Err("COMMAND");
+                    }
+                    let sequence: u64 = sequence.parse().map_err(|_| "INVALID")?;
+                    let sun_value: u32 = sun_value.parse().map_err(|_| "INVALID")?;
+                    if sequence == 0 || sun_value > 1_000 || sun_value % 25 != 0 {
+                        return Err("INVALID");
+                    }
+                    if sequence <= self.member(seat).last_score_kill_seq {
+                        return Ok(format!("SCORED_KILL {sequence}\n"));
+                    }
+                    if self.phase != Phase::Playing || sequence != self.member(seat).last_score_kill_seq + 1 {
+                        return Ok(format!("REJECT {sequence}\n"));
+                    }
+                    let member = self.member_mut(seat);
+                    member.last_score_kill_seq = sequence;
+                    let mult_bp = crate::score_mode::total_multiplier_bp(&member.rush_capsules);
+                    let pts = crate::score_mode::apply_multiplier(i64::from(sun_value) * 10, mult_bp);
+                    member.seat_output_score = member.seat_output_score.saturating_add(pts);
+                    return Ok(format!("SCORED_KILL {sequence}\n"));
+                }
+                if let ["SCORE_HOARD", sequence, hundreds] = combat {
+                    if self.settings.game_mode != GameMode::Score {
+                        return Err("COMMAND");
+                    }
+                    let sequence: u64 = sequence.parse().map_err(|_| "INVALID")?;
+                    let hundreds: u32 = hundreds.parse().map_err(|_| "INVALID")?;
+                    if sequence == 0 || hundreds == 0 || hundreds > 1_000 {
+                        return Err("INVALID");
+                    }
+                    if sequence <= self.member(seat).last_score_hoard_seq {
+                        return Ok(format!("SCORED_HOARD {sequence}\n"));
+                    }
+                    if self.phase != Phase::Playing || sequence != self.member(seat).last_score_hoard_seq + 1 {
+                        return Ok(format!("REJECT {sequence}\n"));
+                    }
+                    let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                    let member = self.member_mut(seat);
+                    member.last_score_hoard_seq = sequence;
+                    let mult_bp = crate::score_mode::total_multiplier_bp(&member.rush_capsules);
+                    let base = i64::from(hundreds).saturating_mul(score_cfg.hoarding_score_per_100_coins);
+                    let pts = crate::score_mode::apply_multiplier(base, mult_bp);
+                    member.seat_output_score = member.seat_output_score.saturating_add(pts);
+                    return Ok(format!("SCORED_HOARD {sequence}\n"));
+                }
+                if let ["ENDLESS_BATCH", batch_seq] = combat {
+                    if self.settings.game_mode != GameMode::Score {
+                        return Err("COMMAND");
+                    }
+                    let batch_seq: u32 = batch_seq.parse().map_err(|_| "INVALID")?;
+                    if self.phase == Phase::Playing && self.run.as_ref().is_some_and(|r| r.stage_index == 3) {
+                        let member = self.member_mut(seat);
+                        member.endless_max_batch = member.endless_max_batch.max(batch_seq);
+                    }
+                    return Ok("OK\n".into());
+                }
+                if let ["RECYCLE", stage_idx, recycle_sun, remaining_sun] = combat {
+                    if self.settings.game_mode != GameMode::Score {
+                        return Err("COMMAND");
+                    }
+                    let stage_idx: usize = stage_idx.parse().map_err(|_| "INVALID")?;
+                    let recycle_sun: i32 = recycle_sun.parse().map_err(|_| "INVALID")?;
+                    let remaining_sun: i32 = remaining_sun.parse().map_err(|_| "INVALID")?;
+                    if !(0..=99_990).contains(&recycle_sun) || !(0..=99_990).contains(&remaining_sun) {
+                        return Err("INVALID");
+                    }
+                    let current_stage = self.run.as_ref().map_or(0, |r| r.stage_index + 1);
+                    if stage_idx != current_stage {
+                        return Ok("OK\n".into());
+                    }
+                    let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                    let is_p4_victory = stage_idx == crate::score_mode::SCORE_STAGE_COUNT
+                        && matches!(self.phase, Phase::Finished { result: 'V', .. });
+                    let member = self.member_mut(seat);
+                    if member.stage_recycle_reported != Some(stage_idx) {
+                        member.stage_recycle_reported = Some(stage_idx);
+                        member.pending_recycle_sun = recycle_sun.min(9990);
+                        if is_p4_victory {
+                            let asset_score = i64::from(remaining_sun.saturating_add(recycle_sun))
+                                .saturating_mul(score_cfg.remaining_asset_score_per_sun);
+                            member.seat_output_score = member.seat_output_score.saturating_add(asset_score);
+                        }
+                    }
+                    #[cfg(feature = "online-server")]
+                    if is_p4_victory {
+                        self.refresh_score_submission_totals();
+                    }
+                    return Ok("OK\n".into());
                 }
                 if let [action @ ("BURNKILL" | "POISONKILL" | "PYROKILL"), request, from, sequence, tail @ ..] = combat {
                     let request: u64 = request.parse().map_err(|_| "INVALID")?;
@@ -1505,12 +1798,18 @@ impl RoomState {
                     self.member_mut(seat).ice_casts.remove(&id);
                     return Ok("OK\n".into());
                 }
-                if let ["CHARMKILLXP", sequence, target_seat, stage_index, kind, armor_xp] = combat {
+                if let ["CHARMKILLXP", sequence, target_seat, stage_index, kind, armor_xp, rest @ ..] = combat
+                    && rest.len() <= 1
+                {
                     let sequence: u64 = sequence.parse().map_err(|_| "INVALID")?;
                     let target_seat: SeatId = target_seat.parse().map_err(|_| "INVALID")?;
                     let stage_index: usize = stage_index.parse().map_err(|_| "INVALID")?;
                     let kind = kind.parse().map_err(|_| "INVALID")?;
                     let armor_xp = armor_xp.parse().map_err(|_| "INVALID")?;
+                    let sun_value: u32 = match rest {
+                        [sv] => sv.parse().map_err(|_| "INVALID")?,
+                        _ => 0,
+                    };
                     if kind == crate::stage::ZOMBIE_EXPLORER && !explorer_enabled {
                         return Err("INVALID");
                     }
@@ -1521,18 +1820,38 @@ impl RoomState {
                         || target_seat == seat
                         || stage_index == 0
                         || xp_amount == 0
+                        || sun_value > 1_000
                     {
                         return Err("INVALID");
                     }
                     let id = BreachId { seat, sequence };
+                    let score_points = if self.settings.game_mode == GameMode::Score && sun_value > 0 {
+                        let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                        let target_mult_bp = self
+                            .members
+                            .get(target_seat - 1)
+                            .and_then(Option::as_ref)
+                            .map_or(100, |m| crate::score_mode::total_multiplier_bp(&m.rush_capsules));
+                        crate::score_mode::apply_multiplier(
+                            i64::from(sun_value).saturating_mul(score_cfg.charm_assist_score_multiplier),
+                            target_mult_bp,
+                        )
+                    } else {
+                        0
+                    };
                     let payload = CharmKillXp {
                         target_seat,
                         kind,
                         stage_index,
                         xp_amount,
+                        score_points,
                     };
                     if let Some(previous) = self.charm_kill_xp_receipts.get(&id) {
-                        return Ok(if *previous == payload {
+                        return Ok(if previous.target_seat == payload.target_seat
+                            && previous.kind == payload.kind
+                            && previous.stage_index == payload.stage_index
+                            && previous.xp_amount == payload.xp_amount
+                        {
                             format!("CHARMKILLXPED {sequence}\n")
                         } else {
                             format!("REJECT {sequence}\n")
@@ -1544,6 +1863,10 @@ impl RoomState {
                     }
                     self.charm_kill_xp_receipts.insert(id, payload);
                     if kind == ZOMBIE_YETI && let Some(run) = &mut self.run && run.yeti_event.is_some() {
+                        if !run.yeti_killed_this_stage && self.settings.game_mode == GameMode::Score {
+                            let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                            run.team_public_score = run.team_public_score.saturating_add(score_cfg.yeti_kill_score);
+                        }
                         run.yeti_killed_this_stage = true;
                     }
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
@@ -1551,6 +1874,9 @@ impl RoomState {
                     {
                         if let Some(progress) = &mut member.progress {
                             progress.add_kill_experience(xp_amount, difficulty);
+                        }
+                        if score_points > 0 {
+                            member.seat_output_score = member.seat_output_score.saturating_add(score_points);
                         }
                         member.charm_kill_xps.insert(id, payload);
                     }
@@ -1687,7 +2013,86 @@ impl RoomState {
         }
         true
     }
+    pub(crate) fn effective_coop_enabled(&self) -> bool {
+        self.coop_enabled && self.settings.game_mode != GameMode::Score
+    }
+
+    fn base_stage_opening_sun(&self, seat: SeatId) -> i32 {
+        if self.settings.game_mode == GameMode::Score {
+            let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+            let is_first = self.run.as_ref().is_none_or(|r| r.stage_index == 0);
+            return if is_first {
+                score_cfg.opening_sun
+            } else {
+                self.member(seat).pending_recycle_sun
+            };
+        }
+        let Some(run) = &self.run else {
+            return self.game_config.int(&["openingSun", "base"], 50, 0, 1000);
+        };
+        let seat_stage = run.seats[seat - 1].as_ref().expect("occupied stage seat");
+        let stage_sun = (run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA)).then(|| {
+            self.game_config.int(&["stage_mutators", crate::stage::GIANT_TOSS_ARENA, "startingSun"], 1000, 0, 1000)
+        });
+        let column_bonus = if run.mutators.active_mutator_id() == Some(crate::stage::COLUMN_LIKE_YOU_SEE_EM) {
+            self.game_config.int(
+                &["stage_mutators", crate::stage::COLUMN_LIKE_YOU_SEE_EM, "startingSunBonus"],
+                800,
+                0,
+                5000,
+            )
+        } else {
+            0
+        };
+        let opening_base = stage_sun.unwrap_or_else(|| self.game_config.int(&["openingSun", "base"], 50, 0, 1000));
+        opening_base + seat_stage.modifiers.bonus_sun + column_bonus
+    }
+
+    fn race_reserve_opening_sun(&self, member: &Member) -> i32 {
+        let cap = self.game_config.int(&["openingSun", "hexCap"], 175, 0, 2000);
+        let sum = member
+            .earned_augments
+            .iter()
+            .cloned()
+            .chain(member.augments.iter().flat_map(|slot| slot.earned()))
+            .filter(|h| h.id == "reserve")
+            .fold(0i32, |acc, h| {
+                let (default_val, key) = match h.tier {
+                    1 => (25, "1"),
+                    2 => (50, "2"),
+                    3 => (100, "3"),
+                    _ => return acc,
+                };
+                acc.saturating_add(self.game_config.int(
+                    &["perks", "reserve", "qualityPercents", key],
+                    default_val,
+                    0,
+                    2000,
+                ))
+            });
+        sum.min(cap)
+    }
+
+    pub(super) fn projected_opening_sun(&self, seat: SeatId) -> i32 {
+        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let member = self.member(seat);
+        match self.settings.game_mode {
+            GameMode::Score => member.stage_sun_budget,
+            GameMode::Race => {
+                let base = self.base_stage_opening_sun(seat);
+                let reserve = self.race_reserve_opening_sun(member);
+                hex_cfg.clamp_opening_sun(base + reserve, &member.personal_corruptions)
+            }
+        }
+    }
+
     fn configure(&mut self, settings: RoomSettings) -> Result<(), RoomError> {
+        if self.settings.game_mode != settings.game_mode {
+            return Err("INVALID");
+        }
+        if self.settings.game_mode == GameMode::Score && self.settings.difficulty != settings.difficulty {
+            return Err("INVALID");
+        }
         #[cfg(feature = "online-server")]
         if self.cloud.pending_resume.is_some()
             && (settings.capacity != self.settings.capacity
@@ -1760,7 +2165,20 @@ impl RoomState {
         }
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-        let stages = build_configured_run_stages(difficulty, &self.game_config);
+        let (stages, score_plans) = if self.settings.game_mode == GameMode::Score {
+            let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+            let snow_allow_fog = self.game_config.boolean(&["stage_mutators", SNOW_SKATING, "allowFog"], false);
+            let plans = crate::score_mode::build_score_stage_plans(
+                &self.stage_mutator_registry,
+                snow_allow_fog,
+                &score_cfg,
+                &mut rng,
+            );
+            let cfgs = crate::score_mode::build_score_stage_configs(&plans);
+            (cfgs, plans)
+        } else {
+            (build_configured_run_stages(difficulty, &self.game_config), Vec::new())
+        };
         self.swaps.clear();
         self.kicked_identities.clear();
         if self.settings.port.is_some() {
@@ -1778,18 +2196,40 @@ impl RoomState {
             member.notice = None;
             member.progress = Some(PlayerProgress::default());
             member.claimed_level = 1;
+            member.stage_sun_budget = 0;
+            member.draft_sun_spent = 0;
+            member.plant_reroll_tiers = [0; 3];
+            member.plant_reroll_seq = 0;
+            member.personal_corruptions.clear();
+            member.prep_ready = false;
+            member.rush_capsules.clear();
+            member.last_rush_seq = 0;
+            member.last_score_kill_seq = 0;
+            member.last_score_hoard_seq = 0;
+            member.seat_output_score = 0;
+            member.pending_recycle_sun = 0;
+            member.stage_recycle_reported = None;
+            member.endless_max_batch = 0;
         }
         #[cfg(feature = "online-server")]
         if self.stats_tx.is_some() {
             let coop = self.members.iter().flatten().filter(|m| m.partner.as_ref().is_some_and(|p| !p.coop_departed)).count();
-            self.stats = Some(Box::new(crate::stats::MatchStatsEvent::new(
+            let mut stats_event = crate::stats::MatchStatsEvent::new(
                 now, self.game_config.hash(), self.settings.difficulty, coop,
                 std::array::from_fn(|i| self.members.get(i).is_some_and(Option::is_some)),
-            )));
+            );
+            stats_event.is_score_mode = self.settings.game_mode == GameMode::Score;
+            self.stats = Some(Box::new(stats_event));
         }
         #[cfg(feature = "online-server")]
         self.start_speedrun(now);
-        self.run = Some(self.fresh_run(stages, difficulty, self.shared_extensions()));
+        let mut fresh = self.fresh_run(stages, difficulty, self.shared_extensions());
+        fresh.score_plans = score_plans;
+        #[cfg(feature = "online-server")]
+        {
+            fresh.stats_match_id = self.stats.as_ref().map(|s| s.id);
+        }
+        self.run = Some(fresh);
         self.prepare_stage(now, true, rand::random());
         Ok(())
     }
@@ -1839,6 +2279,15 @@ impl RoomState {
             pending_sunflower_tier: None,
             boss: None,
             last_boss_tick: None,
+            score_plans: Vec::new(),
+            initial_seat_count: self.members.iter().flatten().count().max(1),
+            team_public_score: 0,
+            endless_seed: 0,
+            endless_remaining_ms: 0,
+            last_score_tick: None,
+            #[cfg(feature = "online-server")]
+            stats_match_id: None,
+            score_terminal_finalized: false,
         }
     }
 
@@ -1847,6 +2296,14 @@ impl RoomState {
     }
 
     fn seat_modifiers(&self, seat: SeatId) -> SeatModifiers {
+        if self.settings.game_mode == GameMode::Score {
+            return SeatModifiers {
+                budget_mult: 1.0,
+                elite_weight_mult: 1.0,
+                bonus_sun: 0,
+                seed_cd_reduction: 0.0,
+            };
+        }
         if let Some(run) = &self.run {
             return run.seats[seat - 1].as_ref().expect("occupied stage seat").modifiers;
         }
@@ -1863,15 +2320,30 @@ impl RoomState {
             let run = self.run.as_mut().expect("active run");
             run.results.prepare_stage();
             let mut stage_cfg = run.stages[run.stage_index];
-            run.mutators.prepare_stage(
-                &self.stage_mutator_registry,
-                (run.stage_index + 1) as u32,
-                run.stages.len() as u32,
-                stage_cfg.map,
-                self.lightning_night.max_per_run,
-                self.game_config.boolean(&["stage_mutators", SNOW_SKATING, "allowFog"], false),
-                &mut rng,
-            );
+            let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+            if self.settings.game_mode == GameMode::Score {
+                run.mutators.active_mutator_id = run
+                    .score_plans
+                    .get(run.stage_index)
+                    .and_then(|p| p.mutator_id.clone());
+                run.endless_seed = if run.stage_index == 3 { wave_seed } else { 0 };
+                run.endless_remaining_ms = if run.stage_index == 3 {
+                    score_cfg.endless_duration_ms
+                } else {
+                    0
+                };
+                run.last_score_tick = None;
+            } else {
+                run.mutators.prepare_stage(
+                    &self.stage_mutator_registry,
+                    (run.stage_index + 1) as u32,
+                    run.stages.len() as u32,
+                    stage_cfg.map,
+                    self.lightning_night.max_per_run,
+                    self.game_config.boolean(&["stage_mutators", SNOW_SKATING, "allowFog"], false),
+                    &mut rng,
+                );
+            }
             let giant_toss_arena = run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA);
             let full_pool = run.mutators.active_mutator_id() == Some(FULL_POOL);
             let column_mode = run.mutators.active_mutator_id() == Some(COLUMN_LIKE_YOU_SEE_EM);
@@ -1881,13 +2353,18 @@ impl RoomState {
             if column_mode {
                 stage_cfg.map = StageMap::Roof;
             }
-            let is_boss_stage = run.stage_index + 1 == run.stages.len()
+            let is_boss_stage = self.settings.game_mode != GameMode::Score
+                && run.stage_index + 1 == run.stages.len()
                 && self.game_config.boolean(&["boss_zomboss", "enabled"], true);
             run.wave_seed = wave_seed;
             #[cfg(feature = "online-server")]
             run.cloud.reset();
-            generate_waves_for_seats(run, &self.game_config, difficulty, &active_seats, false);
-            run.enemy_hex_tier = enemy_hex::tier_at(difficulty, &run.stages, run.stage_index);
+            generate_waves_for_seats(run, &self.game_config, difficulty, self.settings.game_mode, &active_seats, false);
+            run.enemy_hex_tier = if self.settings.game_mode == GameMode::Score {
+                None
+            } else {
+                enemy_hex::tier_at(difficulty, &run.stages, run.stage_index)
+            };
             run.enemy_hex_vote = None;
             if is_boss_stage {
                 stage_cfg.map = StageMap::Roof;
@@ -1902,7 +2379,21 @@ impl RoomState {
                 run.boss = None;
                 run.last_boss_tick = None;
             }
-            let yeti_event = if is_boss_stage || giant_toss_arena || full_pool || column_mode {
+            let yeti_event = if self.settings.game_mode == GameMode::Score {
+                if run.stage_index < 3
+                    && run.yeti_spawned < score_cfg.yeti_max_per_run
+                    && !full_pool
+                    && !active_seats.is_empty()
+                    && rng.random_bool(0.65)
+                {
+                    let wave_count = score_cfg.stage_wave_counts[run.stage_index].max(2);
+                    let target_seat = active_seats[rng.random_range(0..active_seats.len())];
+                    let wave_index = rng.random_range(2..=wave_count);
+                    Some(YetiEvent { wave_index, target_seat })
+                } else {
+                    None
+                }
+            } else if is_boss_stage || giant_toss_arena || full_pool || column_mode {
                 None
             } else {
                 roll_yeti_event(
@@ -1958,7 +2449,14 @@ impl RoomState {
         let layout = vec![rows; self.members.len()];
         let extensions = &self.run.as_ref().expect("stage requires an active run").extensions;
         let mut combat = Room::with_game_config(&layout, self.game_config.clone(), extensions).expect("valid stage rows");
-        let stage_clear_tiers: Vec<u8> = if is_first_stage {
+        let stage_index = self.run.as_ref().expect("active run").stage_index;
+        let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+        let stage_clear_tiers: Vec<u8> = if self.settings.game_mode == GameMode::Score {
+            let count = score_cfg.stage_hex_picks[stage_index.min(3)] as usize;
+            (0..count)
+                .map(|_| roll_augment_tier(&mut rng, &self.game_config))
+                .collect()
+        } else if is_first_stage {
             Vec::new()
         } else {
             (0..difficulty.stage_clear_augment_picks())
@@ -1968,6 +2466,24 @@ impl RoomState {
         let yeti_tiers: Vec<u8> = (0..pending_yeti)
             .map(|_| roll_augment_tier(&mut rng, &self.game_config))
             .collect();
+        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let corruption_enabled = hex_cfg.is_enabled(self.settings.game_mode, stage_index);
+        let active_global_hexes: Vec<&str> = self
+            .run
+            .as_ref()
+            .map(|r| r.active_enemy_hexes.clone())
+            .unwrap_or_default();
+        let game_mode = self.settings.game_mode;
+        let base_opening_suns: Vec<i32> = (1..=self.members.len())
+            .map(|seat| {
+                if self.members[seat - 1].is_some() {
+                    self.base_stage_opening_sun(seat)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let game_config = self.game_config.clone();
         for (index, slot) in self.members.iter_mut().enumerate() {
             if let Some(member) = slot {
                 if member.partner.as_ref().is_some_and(|partner| partner.coop_departed) {
@@ -1975,14 +2491,26 @@ impl RoomState {
                 }
                 member.loaded = false;
                 member.picked = false;
+                member.prep_ready = false;
+                member.rush_capsules.clear();
+                member.last_rush_seq = 0;
+                member.last_score_kill_seq = 0;
+                member.last_score_hoard_seq = 0;
+                member.stage_recycle_reported = None;
+                member.endless_max_batch = 0;
                 member.loadout_preview = None;
                 member.plant_preview = None;
                 member.notice = None;
+                member.draft_sun_spent = 0;
+                member.plant_reroll_seq = 0;
+                // NOTE: plant_reroll_tiers is intentionally NOT reset here so Score Mode
+                // inherits plant refresh tiers across rounds and stages (P1->P4).
                 let progress = member.progress.as_mut().expect("active progress");
                 progress.last_kill_sequence = 0;
                 let (level, _) = progress.level_and_experience(difficulty);
                 if is_first_stage {
                     member.earned_augments.clear();
+                    member.personal_corruptions.clear();
                 } else {
                     for slot in &member.augments {
                         member.earned_augments.extend(slot.earned());
@@ -1992,25 +2520,100 @@ impl RoomState {
                 member.enemy_hex_ready = false;
                 member.ice_casts.clear();
                 member.charm_kill_xps.clear();
-                member.plant_picks = difficulty.stage_plant_picks(
-                    is_first_stage,
-                    level.saturating_sub(member.claimed_level) as u8,
-                );
-                if is_first_stage {
+                member.plant_picks = if game_mode == GameMode::Score {
+                    score_cfg.stage_plant_picks[stage_index.min(3)]
+                } else {
+                    difficulty.stage_plant_picks(
+                        is_first_stage,
+                        level.saturating_sub(member.claimed_level) as u8,
+                    )
+                };
+                if game_mode == GameMode::Score {
+                    member.pending_recycle_sun = 0;
+                }
+                let base_sun = base_opening_suns[index];
+                let carried_reserve_sun = if game_mode == GameMode::Score {
+                    member
+                        .earned_augments
+                        .iter()
+                        .filter(|h| h.id == "reserve")
+                        .fold(0i32, |acc, h| {
+                            acc.saturating_add(hex_cfg.reserve_score_stage_sun(&game_config, h.tier))
+                        })
+                } else {
+                    let cap = game_config.int(&["openingSun", "hexCap"], 175, 0, 2000);
+                    member
+                        .earned_augments
+                        .iter()
+                        .filter(|h| h.id == "reserve")
+                        .fold(0i32, |acc, h| {
+                            let (def, key) = match h.tier {
+                                1 => (25, "1"),
+                                2 => (50, "2"),
+                                3 => (100, "3"),
+                                _ => return acc,
+                            };
+                            acc.saturating_add(game_config.int(
+                                &["perks", "reserve", "qualityPercents", key],
+                                def,
+                                0,
+                                2000,
+                            ))
+                        })
+                        .min(cap)
+                };
+                member.stage_sun_budget = if game_mode == GameMode::Score {
+                    base_sun.saturating_add(carried_reserve_sun)
+                } else {
+                    hex_cfg.clamp_opening_sun(base_sun, &member.personal_corruptions)
+                };
+                let projected_sun = if game_mode == GameMode::Score {
+                    member.stage_sun_budget
+                } else {
+                    hex_cfg.clamp_opening_sun(base_sun.saturating_add(carried_reserve_sun), &member.personal_corruptions)
+                };
+                let held_mask = hex_cfg.aggregate_snapshot(&member.personal_corruptions).prismatic_mask;
+                let mut push_slot = |tier: u8, source: AugmentSource, rng: &mut rand::rngs::ThreadRng| {
+                    let slots = hex_cfg.roll_initial_slots(
+                        tier,
+                        corruption_enabled,
+                        game_mode,
+                        projected_sun,
+                        held_mask,
+                        &active_global_hexes,
+                        rng,
+                    );
+                    member.augments.push(AugmentSlot {
+                        tier,
+                        source,
+                        draft: AugmentDraft {
+                            slots,
+                            ..AugmentDraft::default()
+                        },
+                    });
+                };
+                if game_mode == GameMode::Score {
+                    if is_first_stage {
+                        member.has_colony_resonance = false;
+                        member.has_absolute_zero = false;
+                        member.has_glacial_epoch = false;
+                        member.claimed_level = 1;
+                    }
+                    for &tier in &stage_clear_tiers {
+                        push_slot(tier, AugmentSource::StageClear, &mut rng);
+                    }
+                    for &tier in &yeti_tiers {
+                        push_slot(tier, AugmentSource::Yeti, &mut rng);
+                    }
+                } else if is_first_stage {
                     member.has_colony_resonance = false;
                     member.has_absolute_zero = false;
                     member.has_glacial_epoch = false;
                     member.claimed_level = 1;
-                    member.augments.push(AugmentSlot {
-                        tier: self.augment_tiers[0],
-                        draft: AugmentDraft::default(),
-                    });
+                    push_slot(self.augment_tiers[0], AugmentSource::StageClear, &mut rng);
                 } else {
                     for &tier in &stage_clear_tiers {
-                        member.augments.push(AugmentSlot {
-                            tier,
-                            draft: AugmentDraft::default(),
-                        });
+                        push_slot(tier, AugmentSource::StageClear, &mut rng);
                     }
                     for lvl in (member.claimed_level + 1)..=level {
                         let tier = self
@@ -2018,29 +2621,17 @@ impl RoomState {
                             .get(lvl - 1)
                             .copied()
                             .unwrap_or_else(|| roll_augment_tier(&mut rng, &self.game_config));
-                        member.augments.push(AugmentSlot {
-                            tier,
-                            draft: AugmentDraft::default(),
-                        });
+                        push_slot(tier, AugmentSource::LevelUp, &mut rng);
                     }
                     member.claimed_level = level;
                     for &tier in &yeti_tiers {
-                        member.augments.push(AugmentSlot {
-                            tier,
-                            draft: AugmentDraft::default(),
-                        });
+                        push_slot(tier, AugmentSource::Yeti, &mut rng);
                     }
                     if let Some(tier) = pending_lightning {
-                        member.augments.push(AugmentSlot {
-                            tier,
-                            draft: AugmentDraft::default(),
-                        });
+                        push_slot(tier, AugmentSource::Lightning, &mut rng);
                     }
                     if let Some(tier) = pending_sunflower {
-                        member.augments.push(AugmentSlot {
-                            tier,
-                            draft: AugmentDraft::default(),
-                        });
+                        push_slot(tier, AugmentSource::Sunflower, &mut rng);
                     }
                 }
             } else {
@@ -2092,6 +2683,15 @@ impl RoomState {
                     member.ready = false;
                     member.loaded = false;
                     member.picked = false;
+                    member.prep_ready = false;
+                    member.rush_capsules.clear();
+                    member.last_rush_seq = 0;
+                    member.last_score_kill_seq = 0;
+                    member.last_score_hoard_seq = 0;
+                    member.seat_output_score = 0;
+                    member.pending_recycle_sun = 0;
+                    member.stage_recycle_reported = None;
+                    member.endless_max_batch = 0;
                     member.augments.clear();
                     member.earned_augments.clear();
                     member.has_colony_resonance = false;
@@ -2101,6 +2701,11 @@ impl RoomState {
                 member.charm_kill_xps.clear();
                     member.claimed_level = 1;
                     member.plant_picks = 0;
+                    member.stage_sun_budget = 0;
+                    member.draft_sun_spent = 0;
+                    member.plant_reroll_tiers = [0; 3];
+                    member.plant_reroll_seq = 0;
+                    member.personal_corruptions.clear();
                     member.progress = None;
                 }
             }
@@ -2126,9 +2731,31 @@ impl RoomState {
                 .flatten()
                 .all(|member| member.online() && member.picked)
         {
+            if self.settings.game_mode == GameMode::Score {
+                for member in self.members.iter_mut().flatten() {
+                    member.prep_ready = false;
+                }
+                self.phase = Phase::Prep;
+                return;
+            }
             if let Some(run) = &mut self.run {
                 run.stage_participants = self.members.iter().flatten().count().max(1);
                 run.last_lightning_tick = Some(now);
+            }
+            self.phase = Phase::Playing;
+            #[cfg(feature = "online-server")]
+            if let Some(run) = &mut self.speedrun.active { run.begin_combat(now); }
+        } else if self.phase == Phase::Prep
+            && self
+                .members
+                .iter()
+                .flatten()
+                .all(|member| member.online() && member.prep_ready)
+        {
+            if let Some(run) = &mut self.run {
+                run.stage_participants = self.members.iter().flatten().count().max(1);
+                run.last_lightning_tick = Some(now);
+                run.last_score_tick = Some(now);
             }
             self.phase = Phase::Playing;
             #[cfg(feature = "online-server")]
@@ -2140,7 +2767,7 @@ impl RoomState {
         // Removing the last board can satisfy all_lawns_cleared vacuously.
         #[cfg(feature = "online-server")]
         if self.members.iter().flatten().count() == 1 || self.member(seat).partner.is_some()
-            || matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
+            || matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep)
         {
             let expired = self.member(seat).hosted_resume_until.is_some_and(|t| now >= t);
             self.end_stats(now, if expired { "disconnect" } else { "abandon" });
@@ -2162,7 +2789,7 @@ impl RoomState {
             self.finish(now, 'A');
             return;
         }
-        if matches!(self.phase, Phase::Loading(_) | Phase::Choosing) {
+        if matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep) {
             self.return_to_waiting(false, now);
         } else if self.combat.is_some() {
             self.update_result(now);
@@ -2175,7 +2802,7 @@ impl RoomState {
         // Only removing a primary lawn disqualifies a live run. Keep a completed
         // victory frozen even if somebody leaves the results screen early.
         #[cfg(feature = "online-server")]
-        if member.is_some() && (self.phase == Phase::Playing
+        if member.is_some() && (matches!(self.phase, Phase::Playing | Phase::Prep)
             || (matches!(self.phase, Phase::Finished { result: 'V', .. }) && self.has_next_stage()))
         {
             self.speedrun.active = None;
@@ -2194,7 +2821,7 @@ impl RoomState {
         }
         self.advance_mowers(seat, MAX_MOWER_MASK);
         self.clear_swap_for(seat);
-        if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
+        if !matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep)
             && let Some(combat) = &mut self.combat
         {
             combat.remove_seat(seat).expect("known seat");
@@ -2236,25 +2863,24 @@ impl RoomState {
     }
 
     fn finish(&mut self, now: Instant, result: char) {
-        #[cfg(feature = "online-server")]
-        self.finish_speedrun_stage(now, result);
-        #[cfg(feature = "online-server")]
-        if !self.is_empty() && (result == 'D' || (result == 'V' && !self.has_next_stage())) {
-            self.cloud
-                .finalize(if result == 'D' { "defeat" } else { "victory" });
-        }
-        #[cfg(feature = "online-server")]
-        if result == 'V' && self.has_next_stage() {
-            if let Some(stats) = &mut self.stats {
-                stats.end_stage(now, "win", self.combat.as_ref());
+        let is_score = self.settings.game_mode == GameMode::Score;
+        let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+        if is_score {
+            for member in self.members.iter_mut().flatten() {
+                member.rush_capsules.clear();
             }
-        } else {
-            self.end_stats(now, match result {
-                'V' => "win",
-                'D' => "lose",
-                'A' => "disconnect",
-                _ => "error",
-            });
+            if result == 'V'
+                && let Some(run) = &mut self.run
+            {
+                let bonus = score_cfg.stage_clear_bonus[run.stage_index.min(3)];
+                run.team_public_score = run.team_public_score.saturating_add(bonus);
+                if run.stage_index + 1 >= run.stages.len() {
+                    let remaining_mowers = i64::from(7u32.saturating_sub(self.used_mower_rows.count_ones()));
+                    run.team_public_score = run
+                        .team_public_score
+                        .saturating_add(remaining_mowers.saturating_mul(score_cfg.mower_bonus_per_slot));
+                }
+            }
         }
         let combat = self.combat.as_mut().expect("active match");
         combat.close_pending_gifts();
@@ -2274,10 +2900,10 @@ impl RoomState {
                 if run.yeti_killed_this_stage {
                     run.pending_yeti_hexes = run.pending_yeti_hexes.saturating_add(1);
                 }
-                if run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT) {
+                if !is_score && run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT) {
                     run.pending_lightning_hex = self.lightning_night.reward_tier;
                 }
-                if run.mutators.active_mutator_id() == Some(PROTECT_SUNFLOWER) {
+                if !is_score && run.mutators.active_mutator_id() == Some(PROTECT_SUNFLOWER) {
                     let survivors = (run.sunflower_survivors & active_mask).count_ones() as usize;
                     let losses = run.stage_participants.saturating_sub(survivors);
                     let tier = 3usize.saturating_sub(losses) as u8;
@@ -2296,8 +2922,13 @@ impl RoomState {
         let results = &mut self.run.as_mut().expect("active run").results;
         let negotiated = results.use_enhanced_finish();
         results.defeat_scene = scene;
+        let clear_display = if is_score {
+            Duration::from_millis(score_cfg.stage_clear_transition_ms)
+        } else {
+            STAGE_CLEAR_DISPLAY
+        };
         let (display, report) = match (negotiated || has_scene, result) {
-            (true, 'V') if self.has_next_stage() => (STAGE_CLEAR_DISPLAY, Some(FinishReport::StageClear)),
+            (true, 'V') if self.has_next_stage() => (clear_display, Some(FinishReport::StageClear)),
             (true, 'V') => (RUN_RESULTS_DISPLAY, Some(FinishReport::Terminal)),
             (true, 'D') => {
                 let seats = self.result_capable_online_seats();
@@ -2319,6 +2950,164 @@ impl RoomState {
             until: now + display,
             result,
         };
+        let defer_score_defeat = is_score
+            && result == 'D'
+            && matches!(report, Some(FinishReport::DefeatPending { .. }));
+        if !defer_score_defeat {
+            if is_score && result == 'D'
+                && let Some(run) = &mut self.run
+            {
+                run.score_terminal_finalized = true;
+            }
+            #[cfg(feature = "online-server")]
+            self.finish_speedrun_stage(now, result);
+            #[cfg(feature = "online-server")]
+            if !self.is_empty() && (result == 'D' || (result == 'V' && !self.has_next_stage())) {
+                self.cloud
+                    .finalize(if result == 'D' { "defeat" } else { "victory" });
+            }
+            #[cfg(feature = "online-server")]
+            if result == 'V' && self.has_next_stage() {
+                if let Some(stats) = &mut self.stats {
+                    stats.end_stage(now, "win", self.combat.as_ref());
+                }
+            } else {
+                self.end_stats(now, match result {
+                    'V' => "win",
+                    'D' => "lose",
+                    'A' => "disconnect",
+                    _ => "error",
+                });
+            }
+        }
+    }
+
+    fn tick_score_mode(&mut self, now: Instant) {
+        if self.settings.game_mode != GameMode::Score || self.phase != Phase::Playing {
+            return;
+        }
+        let all_online = self.members.iter().flatten().all(Member::online);
+        let paused = !all_online || self.combat.as_ref().is_none_or(Room::is_paused);
+        let prev = self.run.as_mut().and_then(|run| run.last_score_tick.replace(now));
+        if paused {
+            return;
+        }
+        let Some(prev) = prev else {
+            return;
+        };
+        let elapsed_ms = now.saturating_duration_since(prev).as_millis() as u64;
+        if elapsed_ms == 0 {
+            return;
+        }
+        for member in self.members.iter_mut().flatten() {
+            for capsule in &mut member.rush_capsules {
+                capsule.remaining_ms = capsule.remaining_ms.saturating_sub(elapsed_ms);
+            }
+            member.rush_capsules.retain(|c| c.remaining_ms > 0);
+        }
+        let endless_finished = if let Some(run) = &mut self.run
+            && run.stage_index == 3
+        {
+            run.endless_remaining_ms = run.endless_remaining_ms.saturating_sub(elapsed_ms);
+            run.endless_remaining_ms == 0
+        } else {
+            false
+        };
+        if endless_finished {
+            self.finish(now, 'V');
+        }
+    }
+
+    pub(super) fn append_score_sync_lines(&self, seat: Option<SeatId>, reply: &mut String) {
+        use std::fmt::Write as _;
+        let Some(run) = &self.run else {
+            return;
+        };
+        if self.phase == Phase::Prep {
+            let mut ready_count = 0usize;
+            let mut total_count = 0usize;
+            let mut ready_mask = 0u8;
+            for (idx, slot) in self.members.iter().enumerate() {
+                if let Some(m) = slot {
+                    total_count += 1;
+                    if m.prep_ready {
+                        ready_count += 1;
+                        ready_mask |= 1 << idx;
+                    }
+                }
+            }
+            let self_ready = seat
+                .and_then(|s| self.members.get(s - 1).and_then(Option::as_ref))
+                .is_some_and(|m| m.prep_ready);
+            let _ = writeln!(
+                reply,
+                "PREP {} {} {} {} {}",
+                self.match_id,
+                ready_count,
+                total_count,
+                u8::from(self_ready),
+                ready_mask
+            );
+        }
+        if run.stage_index == 3 {
+            let _ = writeln!(
+                reply,
+                "ENDLESS {} {} {}",
+                self.match_id, run.endless_seed, run.endless_remaining_ms
+            );
+        }
+        if let Some(s) = seat
+            && self.phase == Phase::Playing
+            && let Some(member) = self.members.get(s - 1).and_then(Option::as_ref)
+        {
+            let total_bp = crate::score_mode::total_multiplier_bp(&member.rush_capsules);
+            let _ = write!(
+                reply,
+                "RUSH_STATE {} {} {}",
+                self.match_id,
+                total_bp,
+                member.rush_capsules.len()
+            );
+            for c in &member.rush_capsules {
+                let _ = write!(reply, " {}:{}", c.mult_bp, c.remaining_ms);
+            }
+            reply.push('\n');
+        }
+        let seat_scores: Vec<i64> = self
+            .members
+            .iter()
+            .flatten()
+            .map(|m| m.seat_output_score)
+            .collect();
+        let raw_total = run
+            .team_public_score
+            .saturating_add(seat_scores.iter().copied().fold(0i64, i64::saturating_add));
+        let normalized = crate::score_mode::normalized_rank_score(
+            run.team_public_score,
+            &seat_scores,
+            run.initial_seat_count,
+        );
+        let _ = write!(
+            reply,
+            "SCORE {} {} {} {}",
+            self.match_id, run.team_public_score, normalized, raw_total
+        );
+        for slot in &self.members {
+            let score = slot.as_ref().map_or(0, |m| m.seat_output_score);
+            let _ = write!(reply, " {score}");
+        }
+        reply.push('\n');
+        if matches!(run.results.finish, Some(FinishReport::StageClear))
+            && let Some(next_plan) = run.score_plans.get(run.stage_index + 1)
+        {
+            let _ = writeln!(
+                reply,
+                "NEXT_STAGE {} {} {}",
+                self.match_id,
+                next_plan.map as u8,
+                next_plan.mutator_id.as_deref().unwrap_or("-")
+            );
+        }
     }
 
     fn tick_stage_weather(&mut self, now: Instant) {
@@ -2464,6 +3253,7 @@ impl RoomState {
         self.tick_enemy_hex(now);
         self.tick_stage_weather(now);
         self.tick_boss(now);
+        self.tick_score_mode(now);
         self.update_defeat_report(now);
         if self.settings.port.is_none() {
             self.tick_hosted(now);
@@ -2484,7 +3274,7 @@ impl RoomState {
                     }
                 }
             }
-            Phase::Choosing | Phase::Playing | Phase::Finished { .. } => {
+            Phase::Choosing | Phase::Prep | Phase::Playing | Phase::Finished { .. } => {
                 if self
                     .members
                     .iter()
@@ -2496,7 +3286,7 @@ impl RoomState {
                 }
                 if self.release_expired_guests(now) {
                     match self.phase {
-                        Phase::Choosing => self.return_to_waiting(false, now),
+                        Phase::Choosing | Phase::Prep => self.return_to_waiting(false, now),
                         Phase::Playing => self.finish(now, 'A'),
                         _ => {}
                     }
@@ -2602,6 +3392,7 @@ impl RoomState {
             difficulty: self.settings.difficulty,
             locked: self.settings.locked() != 0,
             allow_spectate: self.settings.allow_spectate,
+            game_mode: self.settings.game_mode.as_u8(),
         })
     }
 
@@ -2714,7 +3505,7 @@ impl RoomState {
         &mut self, actor: u64, seat: usize, role: coop::Role, channel: coop::Channel, match_id: u64, now: Instant,
     ) -> Result<String, RoomError> {
         self.tick(now);
-        if !self.coop_enabled {
+        if !self.effective_coop_enabled() {
             return Err("COOP_DISABLED");
         }
         self.coop_hub.issue(actor, seat, role, channel, match_id, now).ok_or("COOP_TICKET")
@@ -2723,7 +3514,7 @@ impl RoomState {
     fn coop_command(
         &mut self, connection: u64, parts: &[&str], now: Instant,
     ) -> Result<String, RoomError> {
-        if !self.coop_enabled {
+        if !self.effective_coop_enabled() {
             return Err("COOP_DISABLED");
         }
         // Optional HUD capabilities are negotiated after the baseline revision.
@@ -3149,6 +3940,15 @@ fn prepare_member(
         ready: false,
         loaded: false,
         picked: false,
+        prep_ready: false,
+        rush_capsules: Vec::new(),
+        last_rush_seq: 0,
+        last_score_kill_seq: 0,
+        last_score_hoard_seq: 0,
+        seat_output_score: 0,
+        pending_recycle_sun: 0,
+        stage_recycle_reported: None,
+        endless_max_batch: 0,
         loadout_preview: None,
         plant_preview: None,
         augments: Vec::new(),
@@ -3161,6 +3961,11 @@ fn prepare_member(
         charm_kill_xps: BTreeMap::new(),
         claimed_level: 1,
         plant_picks: 0,
+        stage_sun_budget: 0,
+        draft_sun_spent: 0,
+        plant_reroll_tiers: [0; 3],
+        plant_reroll_seq: 0,
+        personal_corruptions: Vec::new(),
         notice: None,
         progress: None,
         element_credits: BTreeMap::new(),

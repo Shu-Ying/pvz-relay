@@ -45,6 +45,7 @@ fn query(endpoint: Endpoint) -> Query {
         days: Some(7),
         current: true,
         min: 3,
+        mode: super::ModeFilter::Race,
     }
 }
 
@@ -184,7 +185,7 @@ async fn bounded_background_writer_and_cached_read() {
 #[test]
 fn cache_expiry_and_dimension_isolation() {
     let cache = Cache::default();
-    let key = (Endpoint::Hexes, Some(7), true, "abcd1234".to_owned());
+    let key = (Endpoint::Hexes, Some(7), true, ModeFilter::Race, "abcd1234".to_owned());
     let base = serde_json::json!({
         "window_days": 7,
         "config_scope": "current",
@@ -205,12 +206,17 @@ fn cache_expiry_and_dimension_isolation() {
     assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
     assert!(
         cache
-            .get(&(Endpoint::Hexes, Some(7), true, "abcd1235".into()))
+            .get(&(Endpoint::Hexes, Some(7), true, ModeFilter::Race, "abcd1235".into()))
             .is_none()
     );
     assert!(
         cache
-            .get(&(Endpoint::Hexes, Some(30), true, "abcd1234".into()))
+            .get(&(Endpoint::Hexes, Some(30), true, ModeFilter::Race, "abcd1234".into()))
+            .is_none()
+    );
+    assert!(
+        cache
+            .get(&(Endpoint::Hexes, Some(7), true, ModeFilter::Score, "abcd1234".into()))
             .is_none()
     );
     cache.0.lock().unwrap().get_mut(&key).unwrap().0 -= Duration::from_secs(61);
@@ -358,4 +364,42 @@ fn transmutation_outputs_are_carries_only() {
     )
     .unwrap();
     assert_eq!(all["transmutation"]["total_outputs"], 6);
+}
+
+#[test]
+fn score_mode_stats_are_isolated_from_default_race_queries() {
+    let p = path();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let mut c = db::open(&p).unwrap();
+    let hash = "deadbeef";
+    let now = unix();
+    let race = sample("win", hash, 0);
+    let mut score = sample("lose", hash, 0);
+    score.is_score_mode = true;
+    db::write(&mut c, &race).unwrap();
+    db::write(&mut c, &score).unwrap();
+
+    // Default Race mode query excludes score_roguelike
+    let race_ov = queries::run(&mut c, query(Endpoint::Overview), hash, now).unwrap();
+    assert_eq!(race_ov["total_matches"], 1);
+    assert_eq!(race_ov["win_count"], 1);
+
+    // Explicit mode=score returns only score_roguelike
+    let score_ov = queries::run(
+        &mut c,
+        Query { mode: ModeFilter::Score, ..query(Endpoint::Overview) },
+        hash,
+        now,
+    ).unwrap();
+    assert_eq!(score_ov["total_matches"], 1);
+    assert_eq!(score_ov["win_count"], 0);
+
+    // Explicit mode=all combines both
+    let all_ov = queries::run(
+        &mut c,
+        Query { mode: ModeFilter::All, ..query(Endpoint::Overview) },
+        hash,
+        now,
+    ).unwrap();
+    assert_eq!(all_ov["total_matches"], 2);
 }

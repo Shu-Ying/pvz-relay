@@ -217,7 +217,9 @@ def main():
         stamp = output / ".translation-inputs.sha256"
         cached_font = ROOT / "local/zh-CN-font.ttf"
         if args.refresh and stamp.is_file() and stamp.read_text(encoding="ascii").strip() == signature:
-            if (output / "properties/pvz-portable.xml").is_file() and any((output / "data").glob("*.txt.local")):
+            if ((output / "properties/pvz-portable.xml").is_file()
+                    and (output / "data/zh-CN-font.ttf").is_file()
+                    and any((output / "data").glob("*.txt.local"))):
                 return
         font = cached_font if args.refresh else args.font.resolve()
         if args.refresh and not font.is_file():

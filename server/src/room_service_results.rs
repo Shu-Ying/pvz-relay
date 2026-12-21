@@ -148,6 +148,14 @@ impl RoomState {
             until: scene_until.unwrap_or_else(|| now.min(damage_until)) + RUN_RESULTS_DISPLAY,
             result: 'D',
         };
+        if self.settings.game_mode == crate::stage::GameMode::Score && !run.score_terminal_finalized {
+            run.score_terminal_finalized = true;
+            #[cfg(feature = "online-server")]
+            {
+                self.finish_speedrun_stage(now, 'D');
+                self.end_stats(now, "lose");
+            }
+        }
     }
 
     pub(super) fn result_capable_online_seats(&self) -> u8 {

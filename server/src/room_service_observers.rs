@@ -185,6 +185,7 @@ impl RoomState {
         parts: &[&str],
         now: Instant,
     ) -> Result<String, RoomError> {
+        let coop_enabled = self.effective_coop_enabled();
         let observer = self.observers[index].as_mut().expect("attached observer");
         observer.last_traffic = now;
         match parts {
@@ -209,20 +210,20 @@ impl RoomState {
                 player.ready = false;
                 self.members[target] = Some(player);
             }
-            ["COOP_CAP", "1", "2", "1"] if self.coop_enabled && observer.coop_capable && observer.coop_revision == 2 => {
+            ["COOP_CAP", "1", "2", "1"] if coop_enabled && observer.coop_capable && observer.coop_revision == 2 => {
                 return Ok("COOP_CAPABLE 1 2 1\n".into());
             }
-            ["COOP_CAP", "1", revision @ ("1" | "2")] if self.coop_enabled => {
+            ["COOP_CAP", "1", revision @ ("1" | "2")] if coop_enabled => {
                 observer.coop_capable = true;
                 observer.coop_revision = if *revision == "2" { 2 } else { 1 };
                 #[cfg(feature = "online-server")]
                 self.match_saved_partners();
                 return Ok(format!("COOP_CAPABLE 1 {revision}\n"));
             }
-            ["COOP_CAP", ..] | ["COOP_INVITE", ..] if !self.coop_enabled => {
+            ["COOP_CAP", ..] | ["COOP_INVITE", ..] if !coop_enabled => {
                 return Err("COOP_DISABLED");
             }
-            ["COOP_INVITE", target, id] if self.coop_enabled => {
+            ["COOP_INVITE", target, id] if coop_enabled => {
                 let from = observer.id;
                 let revision = observer.coop_revision;
                 let capable = observer.coop_capable;

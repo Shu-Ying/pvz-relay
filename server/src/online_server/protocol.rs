@@ -10,7 +10,7 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 36;
+pub(super) const VERSION: u32 = 37;
 
 fn default_true() -> bool {
     true
@@ -39,6 +39,8 @@ pub(crate) enum Request {
         difficulty: u8,
         #[serde(default = "default_true")]
         allow_spectate: bool,
+        #[serde(default)]
+        game_mode: u8,
         name_hex: String,
         room_password_hex: Option<String>,
         identity: String,

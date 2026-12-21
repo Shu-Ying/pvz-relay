@@ -73,7 +73,21 @@ if not exist "%uiDst%\." (
     echo Could not create the UI asset directory "%uiDst%".
     goto failure
 )
-for %%F in (main_menu_relay_grave.png) do (
+for %%F in (
+    main_menu_relay_grave.png
+    draft_panel_frame.png
+    plant_card_bg.png
+    hex_card_silver.png
+    hex_card_gold.png
+    hex_card_prismatic.png
+    hex_card_amplified.png
+    hex_card_pact.png
+    hex_pollution_tray.png
+    btn_refresh_normal.png
+    btn_refresh_amplified.png
+    btn_refresh_pact.png
+    fx_star_sparkle.png
+) do (
     if exist "%uiSrc%\%%F" (
         if /I not "%uiSrc%"=="%uiDst%" (
             copy /Y "%uiSrc%\%%F" "%uiDst%\%%F" >nul
