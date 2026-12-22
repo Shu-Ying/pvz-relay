@@ -71,8 +71,18 @@ impl AugmentSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NextRerollGuarantee {
+    #[default]
+    None = 0,
+    Amplify = 1,
+    Pact = 2,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HexSlotState {
+    pub next_reroll_guarantee: NextRerollGuarantee,
     pub frame_state: HexSlotFrameState,
     pub effective_tier: u8,
     pub promotion_steps: u8,
@@ -83,24 +93,13 @@ pub struct HexSlotState {
 impl HexSlotState {
     pub fn clean(tier: u8) -> Self {
         Self {
+            next_reroll_guarantee: Default::default(),
             frame_state: HexSlotFrameState::CleanNormal,
             effective_tier: tier.clamp(1, 3),
             promotion_steps: 0,
             pollution_id: None,
             reroll_tier: 0,
         }
-    }
-
-    pub fn encode(&self) -> String {
-        let pollution = self.pollution_id.as_deref().unwrap_or("-");
-        format!(
-            "{}:{}:{}:{}:{}",
-            self.frame_state.as_u8(),
-            self.effective_tier,
-            self.promotion_steps,
-            self.reroll_tier,
-            pollution
-        )
     }
 }
 
@@ -270,29 +269,29 @@ impl HexCorruptionConfig {
                 as usize,
             initial_slot_pollute_chance: config.float(
                 &["hex_corruption", "initialSlotPolluteChance"],
-                0.45,
+                0.35,
                 0.0,
                 1.0,
             ),
             refresh_clean_to_pollute_chance: config.float(
                 &["hex_corruption", "refreshCleanToPolluteChance"],
-                0.08,
+                0.0,
                 0.0,
                 1.0,
             ),
             amp_chance_from_clean: config.float(
                 &["hex_corruption", "ampChanceFromClean"],
-                0.04,
+                0.06,
                 0.0,
                 1.0,
             ),
             amp_chance_from_polluted: config.float(
                 &["hex_corruption", "ampChanceFromPolluted"],
-                0.015,
+                0.03,
                 0.0,
                 1.0,
             ),
-            pact_chance: config.float(&["hex_corruption", "pactChance"], 0.05, 0.0, 1.0),
+            pact_chance: config.float(&["hex_corruption", "pactChance"], 0.07, 0.0, 1.0),
             second_step_amp_chance: config.float(
                 &["hex_corruption", "secondStepAmpChance"],
                 0.04,
@@ -689,8 +688,36 @@ impl HexCorruptionConfig {
                     slot.pollution_id = Some(pid);
                 }
             }
+            if enabled {
+                slot.next_reroll_guarantee = self.preview(&slot, mode, projected_opening_sun,
+                    held_prismatic_mask, active_global_hexes, rng);
+            }
             slot
         })
+    }
+
+    fn preview<R: Rng + ?Sized>(&self, slot: &HexSlotState, mode: GameMode, sun: i32,
+        mask: u8, globals: &[&str], rng: &mut R) -> NextRerollGuarantee {
+        use HexSlotFrameState::*;
+        let (amp, pact) = match (slot.frame_state, slot.effective_tier) {
+            (CleanNormal, 1 | 2) => (self.amp_chance_from_clean, self.pact_chance),
+            (PollutedNormal, 1 | 2) => (self.amp_chance_from_polluted, self.pact_chance),
+            (AmplifiedLocked, 2) => (self.second_step_amp_chance, 0.0),
+            (PactLocked, 2) => (0.0, self.second_step_pact_chance),
+            _ => return NextRerollGuarantee::None,
+        };
+        let roll = rng.random::<f32>();
+        if roll < amp {
+            return NextRerollGuarantee::Amplify;
+        }
+        if roll < amp + pact {
+            let mut contract = self.clone();
+            contract.pact = true;
+            if !contract.eligible_pollutions(slot.effective_tier + 1, mode, sun, mask, globals).is_empty() {
+                return NextRerollGuarantee::Pact;
+            }
+        }
+        NextRerollGuarantee::None
     }
 
     /// Executes the authoritative 4-state slot transition on single-slot refresh.
@@ -717,6 +744,7 @@ impl HexCorruptionConfig {
         if !corruption_enabled {
             let clamped =
                 clamp_available_tier(slot.effective_tier, available_tiers).ok_or("INVALID")?;
+            slot.next_reroll_guarantee = NextRerollGuarantee::None;
             slot.effective_tier = clamped;
             slot.frame_state = HexSlotFrameState::CleanNormal;
             slot.pollution_id = None;
@@ -726,152 +754,52 @@ impl HexCorruptionConfig {
             return Ok((slot.effective_tier, false, false));
         }
 
-        let original = slot.clone();
+        use HexSlotFrameState::*;
         let mut contract = self.clone();
         contract.pact = true;
-        let r1: f32 = rng.random();
-        let r2: f32 = rng.random();
-        let prev_pollution = slot.pollution_id.clone();
-
-        match slot.frame_state {
-            HexSlotFrameState::CleanNormal => {
-                let next_tier = slot.effective_tier.saturating_add(1);
-                let can_promote = slot.effective_tier < 3 && can_use_tier(next_tier);
-                if can_promote && r1 < self.amp_chance_from_clean {
-                    slot.effective_tier = next_tier;
-                    slot.promotion_steps = slot.promotion_steps.saturating_add(1).min(2);
-                    slot.frame_state = HexSlotFrameState::AmplifiedLocked;
+        let target = slot.effective_tier + 1;
+        if can_use_tier(target) {
+            match slot.next_reroll_guarantee {
+                NextRerollGuarantee::Amplify if slot.frame_state != PactLocked => {
+                    just_purified = slot.frame_state == PollutedNormal;
+                    slot.frame_state = AmplifiedLocked;
                     slot.pollution_id = None;
                     just_promoted = true;
-                } else if can_promote && r1 < self.amp_chance_from_clean + self.pact_chance {
-                    slot.effective_tier = next_tier;
-                    slot.promotion_steps = slot.promotion_steps.saturating_add(1).min(2);
-                    slot.frame_state = HexSlotFrameState::PactLocked;
-                    slot.pollution_id = contract.roll_pollution(
-                        slot.effective_tier,
-                        mode,
-                        projected_opening_sun,
-                        held_prismatic_mask,
-                        active_global_hexes,
-                        None,
-                        rng,
-                    );
-                    just_promoted = true;
-                } else {
-                    let clamped = clamp_available_tier(slot.effective_tier, available_tiers)
-                        .ok_or("INVALID")?;
-                    slot.effective_tier = clamped;
-                    if r2 < self.refresh_clean_to_pollute_chance {
-                        if let Some(pid) = self.roll_pollution(
-                            slot.effective_tier,
-                            mode,
-                            projected_opening_sun,
-                            held_prismatic_mask,
-                            active_global_hexes,
-                            None,
-                            rng,
-                        ) {
-                            slot.frame_state = HexSlotFrameState::PollutedNormal;
-                            slot.pollution_id = Some(pid);
-                        }
+                }
+                NextRerollGuarantee::Pact if slot.frame_state != AmplifiedLocked => {
+                    if let Some(id) = contract.roll_pollution(target, mode, projected_opening_sun,
+                        held_prismatic_mask, active_global_hexes, None, rng) {
+                        slot.frame_state = PactLocked;
+                        slot.pollution_id = Some(id);
+                        just_promoted = true;
                     }
                 }
+                _ => {}
             }
-            HexSlotFrameState::PollutedNormal => {
-                let next_tier = slot.effective_tier.saturating_add(1);
-                let can_promote = slot.effective_tier < 3 && can_use_tier(next_tier);
-                if can_promote && r1 < self.pact_chance {
-                    slot.effective_tier = next_tier;
-                    slot.promotion_steps = slot.promotion_steps.saturating_add(1).min(2);
-                    slot.frame_state = HexSlotFrameState::PactLocked;
-                    slot.pollution_id = contract.roll_pollution(
-                        slot.effective_tier,
-                        mode,
-                        projected_opening_sun,
-                        held_prismatic_mask,
-                        active_global_hexes,
-                        None,
-                        rng,
-                    );
-                    just_promoted = true;
-                } else if can_promote && r1 < self.pact_chance + self.amp_chance_from_polluted {
-                    slot.effective_tier = next_tier;
-                    slot.promotion_steps = slot.promotion_steps.saturating_add(1).min(2);
-                    slot.frame_state = HexSlotFrameState::AmplifiedLocked;
-                    slot.pollution_id = None;
-                    just_purified = true;
-                    just_promoted = true;
-                } else {
-                    let clamped = clamp_available_tier(slot.effective_tier, available_tiers)
-                        .ok_or("INVALID")?;
-                    slot.effective_tier = clamped;
-                    slot.pollution_id = self.roll_pollution(
-                        slot.effective_tier,
-                        mode,
-                        projected_opening_sun,
-                        held_prismatic_mask,
-                        active_global_hexes,
-                        prev_pollution.as_deref(),
-                        rng,
-                    );
+        }
+        if just_promoted {
+            slot.effective_tier = target;
+            slot.promotion_steps += 1;
+        } else {
+            if !can_use_tier(slot.effective_tier) {
+                return Err("INVALID");
+            }
+            match slot.frame_state {
+                PactLocked => {
+                    if let Some(id) = contract.roll_pollution(slot.effective_tier, mode, projected_opening_sun,
+                        held_prismatic_mask, active_global_hexes, slot.pollution_id.as_deref(), rng) {
+                        slot.pollution_id = Some(id);
+                    }
                 }
-            }
-            HexSlotFrameState::AmplifiedLocked => {
-                if slot.effective_tier == 2 && can_use_tier(3) && r1 < self.second_step_amp_chance {
-                    slot.effective_tier = 3;
-                    slot.promotion_steps = slot.promotion_steps.saturating_add(1).min(2);
+                AmplifiedLocked => {}
+                _ => {
+                    slot.frame_state = CleanNormal;
                     slot.pollution_id = None;
-                    just_promoted = true;
-                } else {
-                    let clamped = clamp_available_tier(slot.effective_tier, available_tiers)
-                        .ok_or("INVALID")?;
-                    slot.effective_tier = clamped;
-                    slot.pollution_id = None;
-                }
-            }
-            HexSlotFrameState::PactLocked => {
-                if slot.effective_tier == 2 && can_use_tier(3) && r1 < self.second_step_pact_chance
-                {
-                    slot.effective_tier = 3;
-                    slot.promotion_steps = slot.promotion_steps.saturating_add(1).min(2);
-                    slot.pollution_id = contract.roll_pollution(
-                        3,
-                        mode,
-                        projected_opening_sun,
-                        held_prismatic_mask,
-                        active_global_hexes,
-                        None,
-                        rng,
-                    );
-                    just_promoted = true;
-                } else {
-                    let clamped = clamp_available_tier(slot.effective_tier, available_tiers)
-                        .ok_or("INVALID")?;
-                    slot.effective_tier = clamped;
-                    slot.pollution_id = contract.roll_pollution(
-                        slot.effective_tier,
-                        mode,
-                        projected_opening_sun,
-                        held_prismatic_mask,
-                        active_global_hexes,
-                        prev_pollution.as_deref(),
-                        rng,
-                    );
                 }
             }
         }
-
-        if slot.pollution_id.is_none() {
-            if slot.frame_state == HexSlotFrameState::PactLocked {
-                *slot = original;
-                just_promoted = false;
-                if !can_use_tier(slot.effective_tier) {
-                    return Err("INVALID");
-                }
-            } else if slot.frame_state == HexSlotFrameState::PollutedNormal {
-                slot.frame_state = HexSlotFrameState::CleanNormal;
-            }
-        }
+        slot.next_reroll_guarantee = self.preview(slot, mode, projected_opening_sun,
+            held_prismatic_mask, active_global_hexes, rng);
         if advance_reroll_tier {
             slot.reroll_tier = slot.reroll_tier.saturating_add(1);
         }
@@ -976,146 +904,72 @@ mod tests {
     }
 
     #[test]
+    fn initial_pollution_and_mutually_exclusive_previews() {
+        use NextRerollGuarantee::*;
+        let cfg = HexCorruptionConfig::from_game_config(&GameConfig::empty());
+        for mode in [GameMode::Race, GameMode::Score] {
+            for (roll, polluted) in [(0.349, true), (0.351, false)] {
+                let mut rng = FixedRng::from_f32s(&[roll; 32]);
+                for slot in cfg.roll_initial_slots(1, true, mode, 800, 0, &[], &mut rng) {
+                    assert_eq!(slot.frame_state, if polluted { HexSlotFrameState::PollutedNormal }
+                        else { HexSlotFrameState::CleanNormal });
+                }
+            }
+            for (frame, a, p) in [
+                (HexSlotFrameState::CleanNormal, 6, 7),
+                (HexSlotFrameState::PollutedNormal, 3, 7),
+                (HexSlotFrameState::AmplifiedLocked, 4, 0),
+                (HexSlotFrameState::PactLocked, 0, 5),
+            ] {
+                let mut slot = HexSlotState::clean(2);
+                slot.frame_state = frame;
+                for i in 0..100 {
+                    let mut rng = FixedRng::from_f32s(&[(i as f32 + 0.5) / 100.0]);
+                    assert_eq!(cfg.preview(&slot, mode, 800, 0, &[], &mut rng),
+                        if i < a { Amplify } else if i < a + p { Pact } else { None });
+                }
+                slot.effective_tier = 3;
+                assert_eq!(cfg.preview(&slot, mode, 800, 0, &[], &mut FixedRng::from_f32s(&[0.])), None);
+            }
+        }
+    }
+
+    #[test]
     fn four_state_slot_transitions_and_second_step_prismatic() {
         let cfg = HexCorruptionConfig::from_game_config(&GameConfig::empty());
 
-        // 1. CleanNormal (Silver) -> AmplifiedLocked (Gold, clean) -> 2nd-step AmplifiedLocked (Prismatic, clean)
-        let mut slot = HexSlotState::clean(1);
-        let mut rng = FixedRng::from_f32s(&[0.01, 0.5]); // r1 < 0.04 -> Amp
-        let (tier, purified, promoted) = cfg
-            .step_slot_refresh(
-                &mut slot,
-                true,
-                GameMode::Score,
-                200,
-                0,
-                &[],
-                [true, true, true],
-                true,
-                &mut rng,
-            )
-            .unwrap();
-        assert_eq!(tier, 2);
-        assert!(!purified);
-        assert!(promoted);
-        assert_eq!(slot.frame_state, HexSlotFrameState::AmplifiedLocked);
-        assert_eq!(slot.effective_tier, 2);
-        assert_eq!(slot.promotion_steps, 1);
-        assert!(slot.pollution_id.is_none());
-        assert_eq!(slot.reroll_tier, 1);
-
-        let mut rng2 = FixedRng::from_f32s(&[0.01, 0.5]); // r1 < 0.04 -> 2nd-step Amp
-        let (tier2, purified2, promoted2) = cfg
-            .step_slot_refresh(
-                &mut slot,
-                true,
-                GameMode::Score,
-                200,
-                0,
-                &[],
-                [true, true, true],
-                true,
-                &mut rng2,
-            )
-            .unwrap();
-        assert_eq!(tier2, 3);
-        assert!(!purified2);
-        assert!(promoted2);
-        assert_eq!(slot.frame_state, HexSlotFrameState::AmplifiedLocked);
-        assert_eq!(slot.effective_tier, 3);
-        assert_eq!(slot.promotion_steps, 2);
-        assert!(slot.pollution_id.is_none());
-        assert_eq!(slot.reroll_tier, 2);
-
-        // 2. PollutedNormal (Silver) -> Amp purification (Gold, clean, just_purified=true)
-        let mut pslot = HexSlotState {
-            frame_state: HexSlotFrameState::PollutedNormal,
-            effective_tier: 1,
-            promotion_steps: 0,
-            pollution_id: Some(CORRUPT_HP.into()),
-            reroll_tier: 0,
-        };
-        // pact_chance=0.05, amp_from_polluted=0.015 => r1=0.055 hits Amp purification!
-        let mut rng_purify = FixedRng::from_f32s(&[0.055, 0.5]);
-        let (tier_p, purified_p, promoted_p) = cfg
-            .step_slot_refresh(
-                &mut pslot,
-                true,
-                GameMode::Score,
-                200,
-                0,
-                &[],
-                [true, true, true],
-                true,
-                &mut rng_purify,
-            )
-            .unwrap();
-        assert_eq!(tier_p, 2);
-        assert!(purified_p);
-        assert!(promoted_p);
-        assert_eq!(pslot.frame_state, HexSlotFrameState::AmplifiedLocked);
-        assert!(pslot.pollution_id.is_none());
-
-        // 3. PollutedNormal (Silver) -> PactLocked (Gold, upgraded pollution) -> 2nd-step PactLocked (Prismatic, tier-3 mechanic pollution)
-        let mut pact_slot = HexSlotState {
-            frame_state: HexSlotFrameState::PollutedNormal,
-            effective_tier: 1,
-            promotion_steps: 0,
-            pollution_id: Some(CORRUPT_HP.into()),
-            reroll_tier: 0,
-        };
-        let mut rng_pact = FixedRng::from_f32s(&[0.01, 0.5, 0.0]); // r1 < 0.05 -> Pact
-        let (tier_pact, purified_pact, promoted_pact) = cfg
-            .step_slot_refresh(
-                &mut pact_slot,
-                true,
-                GameMode::Score,
-                200,
-                0,
-                &[],
-                [true, true, true],
-                false,
-                &mut rng_pact,
-            )
-            .unwrap();
-        assert_eq!(tier_pact, 2);
-        assert!(!purified_pact);
-        assert!(promoted_pact);
-        assert_eq!(pact_slot.frame_state, HexSlotFrameState::PactLocked);
-        assert_eq!(pact_slot.promotion_steps, 1);
-        assert_eq!(
-            pact_slot.reroll_tier, 0,
-            "free reroll must not bump reroll_tier"
-        );
-        assert!(pact_slot.pollution_id.is_some());
-
-        let mut rng_pact2 = FixedRng::from_f32s(&[0.01, 0.5, 0.0]); // r1 < 0.05 -> 2nd-step Pact to Prismatic
-        let (tier_pact2, _, promoted_pact2) = cfg
-            .step_slot_refresh(
-                &mut pact_slot,
-                true,
-                GameMode::Score,
-                200,
-                0,
-                &[],
-                [true, true, true],
-                true,
-                &mut rng_pact2,
-            )
-            .unwrap();
-        assert_eq!(tier_pact2, 3);
-        assert!(promoted_pact2);
-        assert_eq!(pact_slot.frame_state, HexSlotFrameState::PactLocked);
-        assert_eq!(pact_slot.promotion_steps, 2);
-        assert_eq!(pact_slot.reroll_tier, 1);
-        let pid = pact_slot.pollution_id.as_deref().unwrap();
-        assert!(
-            prismatic_bit(pid).is_some(),
-            "Prismatic pact must roll a prismatic affix, got {pid}"
-        );
-
+        assert_eq!(cfg.initial_slot_pollute_chance, 0.35);
+        assert_eq!(cfg.refresh_clean_to_pollute_chance, 0.0);
+        let mut rng = FixedRng::from_f32s(&[0.99; 100]);
+        for mut slot in cfg.roll_initial_slots(1, true, GameMode::Race, 300, 0, &[], &mut rng) {
+            assert_eq!(slot, HexSlotState::clean(1));
+            for polluted in [false, true] {
+                for next in [NextRerollGuarantee::None, NextRerollGuarantee::Amplify, NextRerollGuarantee::Pact] {
+                    slot = HexSlotState::clean(1);
+                    if polluted {
+                        slot.frame_state = HexSlotFrameState::PollutedNormal;
+                        slot.pollution_id = Some(CORRUPT_HP.into());
+                    }
+                    for step in 1..=2 {
+                        slot.next_reroll_guarantee = next;
+                        let (tier, purified, promoted) = cfg.step_slot_refresh(&mut slot, true,
+                            GameMode::Race, 300, 0, &[], [true; 3], true, &mut rng).unwrap();
+                        assert_eq!(promoted, next != NextRerollGuarantee::None);
+                        assert_eq!(tier, if promoted { step + 1 } else { 1 });
+                        assert_eq!(purified, polluted && step == 1 && next == NextRerollGuarantee::Amplify);
+                        assert_eq!(slot.pollution_id.is_some(), next == NextRerollGuarantee::Pact);
+                        assert_eq!(slot.next_reroll_guarantee, NextRerollGuarantee::None);
+                    }
+                    let before = slot.frame_state;
+                    cfg.step_slot_refresh(&mut slot, true, GameMode::Race, 300, 0, &[], [true;3], false, &mut rng).unwrap();
+                    assert_eq!(before, slot.frame_state);
+                    assert_eq!(slot.pollution_id.is_some(), next == NextRerollGuarantee::Pact);
+                }
+            }
+        }
         // 4. Higher-tier candidate exhausted -> safely clamp without promoting
         let mut clamp_slot = HexSlotState::clean(1);
+        clamp_slot.next_reroll_guarantee = NextRerollGuarantee::Amplify;
         let mut rng_clamp = FixedRng::from_f32s(&[0.01, 0.99]); // would amp to T2, but T2 unavailable!
         let (tier_c, _, promoted_c) = cfg
             .step_slot_refresh(
@@ -1236,6 +1090,7 @@ mod tests {
                 .is_empty()
         );
         let mut gold = HexSlotState {
+            next_reroll_guarantee: Default::default(),
             frame_state: HexSlotFrameState::PactLocked,
             effective_tier: 2,
             promotion_steps: 1,
@@ -1243,7 +1098,7 @@ mod tests {
             reroll_tier: 0,
         };
         c.second_step_pact_chance = 1.;
-        let before = gold.clone();
+        gold.next_reroll_guarantee = NextRerollGuarantee::Pact;
         c.step_slot_refresh(
             &mut gold,
             true,
@@ -1256,7 +1111,10 @@ mod tests {
             &mut FixedRng::from_f32s(&[0., 0.]),
         )
         .unwrap();
-        assert_eq!(gold, before);
+        assert_eq!(gold.frame_state, HexSlotFrameState::PactLocked);
+        assert_eq!(gold.effective_tier, 2);
+        assert!(gold.pollution_id.is_some());
+        assert_eq!(gold.next_reroll_guarantee, NextRerollGuarantee::None);
         c.current.stats = c.caps;
         c.current.stats[0] -= 1;
         c.current.stats[1] -= 3;

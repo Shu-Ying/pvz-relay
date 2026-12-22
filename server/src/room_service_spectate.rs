@@ -204,7 +204,7 @@ impl SpectateHub {
     }
 
     fn synchronize(&mut self, state: &RoomState) {
-        let active = if state.phase == Phase::Playing {
+        let active = if state.teammate_phase() {
             state.match_id
         } else {
             0
@@ -285,6 +285,9 @@ impl SpectateHub {
             .filter(|&value| value != 0)
             .ok_or("INVALID")?;
         let requested = target.parse::<usize>().map_err(|_| "SEAT")?;
+        if state.phase == Phase::Prep && seat > super::super::PLAYER_SEATS {
+            return Err("SEAT");
+        }
         let source = super::super::spectate_source(seat - 1, requested)?;
         let target = source.and_then(|index| {
             let member = state.members.get(index)?.as_ref()?;
@@ -612,6 +615,22 @@ impl SpectateHub {
         }
         progressed
     }
+}
+
+#[test]
+fn prep_primary_watch_requests_uploads() {
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    state.settings.game_mode = crate::room_service::GameMode::Score;
+    state.phase = Phase::Prep;
+    let mut hub = SpectateHub::new();
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let socket = UdpSocket::bind((ip, 0)).unwrap();
+    hub.command(&mut state, 3, ip, &["SPECTATE", "4", "1", "0", "1"], now).unwrap();
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", "1", "3", "1"], now).unwrap();
+    let mut heartbeat = vec![HEARTBEAT];
+    heartbeat.extend(hub.members[0].as_ref().unwrap().token);
+    hub.lan_sender(&heartbeat, socket.local_addr().unwrap(), now);
+    assert!(hub.demanded(2, now));
 }
 
 #[test]

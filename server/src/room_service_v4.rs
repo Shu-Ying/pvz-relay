@@ -244,7 +244,7 @@ fn append_augment_slot_line(
     }
     write!(reply, " SLOTS {}", slot.source.as_u8()).expect("string writer");
     for slot_state in &draft.slots {
-        write!(reply, " {}", slot_state.encode()).expect("string writer");
+        crate::room_wire::append_draft_slot(reply, slot_state);
     }
     reply.push('\n');
 }
@@ -693,14 +693,7 @@ impl RoomState {
         let config = self.game_config.clone();
         let mut hex_cfg = self.corruption_config();
         hex_cfg.current=hex_cfg.resolve(&self.member(seat).personal_corruptions);
-        hex_cfg.peers=self.members.iter().enumerate().filter_map(|(idx,m)|{
-            let m=m.as_ref()?;
-            if idx+1==seat || !m.online(){return None}
-            let mut e=hex_cfg.resolve(&m.personal_corruptions);
-            let space=(self.projected_opening_sun(idx+1)-hex_cfg.min_opening_sun).max(0);
-            e.stats[5]=e.stats[5].max(hex_cfg.caps[5]-space);
-            Some(e)
-        }).collect();
+        hex_cfg.peers = self.preview_peers(seat, &hex_cfg);
         let game_mode = self.settings.game_mode;
         let stage_index = self.run.as_ref().ok_or("STARTED")?.stage_index;
         let corruption_enabled = hex_cfg.is_enabled(game_mode, stage_index);
@@ -1055,12 +1048,12 @@ impl RoomState {
             let (level, experience) = progress.level_and_experience(difficulty);
             write!(reply, " {} {level} {experience}", self.used_mower_rows).expect("string writer");
             let gift_seats = self.combat.as_ref()
-                .filter(|_| self.phase == Phase::Playing)
+                .filter(|_| self.teammate_phase())
                 .map_or(0, crate::room::Room::card_gift_seats);
             write!(reply, " {gift_seats}").expect("string writer");
             if !is_partner {
                 reply.push_str(" RESULTS ANIM");
-                if self.phase == Phase::Playing {
+                if self.teammate_phase() {
                     let mower_rows = self.mowing_seats.iter().enumerate().fold(0u8, |rows, (slot, owner)| {
                         if *owner == Some(seat) { rows | (1 << slot) } else { rows }
                     });
@@ -1247,7 +1240,7 @@ impl RoomState {
             self.append_results(seat, defeat_scene, now, &mut reply);
         }
         if let Some(combat) = &mut self.combat {
-            if self.phase == Phase::Playing {
+            if matches!(self.phase, Phase::Playing | Phase::Prep) {
                 append_deliveries(combat, seat, &mut reply, CombatWire::Room);
             }
             let roster: String = self

@@ -16,10 +16,10 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 41 room_id host_secret key identity avatar name_hex [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。 |
-| 新成员 | `JOIN 41 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 41 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位。 |
-| 观战 | `WATCH 41 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。观战者不参与开局交集；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 42 room_id host_secret key identity avatar name_hex [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。 |
+| 新成员 | `JOIN 42 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 42 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位。 |
+| 观战 | `WATCH 42 room_id key identity avatar name_hex password_hex [ext=f0,f1,...]`。观战者不参与开局交集；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
 服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_plants/explorer/` 下所有文件计算 FNV-1a 64 位指纹。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6，使用普僵占位。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
@@ -110,7 +110,7 @@
 
 `flags` 的 bit 16–29 是 14 位 `subtypeState`。对 `kind == 33`，其 bit 0 为熄火标记（0 亮、1 灭），bit 1–2 为已丢次数（0–3），其余位必须为 0。接力只保留亮灭及次数，新草坪重算行进距离。缺少槽位 6、子状态大于 7 或携带防具时拒绝投递。
 
-房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [SLOTS type1 gauge_bp1 age1 type2 gauge_bp2 age2] [REACTIONS shock_stun shock_vuln shock_cd superconduct_cd overload_cd electrocorrode_cd frost_poison_cd pyro_cd pyro_ticks pyro_carry pyro_source pyro_owner [shock_internal_cd]] [WARD ice fire poison shock] [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]] [CHARM 1 relay_direction charm_owner_seat special_phase body_max hypno_health_percent hypno_damage_percent [helm_max extra_max shield_max relay_armor]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 3 表示雪橇队员已下车，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 38，公网协议版本为 36。可选尾部 `CHARM` 段用于转化（魅惑）态单位的双向跨座位接力：`relay_direction` 中 `0` 表示下游（`seat + 1`）、`1` 表示上游（`seat - 1`，跳过断线/离场空位，1 号位安全离场不判负），`charm_owner_seat` 为触发转化的原座位号（非转化态为 `-1`），`special_phase` 为矿工等单位的地表行走阶段（`1` 表带镐地表行走、`2` 表无镐地表行走，跨座位后不重新掘地）。下车后的雪橇队员以单个步行单位到达。被转化的雪人可以向上游接力。魅惑接力同时保留本体生命上限、催眠时记录的生命和伤害加成，以及防具上限。`relay_armor` 为 `1` 时保留致命接力提供的铁桶。转化态单位在兜底位向左离场时不触发小推车与判负，也不计入清场阻塞或敌方海克斯。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
+房间战斗命令使用 `M match_id BREACH id kind row body helmet chill 0 0 shield_hp flags ELEMENT type state gauge_bp ticks decay_ticks poison_extended_ticks dot_remaining_scaled trigger_plant owner dot_rate_scaled dot_carry_scaled frostbite corrosion_ticks mist_slow_ticks [SLOTS type1 gauge_bp1 age1 type2 gauge_bp2 age2] [REACTIONS shock_stun shock_vuln shock_cd superconduct_cd overload_cd electrocorrode_cd frost_poison_cd pyro_cd pyro_ticks pyro_carry pyro_source pyro_owner [shock_internal_cd]] [WARD ice fire poison shock] [ARMOR helm_type extra_helm_type extra_helm_hp shield_type is_enraged [armor_xp [HEX body_max helm_max extra_max shield_max initial_points initial_max age barrier_triggered barrier_hp barrier_ticks lethal_buffed repair_ticks]]] [CHARM 1 relay_direction charm_owner_seat special_phase body_max hypno_health_percent hypno_damage_percent [helm_max extra_max shield_max relay_armor]]`。投递使用 `ZOMBIE source id`，其后字段从 `kind` 起与请求一致。两个保留字段固定为 `0`。`flags` 的 bit 0 表示持有道具，bit 1 表示撑杆已跳杆，bit 2 表示气球已落，bit 3 表示雪橇队员已下车，bit 8–15 表示空投罐僵尸剩余加速帧数（0–200）。局域网握手版本为 42，公网协议版本为 40。可选尾部 `CHARM` 段用于转化（魅惑）态单位的双向跨座位接力：`relay_direction` 中 `0` 表示下游（`seat + 1`）、`1` 表示上游（`seat - 1`，跳过断线/离场空位，1 号位安全离场不判负），`charm_owner_seat` 为触发转化的原座位号（非转化态为 `-1`），`special_phase` 为矿工等单位的地表行走阶段（`1` 表带镐地表行走、`2` 表无镐地表行走，跨座位后不重新掘地）。下车后的雪橇队员以单个步行单位到达。被转化的雪人可以向上游接力。魅惑接力同时保留本体生命上限、催眠时记录的生命和伤害加成，以及防具上限。`relay_armor` 为 `1` 时保留致命接力提供的铁桶。转化态单位在兜底位向左离场时不触发小推车与判负，也不计入清场阻塞或敌方海克斯。当前客户端始终发送 `ELEMENT` 和 `ARMOR`；基础字段中的 `helmet` 和 `shield_hp` 分别携带内层头盔和正面护盾当前生命值。空槽的类型和生命值均为 `0`。`armor_xp` 是初始防具附加 XP，防具损毁后仍保留，省略时为 0。只有普通僵尸和鸭子救生圈僵尸可获得该加成，基础均为 10 XP。路障与报纸各加 10，铁桶与铁门各加 30，橄榄球头盔加 40。直接击杀通过 `KILL` 上报该值，跨草坪元素击杀通过接力回执取值，扩散毒杀通过 `POISONKILL` 上报子目标的值。`is_enraged` 使用 `0/1`。解析器仍接受省略 `ARMOR` 的载荷，并从僵尸种类恢复默认防具。固定座位调试的 V3 可在原有完整尾部字段后追加可选 `ARMOR` 段。房间接力在有生效词条时于 `armor_xp` 之后追加 `HEX`。该段保留本体、防具上限、生成时的点数及总生命上限，以及纳米修补计时和应急力场的已触发状态、剩余护盾和时长。`age` 为不屈行军的累计在场帧数，600 帧为一层，最多 4800 帧。`lethal_buffed` 标记已获得永久接力移速。应急力场状态与致命接力标记使用 `0/1`，时长以战斗逻辑帧计。接力效果只在接收端首次应用该投递时触发。
 
 - `SLOTS` 在任一元素槽有蓄积时传递两个槽位。槽位类型 0–4 依次表示无、冰、火、毒、雷。槽值以万分点表示，取值 1–9999。`age` 是距上次有效涨槽经过的游戏刻，跨草坪后按接收端时钟继续计算衰减。空槽的三个字段均为 0。
 - `BLINDBOX 1 shell_hp sun_egg real_kind real_helm real_extra_helm real_shield real_body_max` 携带壳的剩余生命值和真身信息。`real_body_max` 为正数时，真身破壳后沿用该本体生命上限。为 `0` 时，由破壳所在座位按关卡人数和敌方海克斯计算。真身的防具和其余海克斯状态在破壳时初始化。
@@ -166,7 +166,7 @@
 
 ### 普通观战 v37
 
-公网主协议 39、LAN 握手 41、普通观战快照 37 均要求同版本。独立观战与队友互看共用完整帧。合作画面、开场、控制版本分别仍为 9、10、1。
+公网主协议 40、LAN 握手 42、普通观战快照 37 均要求同版本。独立观战与队友互看共用完整帧。合作画面、开场、控制版本分别仍为 9、10、1。
 
 - 原帧以 `0x25` 开始，含版本字节最多 32768 B。仅当压缩流加 4 B 严格小于原帧时使用 `0xA5 | codec_id:u8=1 | raw_len:u16 LE | zlib流`，压缩级别为 Z_BEST_SPEED。解压长度必须等于声明值，内部仍含原帧版本。
 - 固定头音频计数后依次追加小端 `frame_seq:u32` 与 `capture_ms:u32`，分别为从 1 开始的产出序号和采集端单调毫秒低 32 位。LAN 在同一订阅中并行重组最新序号及前一序号，完成后淘汰已交付及更早的分片。
@@ -210,7 +210,7 @@ V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIF
 
 ## 公网 v33 云存档与观战控制
 
-仅适用于公网 /game。局域网握手为 41。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
+仅适用于公网 /game。局域网握手为 42。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
 
 ### WebSocket JSON
 
@@ -313,7 +313,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 
 ## 公网 v34 QQ 头像与热发公告
 
-仅适用于公网 `/game` 及 `/avatar/*`。局域网握手版本为 41（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；公网主协议版本为 `38`（`Request::Create` 与 `HostedListing` 含 `game_mode`，`SYNC` 含 `GAME_MODE 0|1`、`STAGE_SUN <match_id> <sun> <t0> <t1> <t2> <free_rerolls>`、`PERSONAL_CORRUPTIONS`（最后经济惩罚位为 `supply_shortage_penalty`）、`SCORE_LEDGER`（过关 5 步账本）与 `AUGMENT ... SLOTS ...`，单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL` 支持 `精打细算` 免费额度不涨价）；观战快照载荷版本维持 `37`。
+仅适用于公网 `/game` 及 `/avatar/*`。局域网握手版本为 42（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；公网主协议版本为 `38`（`Request::Create` 与 `HostedListing` 含 `game_mode`，`SYNC` 含 `GAME_MODE 0|1`、`STAGE_SUN <match_id> <sun> <t0> <t1> <t2> <free_rerolls>`、`PERSONAL_CORRUPTIONS`（最后经济惩罚位为 `supply_shortage_penalty`）、`SCORE_LEDGER`（过关 5 步账本）与 `AUGMENT ... SLOTS ...`，单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL` 支持 `精打细算` 免费额度不涨价）；观战快照载荷版本维持 `37`。
 
 - **健康检查**。公网 v36 的 `GET /health` 返回 `cloud_save_enabled`、`profile_sync_enabled`、`qq_avatar_enabled` 和 `speedrun_leaderboard_enabled`。客户端健康检查操作码 `4` 在延迟、版本、口令、观战之后依次返回这四个 0/1 能力位，缺失的能力默认关闭。操作码 `0` 不变。
 - **服务端配置**（`deploy/pvz-relay-server.json` 与环境变量，环境变量优先）：
@@ -336,13 +336,13 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 ## 公网 v38 / LAN v40 计分模式（Score Mode）扩展
 
 - **四步准备流转（`Phase::Prep` = `'R'`）**：计分模式全员在 `Choosing ('C')` 完成 `PICK` 后单向进入 `Prep ('R')`（不可再 `UNPICK`）。客户端发 `PREP_READY match_id` / `PREP_UNREADY match_id` 切换布防就绪；`SYNC` 下发 `PREP match_id ready_count total_count self_ready ready_mask`。全员就绪后进入 `Playing ('P')` 并开始纯战斗计时。
-- **选卡与四幕经济闭环**：P1 开局 `600` 阳光（`allowStageMutators: false` 时跳过全部 12 项关卡变体，5 选 4 不重复标准地形，P1–P3 剔除蹦极），`P1=300/8波`、`P2=440/10波`、`P3=600/12波` 严格等价值守恒；单槽刷新在持有 `score_frugal_reroll`（`free_reroll_charges > 0`）时消耗 `1` 次免费额度、扣 `0` 金币 `0` 阳光且不推进刷新档位。
-- **P1–P3 圆圈催波与 60s 无封顶倍率胶囊**：上行 `M match_id RUSH_WAVE seq wave progress_bp`，服务端回复 `RUSHED seq sun_grant mult_bp duration_ms temp_csv`（基础 `+150` 阳光与 `30` 价值临时怪，持有 `score_rush_horn` 额外 `+75` 阳光且每档倍率 `+0.25x`）；`SYNC` 同步 `RUSH_STATE match_id mult_bp capsule_count [mult_bp:rem_ms ...]`。催波追加的临时僵尸通过 `BREACH`/`ZOMBIE` 的 `flags` bit 7（`0x80`，`no_sun_drop`）跨座透传：本席击杀 `0 bp`，跨座后被下游击杀按 `50%`（`cost * 50 bp`）计入蓄水池。
+- **选卡与四幕经济闭环**：P1 开局 `800` 阳光（`allowStageMutators: false` 时跳过全部 12 项关卡变体，5 选 4 不重复标准地形，P1–P3 剔除蹦极），`P1=300/8波`、`P2=440/10波`、`P3=600/12波` 严格等价值守恒；单槽刷新在持有 `score_frugal_reroll`（`free_reroll_charges > 0`）时消耗 `1` 次免费额度、扣 `0` 金币 `0` 阳光且不推进刷新档位。
+- **P1–P3 圆圈催波与 15s 无封顶倍率胶囊**：上行 `M match_id RUSH_WAVE seq wave progress_bp`，服务端回复 `RUSHED seq sun_grant mult_bp duration_ms temp_csv`（基础 `+150` 阳光与 `30` 价值临时怪，持有 `score_rush_horn` 额外 `+75` 阳光且每档倍率 `+0.25x`）；`SYNC` 同步 `RUSH_STATE match_id mult_bp capsule_count [mult_bp:rem_ms ...]`。催波追加的临时僵尸通过 `BREACH`/`ZOMBIE` 的 `flags` bit 7（`0x80`，`no_sun_drop`）跨座透传：本席击杀 `0 bp`，跨座后被下游击杀按 `50%`（`cost * 50 bp`）计入蓄水池。
 - **击杀/敛财/跨座魅惑/五步转场与 64 位积分**：上行 `M match_id SCORE_KILL seq value_bp`（`1` 价值 = `100 bp`，雪橇单员 `150 bp`，单点基础分 `50`，回复 `SCORED_KILL seq`）、`M match_id SCORE_HOARD seq hundreds`（回复 `SCORED_HOARD seq`）、`M match_id RECYCLE stage_index plant_refund_sun remaining_sun`（`stage_index` 为 1-based `1..=4`，P1–P3 触发五步转场账本 `wallet_carryover → interest_sun → plant_refund_sun → transition_supply_sun → reserve_sun` 并在 `StageClear` 期下发 `SCORE_LEDGER match_id wallet interest refund supply reserve total`；P4 通关按剩余阳光 `×1` 折算、存活植物 `0` 分，回复 `OK`）；`M match_id CHARMKILLXP seq target_seat stage_index kind armor_xp [value_bp]` 支持计分模式 `1.5×` 跨座魅惑回传。`SYNC` 下发 `SCORE match_id team_public normalized_rank raw_team_total seat_score ...` 与过关下幕预揭晓 `NEXT_STAGE match_id map_id mutator_id`。
 - **P4 限时 150 秒混合无限尸潮**：`SYNC` 下发 `ENDLESS match_id seed_u64 remaining_ms`，双端以确定性 `SplitMix64(seed, batch_seq)` 同步批次生成；客户端每次本地触发新批上报 `M match_id ENDLESS_BATCH batch_seq`（回复 `OK`），服务端按暂停感知倒计时归零结单。
 - **统计隔离与双模式排行榜上报**：`stats.db` 的计分模式局写入 `mode = "score_roguelike"`，查询接口默认聚合竞速模式并支持 `?mode=race|score|all`。`/internal/pvz/speedrun/submit` 顶层扩展 `mode`（`"race"|"score"`）、`result`（`"victory"|"defeat"`）、`reached_stage`、`normalized_rank_score`、`raw_team_total_score`、`team_public_score`、`stages`，各 `participants[]` 增加 `seat_score` 与 `personal_corruptions`；计分模式破防团灭延后至 `DefeatPending -> Terminal` 冻结并正常上榜。
 
-## 公网 v39 / LAN v41 全队契约
+## 全队契约（自公网 v39 / LAN v41 引入）
 
 本版要求同版本握手。普通观战仍为 v37，单帧上限 32,768 B。
 
@@ -351,3 +351,11 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 - 计分彩色机制位 0 至 5 依次为 damage_cap、unyielding_march、nano_repair、gargantuar_ally_throw、lethal_relay、steel_reinforcement。独狼排除位 4。竞速污染三档均为数值，投票仍使用原 19 项 ID。
 - 计分模式在 ARMOR 的 is_enraged 与 armor_xp 之间增加 VALUE initial_score_bp，传递初始身价（0–15000），不从新增或损毁的防具反推。
 - 白银投票过滤后不足两项时跳过该节点，ENEMY_HEX_NODE match_id 0 0 清除等待状态。
+
+## 公网 v40 / LAN v42 单槽刷新预告
+
+选卡槽编码为 `frame:tier:steps:reroll:pollution:next`，末字段依次以 0、1、2 表示无预告、必增幅、必契约。黄金锁定槽同类预告表示必升彩。普通槽无预告刷新洗净，契约池耗尽时回退同阶，已有锁定保留。观战 v37 和合作帧不变。
+
+计分 P1 和竞速第 3 关起，初始每槽 35% 尝试生成普通污染。白银和黄金的洁净槽按 6% / 7%、污染槽按 3% / 7% 互斥预告增幅或契约。黄金增幅锁定与契约锁定分别有 4% 和 5% 预告升彩。彩色无预告。契约预告和兑现分别按目标品质检查全队池。
+
+计分幕索引在服务端从 0 开始，催波请求的 wave 从 1 开始。P1 常规与临时怪池均禁止矿工、气球、红眼，橄榄球与白眼默认从第 4、6 波解锁。蓄阳按 sunValueDropThresholdsByStage 的幕号（1 至 4）读取逐颗价值，末项重复，缺省或空数组回退 10。跨幕保留 bp，仅在开战后下一笔正收益入账时结算。

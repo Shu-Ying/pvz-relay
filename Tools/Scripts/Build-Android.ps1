@@ -6,7 +6,7 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $releaseVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
 $resourceDir = Join-Path $root 'local\zh-CN'
 & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir
-$requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
+$requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml', 'data/zh-CN-font.ttf')
 if ($IncludeHdTextures) { $requiredResources += 'hd.pak' }
 foreach ($relativePath in $requiredResources) {
     $resource = Join-Path $resourceDir $relativePath
@@ -89,9 +89,10 @@ try {
     if ($null -eq $asset -or $asset.Length -eq 0) {
         throw "The Android APK is missing its bundled game resources: $apk"
     }
-    foreach ($name in @('main_menu_relay_grave', 'draft_panel_frame', 'plant_card_bg', 'hex_card_silver',
+    foreach ($name in @('main_menu_relay_grave', 'draft_panel_frame', 'draft_stat_panel_ally', 'draft_stat_panel_zombie', 'plant_card_bg', 'hex_card_silver',
             'hex_card_gold', 'hex_card_prismatic', 'hex_card_amplified', 'hex_card_pact', 'hex_pollution_tray',
-            'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle')) {
+            'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle',
+            'hud_tomb_dock', 'hud_stage_clear_tomb', 'hud_tomb_tab', 'hud_tomb_capsule', 'hud_tomb_crest', 'hud_tomb_panel', 'hud_rush_medallion')) {
         $ui = $package.GetEntry("assets/ui/$name.png")
         if ($null -eq $ui -or $ui.Length -eq 0) {
             throw "The Android APK is missing UI asset: assets/ui/$name.png"

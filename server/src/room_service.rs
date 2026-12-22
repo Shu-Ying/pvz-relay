@@ -57,7 +57,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "41";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "42";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -726,6 +726,17 @@ impl LightningNightSettings {
 }
 
 impl RoomState {
+    fn preview_peers(&self, seat: usize, hex_cfg: &HexCorruptionConfig) -> Vec<crate::hex_corruption::Effective> {
+        self.members.iter().enumerate().filter_map(|(idx,m)|{
+            let m=m.as_ref()?;
+            if idx+1==seat || !m.online(){return None}
+            let mut e=hex_cfg.resolve(&m.personal_corruptions);
+            let space=(self.projected_opening_sun(idx+1)-hex_cfg.min_opening_sun).max(0);
+            e.stats[5]=e.stats[5].max(hex_cfg.caps[5]-space);
+            Some(e)
+        }).collect()
+    }
+
     fn corruption_config(&self)->HexCorruptionConfig {
         let mut cfg=HexCorruptionConfig::from_game_config(&self.game_config);
         if let Some(run)=&self.run {
@@ -1435,7 +1446,10 @@ impl RoomState {
                     return Ok(reply);
                 }
                 self.require_match(id)?;
-                if !matches!(
+                let score = self.settings.game_mode == GameMode::Score;
+                let prep = score && self.phase == Phase::Prep;
+                let prep_gift = prep && matches!(combat.first(), Some(&("GIFT" | "GIFTCARD" | "GIFTCARDHEX" | "CARDREADY" | "ACKS" | "ACKR")));
+                if !prep_gift && !matches!(
                     self.phase,
                     Phase::Playing
                         | Phase::Finished {
@@ -1586,6 +1600,7 @@ impl RoomState {
                     let temp_spawns = crate::score_mode::generate_rush_temp_zombies(
                         seed,
                         sequence,
+                        wave,
                         stage_index,
                         map,
                         mutator.as_deref(),
@@ -1956,6 +1971,12 @@ impl RoomState {
                 let extensions = self.run.as_ref().map_or(&[][..], |run| run.extensions.as_slice());
                 let combat_room = self.combat.as_mut().expect("active match");
                 let reply = match combat {
+                    ["GIFT", sequence, to] if score => {
+                        let id = GiftId { seat, sequence: sequence.parse().map_err(|_| "INVALID")? };
+                        let to = to.parse().map_err(|_| "INVALID")?;
+                        let result = if combat_room.gift_sun_phase(id, to, now, prep).is_ok() { "GIFTED" } else { "REJECT" };
+                        format!("{result} {}\n", id.sequence)
+                    }
                     ["CARDREADY", "HEX"] => {
                         combat_room.allow_card_hex(seat).map_err(|_| "SEAT")?;
                         "OK\n".into()
@@ -1976,7 +1997,7 @@ impl RoomState {
                             chosen: Some(chosen.parse().map_err(|_| "INVALID")?),
                             rebate: rebate.parse().map_err(|_| "INVALID")?,
                         };
-                        let response = if card.target().is_some_and(|target| allowed_seed(extensions, target)) && combat_room.gift_card(id, to.parse().map_err(|_| "INVALID")?, card).is_ok() { "GIFTED" } else { "REJECT" };
+                        let response = if card.target().is_some_and(|target| allowed_seed(extensions, target)) && combat_room.gift_card_phase(id, to.parse().map_err(|_| "INVALID")?, card, prep.then_some(now), score).is_ok() { "GIFTED" } else { "REJECT" };
                         format!("{response} {}\n", id.sequence)
                     }
                     ["GIFTCARD", sequence, to, seed, imitater, cost]
@@ -2005,7 +2026,7 @@ impl RoomState {
                             rebate: 0,
                         };
                         let id = GiftId { seat, sequence };
-                        if card.target().is_some_and(|target| allowed_seed(extensions, target)) && combat_room.gift_card(id, to, card).is_ok() {
+                        if card.target().is_some_and(|target| allowed_seed(extensions, target)) && combat_room.gift_card_phase(id, to, card, prep.then_some(now), score).is_ok() {
                             format!("GIFTED {sequence}\n")
                         } else {
                             format!("REJECT {sequence}\n")
@@ -2234,14 +2255,17 @@ impl RoomState {
         }
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-        let (stages, score_plans) = if self.settings.game_mode == GameMode::Score {
+        let score_seed = (self.settings.game_mode == GameMode::Score).then(rand::random::<u64>);
+        let (stages, score_plans) = if let Some(seed) = score_seed {
+            // Reproduce the four plans from the opening wave seed without consuming wave RNG.
+            let mut terrain_rng = StdRng::seed_from_u64(seed ^ 0x5445_5252_4149_4e53);
             let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
             let snow_allow_fog = self.game_config.boolean(&["stage_mutators", SNOW_SKATING, "allowFog"], false);
             let plans = crate::score_mode::build_score_stage_plans(
                 &self.stage_mutator_registry,
                 snow_allow_fog,
                 &score_cfg,
-                &mut rng,
+                &mut terrain_rng,
             );
             let cfgs = crate::score_mode::build_score_stage_configs(&plans);
             (cfgs, plans)
@@ -2302,7 +2326,7 @@ impl RoomState {
             fresh.stats_match_id = self.stats.as_ref().map(|s| s.id);
         }
         self.run = Some(fresh);
-        self.prepare_stage(now, true, rand::random());
+        self.prepare_stage(now, true, score_seed.unwrap_or_else(rand::random));
         Ok(())
     }
 
@@ -2556,6 +2580,7 @@ impl RoomState {
                 }
             })
             .collect();
+        let peers: Vec<_> = (1..=self.members.len()).map(|seat| self.preview_peers(seat, &hex_cfg)).collect();
         let game_config = self.game_config.clone();
         for (index, slot) in self.members.iter_mut().enumerate() {
             if let Some(member) = slot {
@@ -2674,6 +2699,7 @@ impl RoomState {
                     hex_cfg.clamp_opening_sun(base_sun.saturating_add(carried_reserve_sun), &member.personal_corruptions)
                 };
                 hex_cfg.current = hex_cfg.resolve(&member.personal_corruptions);
+                hex_cfg.peers.clone_from(&peers[index]);
                 let held_mask = hex_cfg.current.mask;
                 let mut push_slot = |tier: u8, source: AugmentSource, rng: &mut rand::rngs::ThreadRng| {
                     let slots = hex_cfg.roll_initial_slots(
@@ -2859,6 +2885,10 @@ impl RoomState {
         {
             if let Some(run) = &mut self.run {
                 run.stage_participants = self.members.iter().flatten().count().max(1);
+                // Prep time must never shorten the first combat interval.
+                if run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT) {
+                    run.lightning_remaining = self.lightning_night.next_interval();
+                }
                 run.last_lightning_tick = Some(now);
                 run.last_score_tick = Some(now);
             }
@@ -3105,10 +3135,7 @@ impl RoomState {
             return;
         }
         for member in self.members.iter_mut().flatten() {
-            for capsule in &mut member.rush_capsules {
-                capsule.remaining_ms = capsule.remaining_ms.saturating_sub(elapsed_ms);
-            }
-            member.rush_capsules.retain(|c| c.remaining_ms > 0);
+            crate::score_mode::tick_capsules(&mut member.rush_capsules, elapsed_ms);
         }
         let endless_finished = if let Some(run) = &mut self.run
             && run.stage_index == 3
@@ -3486,11 +3513,16 @@ impl RoomState {
         self.members.iter().all(Option::is_none)
     }
 
+    fn teammate_phase(&self) -> bool {
+        self.phase == Phase::Playing || (self.settings.game_mode == GameMode::Score && self.phase == Phase::Prep)
+    }
+
     #[cfg(feature = "online-server")]
     pub(crate) fn spectate_attendance(&self) -> Option<(u64, [Option<u64>; VIEWER_SEATS])> {
-        (self.phase == Phase::Playing).then(|| {
+        self.teammate_phase().then(|| {
             let players = std::array::from_fn(|index| {
                 self.viewer_member(index)
+                    .filter(|_| self.phase != Phase::Prep || index < PLAYER_SEATS)
                     .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(&m.extensions, &r.extensions, (PLAYER_SEATS..PARTNER_VIEWER_OFFSET).contains(&index))))
                     .and_then(|member| member.connection)
             });

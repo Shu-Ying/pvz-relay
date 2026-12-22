@@ -103,7 +103,7 @@ pub struct ScoreModeConfig {
     pub stage_value_budgets: [u32; 3],
     pub stage_wave_counts: [u32; 3],
     pub bp_per_value: i64,
-    pub sun_drop_threshold_bp: i64,
+    pub p1_heavy_waves: [u32; 2],
     pub sun_drop_amount: i32,
     pub p4_sustain_bp_percent: u32,
     pub base_score_per_value: i64,
@@ -147,7 +147,7 @@ impl Default for ScoreModeConfig {
     fn default() -> Self {
         Self {
             allow_stage_mutators: false,
-            opening_sun: 600,
+            opening_sun: 800,
             transition_base_supply_sun: 400,
             min_transition_supply_sun: 100,
             stage_seed_slots: [8, 9, 10, 10],
@@ -156,7 +156,7 @@ impl Default for ScoreModeConfig {
             stage_value_budgets: [300, 440, 600],
             stage_wave_counts: [8, 10, 12],
             bp_per_value: 100,
-            sun_drop_threshold_bp: 1000,
+            p1_heavy_waves: [4, 6],
             sun_drop_amount: 50,
             p4_sustain_bp_percent: 25,
             base_score_per_value: 50,
@@ -177,7 +177,7 @@ impl Default for ScoreModeConfig {
             rush_unlock_ms: 8_000,
             rush_fast_unlock_ms: 2_000,
             rush_window_ms: 16_000,
-            rush_capsule_duration_ms: 60_000,
+            rush_capsule_duration_ms: 15_000,
             rush_bonus_sun: 150,
             rush_temp_wave_value: 30,
             rush_breach_rescue_bp_percent: 50,
@@ -200,6 +200,16 @@ impl Default for ScoreModeConfig {
 }
 
 impl ScoreModeConfig {
+    fn allowed_spawn(&self, stage: usize, wave: u32, kind: u32) -> bool {
+        match kind {
+            ZOMBIE_BUNGEE => stage >= 3,
+            ZOMBIE_BALLOON | ZOMBIE_DIGGER | ZOMBIE_REDEYE_GARGANTUAR => stage > 0,
+            ZOMBIE_FOOTBALL => stage > 0 || wave >= self.p1_heavy_waves[0],
+            ZOMBIE_GARGANTUAR => stage > 0 || wave >= self.p1_heavy_waves[1],
+            _ => true,
+        }
+    }
+
     pub fn from_game_config(config: &GameConfig) -> Self {
         let mut out = Self::default();
         out.allow_stage_mutators = config.boolean(&["score_mode", "allowStageMutators"], out.allow_stage_mutators);
@@ -223,7 +233,10 @@ impl ScoreModeConfig {
                 config.int(&["score_mode", "stageWaveCounts", &k], out.stage_wave_counts[i] as i32, 1, 20) as u32;
         }
         out.bp_per_value = i64::from(config.int(&["score_mode", "bpPerValue"], out.bp_per_value as i32, 10, 1000));
-        out.sun_drop_threshold_bp = i64::from(config.int(&["score_mode", "sunDropThresholdBp"], out.sun_drop_threshold_bp as i32, 100, 10_000));
+        out.p1_heavy_waves = [
+            config.int(&["score_mode", "p1FootballMinWave"], 4, 4, 8) as u32,
+            config.int(&["score_mode", "p1GargantuarMinWave"], 6, 6, 8) as u32,
+        ];
         out.sun_drop_amount = config.int(&["score_mode", "sunDropAmount"], out.sun_drop_amount, 5, 500);
         out.p4_sustain_bp_percent = config.int(&["score_mode", "p4SustainBpPercent"], out.p4_sustain_bp_percent as i32, 0, 100) as u32;
         out.base_score_per_value = i64::from(config.int(&["score_mode", "baseScorePerValue"], out.base_score_per_value as i32, 1, 10_000));
@@ -416,7 +429,9 @@ const ALL_MAPS: [StageMap; 5] = [
 fn mutator_allowed_on_map(id: &str, map: StageMap, snow_allow_fog: bool) -> bool {
     match id {
         WATERWAY_TRACKS => map == StageMap::Day,
-        FULL_POOL => matches!(map, StageMap::Pool | StageMap::Fog),
+        // Forced backgrounds must agree with the pre-rolled terrain.
+        FULL_POOL => map == StageMap::Pool,
+        COLUMN_LIKE_YOU_SEE_EM => map == StageMap::Roof,
         LIGHTNING_NIGHT => map != StageMap::Fog,
         SNOW_SKATING => snow_skating_map_allowed(map, snow_allow_fog),
         _ => true,
@@ -431,9 +446,11 @@ pub fn build_score_stage_plans(
     cfg: &ScoreModeConfig,
     rng: &mut impl Rng,
 ) -> Vec<ScoreStagePlan> {
-    let mut maps = ALL_MAPS.to_vec();
-    for i in (1..maps.len()).rev() {
-        let j = rng.random_range(0..=i);
+    // Reserve one front yard for P1, then shuffle only the four remaining maps.
+    let mut maps = ALL_MAPS;
+    maps.swap(0, rng.random_range(0..=1));
+    for i in (2..maps.len()).rev() {
+        let j = rng.random_range(1..=i);
         maps.swap(i, j);
     }
     let chosen_maps = &maps[..SCORE_STAGE_COUNT];
@@ -446,7 +463,7 @@ pub fn build_score_stage_plans(
 
     let mut used_mutators = HashSet::new();
     let mut plans = Vec::with_capacity(SCORE_STAGE_COUNT);
-    for &map in chosen_maps {
+    for (index, &map) in chosen_maps.iter().enumerate() {
         let candidates: Vec<&StageMutatorEntry> = registry
             .iter()
             .filter(|entry| {
@@ -454,6 +471,7 @@ pub fn build_score_stage_plans(
                     && entry.base_weight > 0.0
                     && !cfg.is_mutator_excluded(&entry.id)
                     && !used_mutators.contains(entry.id.as_str())
+                    && (index != 0 || entry.id != WATERWAY_TRACKS)
                     && mutator_allowed_on_map(&entry.id, map, snow_allow_fog)
             })
             .collect();
@@ -564,8 +582,10 @@ pub fn build_score_candidates(
     if snow {
         push(ZOMBIE_BOBSLED, NO_SPAWN_ARMOR, 22);
     }
+    push(ZOMBIE_GARGANTUAR, NO_SPAWN_ARMOR, 10);
+    push(ZOMBIE_FOOTBALL, NO_SPAWN_ARMOR, 16);
     if stage_index >= 1 {
-        push(ZOMBIE_FOOTBALL, NO_SPAWN_ARMOR, 16);
+        push(ZOMBIE_REDEYE_GARGANTUAR, NO_SPAWN_ARMOR, 8);
         push(ZOMBIE_BALLOON, NO_SPAWN_ARMOR, 14);
         push(ZOMBIE_POGO, NO_SPAWN_ARMOR, 14);
         push(ZOMBIE_JACK_IN_THE_BOX, NO_SPAWN_ARMOR, 12);
@@ -576,12 +596,9 @@ pub fn build_score_candidates(
             push(ZOMBIE_ZAMBONI, NO_SPAWN_ARMOR, 12);
         }
         push(ZOMBIE_CATAPULT, NO_SPAWN_ARMOR, 12);
-        push(ZOMBIE_GARGANTUAR, NO_SPAWN_ARMOR, 10);
     }
     if stage_index >= 3 {
-        // P4 endless allows Bungee and Giga-Gargantuar.
         push(ZOMBIE_BUNGEE, NO_SPAWN_ARMOR, 10);
-        push(ZOMBIE_REDEYE_GARGANTUAR, NO_SPAWN_ARMOR, 8);
     }
 
     // 15 multi-armor variants (canonical order matches ARMORED_SPAWNS)
@@ -793,7 +810,7 @@ pub fn generate_score_stage_waves(
     };
 
     let raw_candidates = build_score_candidates(map, mutator_id, has_explorer(extensions), stage_index);
-    let candidates: Vec<(ZombieSpawn, u32, u32)> = raw_candidates
+    let stage_candidates: Vec<(ZombieSpawn, u32, u32)> = raw_candidates
         .into_iter()
         .map(|(spawn, weight)| {
             let cost = cfg.zombie_value_cost(Some(game_config), spawn.kind, spawn.armor);
@@ -858,6 +875,9 @@ pub fn generate_score_stage_waves(
             wave_budget -= 1;
         }
         // Early 2-3 waves suppress heavy elites and damp elite weights so low opening sun can ramp cleanly.
+        let candidates: Vec<_> = stage_candidates.iter().copied()
+            .filter(|(sp, _, _)| cfg.allowed_spawn(stage_index, wave_idx as u32 + 1, sp.kind))
+            .collect();
         let wave_candidates: Vec<(ZombieSpawn, u32, u32)> = if wave_idx == 0 {
             candidates
                 .iter()
@@ -930,6 +950,7 @@ pub fn generate_endless_batch(
 pub fn generate_rush_temp_zombies(
     seed: u64,
     seq: u64,
+    wave: u32,
     stage_index: usize,
     map: StageMap,
     mutator_id: Option<&str>,
@@ -946,7 +967,7 @@ pub fn generate_rush_temp_zombies(
     let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(map, mutator_id, has_explorer_ext, stage_index)
         .into_iter()
         .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(Some(game_config), sp.kind, sp.armor)))
-        .filter(|&(sp, _, c)| c >= 1 && c <= cfg.rush_temp_wave_value && (stage_index >= 3 || sp.kind != ZOMBIE_BUNGEE))
+        .filter(|&(sp, _, c)| c >= 1 && c <= cfg.rush_temp_wave_value && cfg.allowed_spawn(stage_index, wave, sp.kind))
         .collect();
     fill_value_budget_exact(cfg.rush_temp_wave_value, 16, 240, &candidates, fallback_1, &mut state)
 }
@@ -955,6 +976,13 @@ pub fn generate_rush_temp_zombies(
 pub struct RushCapsule {
     pub mult_bp: u32, // 125..225
     pub remaining_ms: u64,
+}
+
+pub fn tick_capsules(capsules: &mut Vec<RushCapsule>, elapsed_ms: u64) {
+    for capsule in capsules.iter_mut() {
+        capsule.remaining_ms = capsule.remaining_ms.saturating_sub(elapsed_ms);
+    }
+    capsules.retain(|c| c.remaining_ms > 0);
 }
 
 /// Map rush progress (basis points 0..=10000) to capsule multiplier in basis points (100 = 1.00x).
@@ -1202,12 +1230,60 @@ mod tests {
     }
 
     #[test]
+    fn score_front_yard_opening_and_later_terrain_coverage() {
+        let registry: Vec<_> = [FULL_POOL, COLUMN_LIKE_YOU_SEE_EM, WATERWAY_TRACKS]
+            .into_iter()
+            .map(|id| StageMutatorEntry {
+                id: id.into(),
+                base_weight: 1.0,
+                min_stage: 1,
+                max_stage: 99,
+                enabled: true,
+            })
+            .collect();
+        for enabled in [false, true] {
+            let cfg = ScoreModeConfig {
+                allow_stage_mutators: enabled,
+                excluded_mutators: Vec::new(),
+                ..Default::default()
+            };
+            let mut coverage = [0_u32; 4];
+            for seed in 0..256 {
+                let draw = || {
+                    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+                    build_score_stage_plans(&registry, false, &cfg, &mut rng)
+                };
+                let plans = draw();
+                assert_eq!(plans.len(), 4);
+                assert!(matches!(plans[0].map, StageMap::Day | StageMap::Night));
+                assert!(plans[0].mutator_id.is_none());
+                let mut seen = HashSet::new();
+                for (i, (plan, replay)) in plans.iter().zip(draw()).enumerate() {
+                    assert_eq!(plan.map, replay.map);
+                    assert_eq!(plan.mutator_id, replay.mutator_id);
+                    assert!(seen.insert(plan.map as u8), "duplicate at seed {seed}");
+                    coverage[i] |= 1 << (plan.map as u8);
+                    match plan.mutator_id.as_deref() {
+                        Some(FULL_POOL) => assert_eq!(plan.map, StageMap::Pool),
+                        Some(COLUMN_LIKE_YOU_SEE_EM) => assert_eq!(plan.map, StageMap::Roof),
+                        Some(WATERWAY_TRACKS) => assert_eq!(plan.map, StageMap::Day),
+                        None => continue,
+                        _ => unreachable!(),
+                    }
+                    assert!(enabled);
+                }
+            }
+            assert_eq!(coverage, [0b00011, 0b11111, 0b11111, 0b11111]);
+        }
+    }
+
+    #[test]
     fn rush_temp_zombies_exclude_bungee_in_p1_p3_and_match_30_value() {
         let cfg = ScoreModeConfig::default();
         let game_cfg = GameConfig::empty();
         for stage_index in 0..3 {
             for seq in 1..=16 {
-                let spawns = generate_rush_temp_zombies(0x9999, seq, stage_index, StageMap::Day, None, true, &cfg, &game_cfg);
+                let spawns = generate_rush_temp_zombies(0x9999, seq, 8, stage_index, StageMap::Day, None, true, &cfg, &game_cfg);
                 assert!(spawns.iter().all(|s| s.kind != ZOMBIE_BUNGEE));
                 let sum: u32 = spawns.iter().map(|&s| cfg.zombie_value_cost(Some(&game_cfg), s.kind, s.armor)).sum();
                 assert_eq!(sum, cfg.rush_temp_wave_value);
@@ -1253,6 +1329,69 @@ mod tests {
         assert_eq!(plant_refund_sun(375, 125, 20), 25); // 25.0 -> 25
         assert_eq!(plant_refund_sun(375, 125, 30), 40); // 37.5 -> 40
         assert_eq!(plant_refund_sun(0, 150, 30), 0);
+    }
+
+    #[test]
+    fn p1_wave_gates_and_later_unlocks() {
+        let g = GameConfig::empty();
+        let cfg = ScoreModeConfig::default();
+        let mut seen = [[false; 2]; 2];
+        let mut later = [[false; 3]; 3];
+        for seed in 0..256 {
+            let waves = generate_score_stage_waves(0, StageMap::Day, None, &[], seed, 1, &cfg, &g);
+            assert_eq!(waves.len(), 8);
+            assert_eq!(waves.iter().flatten().map(|s| cfg.zombie_value_cost(Some(&g), s.kind, s.armor)).sum::<u32>(), 300);
+            for (i, wave) in waves.iter().enumerate() {
+                let n = i as u32 + 1;
+                let rush = generate_rush_temp_zombies(seed, 1, n, 0, StageMap::Day, None, false, &cfg, &g);
+                for (pool, list) in [wave, &rush].iter().enumerate() {
+                    for s in list.iter() {
+                        assert!(!matches!(s.kind, ZOMBIE_BUNGEE | ZOMBIE_DIGGER | ZOMBIE_BALLOON | ZOMBIE_REDEYE_GARGANTUAR));
+                        if s.kind == ZOMBIE_FOOTBALL { assert!(n >= 4); seen[pool][0] = true; }
+                        if s.kind == ZOMBIE_GARGANTUAR { assert!(n >= 6); seen[pool][1] = true; }
+                    }
+                }
+            }
+            for stage in 1..=3 {
+                for s in generate_rush_temp_zombies(seed, 1, 1, stage, StageMap::Day, None, false, &cfg, &g) {
+                    for (i, k) in [ZOMBIE_DIGGER, ZOMBIE_BALLOON, ZOMBIE_REDEYE_GARGANTUAR].iter().enumerate() {
+                        later[stage-1][i] |= s.kind == *k;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, [[true; 2]; 2]);
+        assert_eq!(later, [[true; 3]; 3]);
+    }
+
+    #[test]
+    fn score_ladders_and_rush_expiry() {
+        let g = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let cfg = ScoreModeConfig::from_game_config(&g);
+        assert_eq!((cfg.opening_sun, cfg.rush_capsule_duration_ms), (800, 15000));
+        for (i, steps) in [vec![1,1,2,2,4,4,6,8,10], vec![4,6,8,10], vec![6,8,10], vec![10]].iter().enumerate() {
+            for (j, v) in steps.iter().enumerate() {
+                assert_eq!(g.sun_threshold(i as u32+1, j as u32), *v);
+            }
+            assert_eq!(g.sun_threshold(i as u32+1, 999), 10);
+        }
+        let settle = |stage, mut bp, gain| {
+            let mut count = 0;
+            bp += gain;
+            while gain > 0 && bp >= 100 * g.sun_threshold(stage, count) {
+                bp -= 100 * g.sun_threshold(stage, count);
+                count += 1;
+            }
+            (count, bp)
+        };
+        assert_eq!(settle(1, 0, 200), (2,0));
+        assert_eq!(settle(2, 500, 0), (0,500));
+        assert_eq!(settle(2, 500, 100), (1,200));
+        let mut caps = vec![RushCapsule { mult_bp: 150, remaining_ms: 15000 }; 2];
+        tick_capsules(&mut caps, 14999);
+        assert_eq!(total_multiplier_bp(&caps), 200);
+        tick_capsules(&mut caps, 1);
+        assert!(caps.is_empty());
     }
 
     #[test]

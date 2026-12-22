@@ -168,6 +168,15 @@ impl GameConfig {
     pub fn bytes(&self) -> &[u8] {
         &self.json
     }
+    pub fn sun_threshold(&self, stage: u32, drops: u32) -> i32 {
+        self.value(&["score_mode", "sunValueDropThresholdsByStage", &stage.to_string()])
+            .and_then(Value::as_array)
+            .and_then(|steps| steps.get(drops as usize).or_else(|| steps.last()))
+            .and_then(Value::as_i64)
+            .filter(|n| (1..=100).contains(n))
+            .unwrap_or(10) as i32
+    }
+
     pub fn hash(&self) -> &str {
         &self.hash
     }
@@ -326,6 +335,11 @@ mod client_api {
         ffi::{CStr, c_char},
         slice,
     };
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn pvz_score_threshold(config: *const GameConfig, stage: u32, drops: u32) -> i32 {
+        unsafe { config.as_ref() }.map_or(10, |cfg| cfg.sun_threshold(stage, drops))
+    }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn pvz_game_config_open(

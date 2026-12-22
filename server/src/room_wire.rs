@@ -2,6 +2,14 @@ use std::{fmt::Write as _, time::Instant};
 
 use crate::room::{ArmorState, BlindBoxState, BounceSource, Outcome, ThrownZombie, BreachId, CharmArmor, CharmStats, ElementReactions, ElementSlot, ElementState, GiftId, MatchStatus, Pause, RelayDirection, Room, SeatId, Zombie};
 
+/// LAN 42 / online 40. Only the draft reply carries the preview.
+pub(crate) fn append_draft_slot(reply: &mut String, slot: &crate::hex_corruption::HexSlotState) {
+    write!(reply, " {}:{}:{}:{}:{}:{}",
+        slot.frame_state.as_u8(), slot.effective_tier, slot.promotion_steps, slot.reroll_tier,
+        slot.pollution_id.as_deref().unwrap_or("-"), slot.next_reroll_guarantee as u8)
+        .expect("string writer");
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum CombatWire {
     Room,

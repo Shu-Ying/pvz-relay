@@ -21,7 +21,7 @@ $buildLinuxServer = $PSCmdlet.ParameterSetName -eq 'All'
 $bundleHdTextures = $IncludeHdTextures -or (-not $runnerBuild -and -not $PSBoundParameters.ContainsKey('IncludeHdTextures'))
 $resourceDir = if ($runnerBuild) { $PreparedResources } else { Join-Path $root 'local\zh-CN' }
 if (-not $runnerBuild) { & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') -ResourceDir $resourceDir }
-$requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml')
+$requiredResources = @('main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml', 'data/zh-CN-font.ttf')
 foreach ($relativePath in $requiredResources) {
     $resource = Join-Path $resourceDir $relativePath
     if (-not (Test-Path -LiteralPath $resource -PathType Leaf) -or (Get-Item -LiteralPath $resource).Length -eq 0) {
@@ -275,6 +275,8 @@ function Assert-ModImages($archive, $prefix) {
     $uiAssets = @(
         'main_menu_relay_grave.png',
         'draft_panel_frame.png',
+        'draft_stat_panel_ally.png',
+        'draft_stat_panel_zombie.png',
         'plant_card_bg.png',
         'hex_card_silver.png',
         'hex_card_gold.png',
@@ -285,6 +287,12 @@ function Assert-ModImages($archive, $prefix) {
         'btn_refresh_normal.png',
         'btn_refresh_amplified.png',
         'btn_refresh_pact.png',
+        'hud_stage_clear_tomb.png', 'hud_tomb_tab.png',
+        'hud_tomb_dock.png',
+        'hud_tomb_capsule.png',
+        'hud_tomb_crest.png',
+        'hud_tomb_panel.png',
+        'hud_rush_medallion.png',
         'fx_star_sparkle.png'
     )
     foreach ($name in $uiAssets) {

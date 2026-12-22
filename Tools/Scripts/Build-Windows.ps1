@@ -155,6 +155,8 @@ if (-not (Test-Path -LiteralPath $uiSrcDir -PathType Container)) {
 $requiredUiAssets = @(
     'main_menu_relay_grave.png',
     'draft_panel_frame.png',
+    'draft_stat_panel_ally.png',
+    'draft_stat_panel_zombie.png',
     'plant_card_bg.png',
     'hex_card_silver.png',
     'hex_card_gold.png',
@@ -165,8 +167,18 @@ $requiredUiAssets = @(
     'btn_refresh_normal.png',
     'btn_refresh_amplified.png',
     'btn_refresh_pact.png',
+    'hud_stage_clear_tomb.png', 'hud_tomb_tab.png',
+    'hud_tomb_dock.png',
+    'hud_tomb_capsule.png',
+    'hud_tomb_crest.png',
+    'hud_tomb_panel.png',
+    'hud_rush_medallion.png',
     'fx_star_sparkle.png'
 )
+$uiFont = Join-Path $root 'local\zh-CN\data\zh-CN-font.ttf'
+if (Test-Path -LiteralPath $uiFont -PathType Leaf) {
+    Copy-Item -LiteralPath $uiFont -Destination $uiImages -Force
+}
 foreach ($name in $requiredUiAssets) {
     $src = Join-Path $uiSrcDir $name
     if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {

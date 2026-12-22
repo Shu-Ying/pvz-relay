@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 #[derive(Deserialize)]
 struct Manifest {
     version: u64,
@@ -84,8 +84,42 @@ fn publish(dir: &Path, m: &Manifest, ready: &BTreeSet<String>) {
     }
     *LIST.lock().unwrap() = list.into_bytes();
 }
-async fn get(file: &str, max: usize) -> Option<Vec<u8>> {
-    let mut url = Url::parse(&format!("https://pvz.diuse.work/chat_emojis/{file}")).ok()?;
+// Busy and pending share one atomic word so a click cannot race the final release.
+const BUSY: u8 = 1;
+const PENDING_FORCE: u8 = 2;
+static REQUESTS: AtomicU8 = AtomicU8::new(0);
+fn claim(state: &AtomicU8, force: bool) -> bool {
+    let mut bits = state.load(Ordering::Acquire);
+    loop {
+        if bits != 0 && !force {
+            return false;
+        }
+        let next = if bits == 0 {
+            BUSY
+        } else {
+            BUSY | PENDING_FORCE
+        };
+        match state.compare_exchange(bits, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return bits == 0,
+            Err(current) => bits = current,
+        }
+    }
+}
+fn again(state: &AtomicU8) -> bool {
+    if state
+        .compare_exchange(BUSY, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        return false;
+    }
+    // Only the worker can clear BUSY. Merge all clicks up to this handoff.
+    state.fetch_and(!PENDING_FORCE, Ordering::AcqRel);
+    true
+}
+
+async fn get(file: &str, max: usize) -> Result<Vec<u8>, &'static str> {
+    let mut url =
+        Url::parse(&format!("https://pvz.diuse.work/chat_emojis/{file}")).map_err(|_| "URL")?;
     timeout(Duration::from_secs(12), async {
         for _ in 0..=4 {
             let mut r = super::super::net::get_resource(
@@ -96,44 +130,46 @@ async fn get(file: &str, max: usize) -> Option<Vec<u8>> {
                     "application/json"
                 },
             )
-            .await
-            .ok()?;
-            let h = read_http_head(&mut r).await.ok()?;
+            .await?;
+            let h = read_http_head(&mut r).await?;
             match h.status {
                 200 => {
-                    return read_body_limited(&mut r, h.length, h.chunked, max)
-                        .await
-                        .ok();
+                    return read_body_limited(&mut r, h.length, h.chunked, max).await;
                 }
                 301 | 302 | 303 | 307 | 308 => {
-                    url = url.join(h.location.as_deref()?).ok()?;
+                    url = url
+                        .join(h.location.as_deref().ok_or("LOCATION")?)
+                        .map_err(|_| "REDIRECT")?;
                     if url.scheme() != "https"
                         || !url.username().is_empty()
                         || url.password().is_some()
                     {
-                        return None;
+                        return Err("REDIRECT");
                     }
                 }
-                _ => return None,
+                403 => return Err("HTTP_403"),
+                404 => return Err("HTTP_404"),
+                410 => return Err("HTTP_410"),
+                _ => return Err("HTTP_STATUS"),
             }
         }
-        None
+        Err("REDIRECT_LIMIT")
     })
     .await
-    .ok()?
+    .map_err(|_| "TIMEOUT")?
 }
-async fn refresh(dir: PathBuf, force: bool) -> Option<()> {
-    let old = load(&dir);
+async fn refresh(dir: &Path, force: bool) -> Result<(), &'static str> {
+    let old = load(dir);
     if !force {
         let dev = Path::new("assets/chat_emojis");
         if let Some(m) = &old {
-            publish_cached(&dir, m);
+            publish_cached(dir, m);
         } else if let Some(m) = load(dev) {
             publish_cached(dev, &m);
         }
     }
     let data = get("emojis.json", 65536).await?;
-    let m = parse(&data)?;
+    let m = parse(&data).ok_or("MANIFEST")?;
     let mut ready = BTreeSet::new();
     for e in &m.emojis {
         if !e.file.is_empty()
@@ -142,31 +178,41 @@ async fn refresh(dir: PathBuf, force: bool) -> Option<()> {
                     .iter()
                     .any(|x| x.file == e.file && x.hash == e.hash)
             })
-            && valid(&dir, e)
+            && valid(dir, e)
         {
             ready.insert(e.id.clone());
         }
     }
-    publish(&dir, &m, &ready);
-    fs::create_dir_all(&dir).ok()?;
+    publish(dir, &m, &ready);
+    fs::create_dir_all(dir).map_err(|_| "CACHE_DIR")?;
     let mut complete = true;
     for e in &m.emojis {
         if e.file.is_empty() || ready.contains(&e.id) {
             continue;
         }
-        if let Some(d) = get(&e.file, 2097152).await.filter(|d| png(d, e.frames)) {
-            if atomic_write(&dir.join(&e.file), &d).is_ok() {
+        let result = get(&e.file, 2097152).await.and_then(|d| {
+            if !png(&d, e.frames) {
+                return Err("PNG");
+            }
+            atomic_write(&dir.join(&e.file), &d).map_err(|_| "CACHE_WRITE")
+        });
+        match result {
+            Ok(()) => {
                 ready.insert(e.id.clone());
-                publish(&dir, &m, &ready);
-                continue;
+                publish(dir, &m, &ready);
+            }
+            Err(reason) => {
+                if complete {
+                    eprintln!("[emoji] {} {reason}", e.id);
+                }
+                complete = false;
             }
         }
-        complete = false;
     }
     if complete {
-        atomic_write(&dir.join("emojis.json"), &data).ok()?;
+        atomic_write(&dir.join("emojis.json"), &data).map_err(|_| "CACHE_MANIFEST")?;
     }
-    Some(())
+    Ok(())
 }
 fn publish_cached(dir: &Path, m: &Manifest) {
     let ready = m
@@ -187,18 +233,24 @@ pub unsafe extern "C" fn pvz_chat_catalog(
     force: bool,
 ) -> usize {
     static STARTED: AtomicBool = AtomicBool::new(false);
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    if (force || !STARTED.load(Ordering::Acquire)) && !BUSY.swap(true, Ordering::AcqRel) {
-        if let (Ok(rt), Ok(p)) = (super::super::net::runtime(), unsafe { text_from_c(path) }) {
-            STARTED.store(true, Ordering::Release);
-            let dir = PathBuf::from(p);
-            rt.spawn(async move {
-                refresh(dir, force).await;
-                BUSY.store(false, Ordering::Release);
-            });
-        } else {
-            BUSY.store(false, Ordering::Release);
-        }
+    if (force || !STARTED.load(Ordering::Acquire))
+        && let (Ok(rt), Ok(p)) = (super::super::net::runtime(), unsafe { text_from_c(path) })
+        && claim(&REQUESTS, force)
+    {
+        STARTED.store(true, Ordering::Release);
+        let dir = PathBuf::from(p);
+        rt.spawn(async move {
+            let mut forced = force;
+            loop {
+                if let Err(reason) = refresh(&dir, forced).await {
+                    eprintln!("[emoji] {reason}");
+                }
+                if !again(&REQUESTS) {
+                    break;
+                }
+                forced = true;
+            }
+        });
     }
     let list = LIST.lock().unwrap();
     if list.len() > cap {
@@ -206,4 +258,35 @@ pub unsafe extern "C" fn pvz_chat_catalog(
     }
     unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), dst, list.len()) }
     list.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_static_and_frozen_sheets() {
+        for frames in [1, 4] {
+            let data = serde_json::json!({"version":2,"emojis":[{
+                "id":"thanks","file":"thanks.png","frames":frames,"fps":0,
+                "hash":"abc","label":"thanks","category":"tactical"
+            }]});
+            let m = parse(data.to_string().as_bytes()).unwrap();
+            assert_eq!((m.emojis[0].frames, m.emojis[0].fps), (frames, 0));
+        }
+    }
+
+    #[test]
+    fn merges_forced_requests_without_losing_handoff() {
+        let state = AtomicU8::new(0);
+        assert!(claim(&state, false));
+        assert!(!claim(&state, false));
+        assert!(!claim(&state, true));
+        assert!(!claim(&state, true));
+        assert!(again(&state));
+        assert_eq!(state.load(Ordering::Acquire), BUSY);
+        assert!(!again(&state));
+        assert!(claim(&state, true));
+        assert!(!again(&state));
+    }
 }

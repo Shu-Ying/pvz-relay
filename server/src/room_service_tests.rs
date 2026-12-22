@@ -148,6 +148,34 @@ fn enemy_hex_vote_excludes_multiplayer_hexes_and_times_out_without_votes() {
 }
 
 #[test]
+fn score_prep_freezes_weather_and_rearms_lightning_on_start() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "weather-two", "weather-id-two", "-", now).unwrap();
+    start(&mut room, now, &[2]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
+    room.phase = super::Phase::Prep;
+    let run = room.run.as_mut().unwrap();
+    run.mutators.active_mutator_id = Some(crate::stage::LIGHTNING_NIGHT.into());
+    run.lightning_remaining = Duration::from_millis(1);
+    run.last_lightning_tick = Some(now);
+    let battle = now + Duration::from_secs(300);
+    room.tick_stage_weather(battle);
+    let run = room.run.as_ref().unwrap();
+    assert_eq!(run.lightning_remaining, Duration::from_millis(1));
+    assert_eq!(run.lightning_seq, 0);
+    for member in room.members.iter_mut().flatten() {
+        member.prep_ready = true;
+    }
+    room.begin_pending_battle(battle);
+    assert!(room.phase == super::Phase::Playing);
+    room.tick_stage_weather(battle);
+    let run = room.run.as_ref().unwrap();
+    assert_eq!(run.lightning_seq, 0);
+    assert_eq!(run.last_lightning_tick, Some(battle));
+    assert!(run.lightning_remaining >= Duration::from_millis(room.lightning_night.min_interval_ms.into()));
+}
+
+#[test]
 fn snow_stack_routes_to_next_seat_and_deduplicates_retries() {
     let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
     room.set_stage_mutator_registry(vec![crate::stage_mutator::StageMutatorEntry {
@@ -3123,7 +3151,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "41");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "42");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -3182,6 +3210,7 @@ fn score_mode_transmutation_locks_slot_pollution_and_reserve_injects_sun_immedia
     slot0.tier = 1;
     slot0.draft.slots[0] = crate::hex_corruption::HexSlotState {
         frame_state: crate::hex_corruption::HexSlotFrameState::PollutedNormal,
+        next_reroll_guarantee: Default::default(),
         effective_tier: 1,
         promotion_steps: 0,
         pollution_id: Some(crate::hex_corruption::CORRUPT_HP.into()),
@@ -3280,7 +3309,10 @@ fn score_mode_four_step_prep_rush_wave_and_defeat_pending_leaderboard() {
     let now = Instant::now();
     let settings = RoomSettings::hosted_with_mode(2, 1, true, crate::stage::GameMode::Score, "53636f7265", "-").unwrap();
     let mut state = RoomState::new("score-room".into(), settings, now);
-    state.speedrun.enabled = true;
+    #[cfg(feature = "online-server")]
+    {
+        state.speedrun.enabled = true;
+    }
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
         extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
     }), now).unwrap();
@@ -3290,7 +3322,10 @@ fn score_mode_four_step_prep_rush_wave_and_defeat_pending_leaderboard() {
         },
         password_hex: "-",
     }, now).unwrap();
-    state.set_leaderboard(1, Some("lb-tok-1".into()), true);
+    #[cfg(feature = "online-server")]
+    {
+        state.set_leaderboard(1, Some("lb-tok-1".into()), true);
+    }
     assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
     assert_eq!(command(&mut state, 1, "START", now), "OK\n");
     assert_eq!(command(&mut state, 1, "SYNC RESULTS ANIM", now).contains("GAME_MODE 1\n"), true);
@@ -3298,8 +3333,8 @@ fn score_mode_four_step_prep_rush_wave_and_defeat_pending_leaderboard() {
     assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
     assert_eq!(command(&mut state, 2, "LOAD 1", now), "OK\n");
 
-    // P1 gives 600 sun, 5 plant picks, 3 hex picks, and bans sunflower (seed 1).
-    assert_eq!(state.member(1).stage_sun_budget, 600);
+    // P1 gives 800 sun, 5 plant picks, 3 hex picks, and bans sunflower (seed 1).
+    assert_eq!(state.member(1).stage_sun_budget, 800);
     assert_eq!(state.member(1).plant_picks, 5);
     assert_eq!(state.member(1).augments.len(), 3);
     assert_eq!(command(&mut state, 1, "PLANT_PREVIEW 1 1 1 0 2", now), "ERR INVALID\n");
@@ -3328,14 +3363,38 @@ fn score_mode_four_step_prep_rush_wave_and_defeat_pending_leaderboard() {
     assert_eq!(command(&mut state, 1, "PREP_UNREADY 1", now), "OK\n");
     assert!(command(&mut state, 1, "SYNC", now).contains("PREP 1 0 2 0 0\n"));
     assert_eq!(command(&mut state, 1, "PREP_READY 1", now), "OK\n");
+    assert!(state.teammate_phase());
+    #[cfg(feature = "online-server")]
+    assert_eq!(state.spectate_attendance().unwrap().0, 1);
+    for seat in [1, 2] {
+        assert_eq!(command(&mut state, seat, "M 1 CARDREADY HEX", now), "OK\n");
+    }
+    assert_eq!(command(&mut state, 2, "M 1 GIFT 71 1", now), "GIFTED 71\n");
+    let card = "M 1 GIFTCARDHEX 72 1 0 -1 50 0 - 0 0 50";
+    assert_eq!(command(&mut state, 2, card, now), "GIFTED 72\n");
+    assert_eq!(command(&mut state, 2, &card.replace("72", "73"), now), "REJECT 73\n");
+    let sync = command(&mut state, 1, "SYNC", now);
+    assert!(sync.contains("SUN 2 71 100\n") && sync.contains("CARDHEX 2 72 "), "{sync}");
+    assert!(state.member(1).prep_ready);
+    assert_eq!(state.combat.as_ref().unwrap().gift_refund_amount(crate::room::GiftId { seat: 2, sequence: 72 }), 0);
+    for id in [71, 72] {
+        assert_eq!(command(&mut state, 1, &format!("M 1 ACKS 2 {id}"), now), "OK\n");
+    }
     assert_eq!(command(&mut state, 2, "PREP_READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 2, card, now), "GIFTED 72\n");
+    assert_eq!(command(&mut state, 2, &card.replace("72", "74"), now), "REJECT 74\n");
+    assert_eq!(command(&mut state, 2, "M 1 GIFTCARD 75 1 0 -1 50", now), "GIFTED 75\n");
+    assert_eq!(state.combat.as_ref().unwrap().gift_refund_amount(crate::room::GiftId { seat: 2, sequence: 75 }), 50);
+    let later = now + Duration::from_secs(3);
+    assert_eq!(command(&mut state, 2, "M 1 GIFT 76 1", later), "GIFTED 76\n");
+    assert!(command(&mut state, 1, "SYNC", later).contains("SUN 2 76 80\n"));
     assert!(command(&mut state, 1, "SYNC", now).contains("ROOM P 1 "));
 
     // Trigger two overlapping Rush-Wave capsules (2.00x + 1.75x => total 2.75x = 275 bp).
     let rush1 = command(&mut state, 1, "M 1 RUSH_WAVE 1 1 9000", now);
-    assert!(rush1.starts_with("RUSHED 1 150 200 60000 "), "{rush1}");
+    assert!(rush1.starts_with("RUSHED 1 150 200 15000 "), "{rush1}");
     let rush2 = command(&mut state, 1, "M 1 RUSH_WAVE 2 2 6000", now);
-    assert!(rush2.starts_with("RUSHED 2 150 175 60000 "), "{rush2}");
+    assert!(rush2.starts_with("RUSHED 2 150 175 15000 "), "{rush2}");
     // Kill a 4-value (400 bp) zombie -> 4 * 50 * 2.75 = 550 points.
     assert_eq!(command(&mut state, 1, "M 1 SCORE_KILL 1 400", now), "SCORED_KILL 1\n");
     // Hoarding no longer converts money to score: SCORE_HOARD is still acknowledged but scores 0.
@@ -3347,24 +3406,30 @@ fn score_mode_four_step_prep_rush_wave_and_defeat_pending_leaderboard() {
     // Seat 2 triggers last-seat breach defeat -> enters DefeatPending (leaderboard NOT emitted yet!).
     let last_breach = "M 1 BREACH 1 0 2 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
     assert_eq!(command(&mut state, 2, last_breach, now), "BREACHED 1\n");
-    assert!(state.speedrun.pending.is_none(), "Score defeat leaderboard must wait for DefeatPending -> Terminal");
-    assert!(state.take_speedrun_submission().is_none());
+    #[cfg(feature = "online-server")]
+    {
+        assert!(state.speedrun.pending.is_none(), "Score defeat leaderboard must wait for DefeatPending -> Terminal");
+        assert!(state.take_speedrun_submission().is_none());
+    }
 
     // After 1500ms defeat report window + defeat scene (11s), transitions to Terminal and emits leaderboard!
     let after = now + Duration::from_secs(12);
     state.tick(after);
-    let payload = state.take_speedrun_submission().expect("Score defeat must submit to leaderboard at Terminal");
-    assert_eq!(payload["mode"], "score");
-    assert_eq!(payload["result"], "defeat");
-    assert_eq!(payload["reached_stage"], 1);
-    assert_eq!(payload["team_public_score"], 0);
-    // Initial 2 seats: (1375 + 0) / 2 rounds to 688
-    assert_eq!(payload["normalized_rank_score"], 688);
-    assert_eq!(payload["raw_team_total_score"], 1375);
-    assert_eq!(payload["participants"][0]["seat_score"], 1375);
-    assert_eq!(payload["stages"].as_array().unwrap().len(), 1);
-    assert!(payload["stages"][0]["mutator_id"].is_null());
-    assert!(payload["stages"][0]["mutator_name"].is_null());
+    #[cfg(feature = "online-server")]
+    {
+        let payload = state.take_speedrun_submission().expect("Score defeat must submit to leaderboard at Terminal");
+        assert_eq!(payload["mode"], "score");
+        assert_eq!(payload["result"], "defeat");
+        assert_eq!(payload["reached_stage"], 1);
+        assert_eq!(payload["team_public_score"], 0);
+        // Initial 2 seats: (1375 + 0) / 2 rounds to 688
+        assert_eq!(payload["normalized_rank_score"], 688);
+        assert_eq!(payload["raw_team_total_score"], 1375);
+        assert_eq!(payload["participants"][0]["seat_score"], 1375);
+        assert_eq!(payload["stages"].as_array().unwrap().len(), 1);
+        assert!(payload["stages"][0]["mutator_id"].is_null());
+        assert!(payload["stages"][0]["mutator_name"].is_null());
+    }
 }
 
 #[test]
@@ -3372,11 +3437,17 @@ fn score_mode_p4_endless_victory_awards_7slot_mowers_and_remaining_asset_score()
     let now = Instant::now();
     let settings = RoomSettings::hosted_with_mode(1, 1, true, crate::stage::GameMode::Score, "5034", "-").unwrap();
     let mut state = RoomState::new("score-p4".into(), settings, now);
-    state.speedrun.enabled = true;
+    #[cfg(feature = "online-server")]
+    {
+        state.speedrun.enabled = true;
+    }
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
         extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
     }), now).unwrap();
-    state.set_leaderboard(1, Some("lb-tok-p4".into()), true);
+    #[cfg(feature = "online-server")]
+    {
+        state.set_leaderboard(1, Some("lb-tok-p4".into()), true);
+    }
     assert_eq!(command(&mut state, 1, "START", now), "OK\n");
     assert!(command(&mut state, 1, "SYNC RESULTS ANIM", now).contains("GAME_MODE 1\n"));
     assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
@@ -3430,7 +3501,10 @@ fn score_mode_p4_endless_victory_awards_7slot_mowers_and_remaining_asset_score()
     }
     assert!(matches!(state.phase, super::Phase::Finished { result: 'V', .. }));
     // Submission waits for the 10s victory showcase window so late P4 RECYCLE reports are captured!
-    assert!(state.take_speedrun_submission().is_none());
+    #[cfg(feature = "online-server")]
+    {
+        assert!(state.take_speedrun_submission().is_none());
+    }
     // Client reports P4 surviving plant refund (400 sun, worth 0 pts) + remaining sun (600 sun, worth 1 pt/sun => +600 pts)!
     assert_eq!(command(&mut state, 1, &format!("M {m4} RECYCLE 4 400 600"), t), "OK\n");
     // Advance past 10s results showcase -> returns to Waiting and releases finalized submission!
@@ -3443,17 +3517,20 @@ fn score_mode_p4_endless_victory_awards_7slot_mowers_and_remaining_asset_score()
     // Expected seat_output_score: 500 (kill) + 600 (remaining sun * 1) = 1100!
     // Expected raw_team_total_score: 55000 + 1100 = 56100!
     // Expected normalized_rank_score (N=1): 55000 + 1100 = 56100!
-    let payload = state.take_speedrun_submission().expect("P4 Victory must submit to leaderboard");
-    assert_eq!(payload["mode"], "score");
-    assert_eq!(payload["result"], "victory");
-    assert_eq!(payload["reached_stage"], 4);
-    assert_eq!(payload["mowers_remaining"], 5);
-    assert_eq!(payload["mowers_total"], 7);
-    assert_eq!(payload["team_public_score"], 55_000);
-    assert_eq!(payload["raw_team_total_score"], 56_100);
-    assert_eq!(payload["normalized_rank_score"], 56_100);
-    assert_eq!(payload["participants"][0]["seat_score"], 1_100);
-    assert_eq!(payload["stages"].as_array().unwrap().len(), 4);
+    #[cfg(feature = "online-server")]
+    {
+        let payload = state.take_speedrun_submission().expect("P4 Victory must submit to leaderboard");
+        assert_eq!(payload["mode"], "score");
+        assert_eq!(payload["result"], "victory");
+        assert_eq!(payload["reached_stage"], 4);
+        assert_eq!(payload["mowers_remaining"], 5);
+        assert_eq!(payload["mowers_total"], 7);
+        assert_eq!(payload["team_public_score"], 55_000);
+        assert_eq!(payload["raw_team_total_score"], 56_100);
+        assert_eq!(payload["normalized_rank_score"], 56_100);
+        assert_eq!(payload["participants"][0]["seat_score"], 1_100);
+        assert_eq!(payload["stages"].as_array().unwrap().len(), 4);
+    }
 }
 
 #[test]
@@ -3501,7 +3578,9 @@ fn score_mode_frugal_reroll_preserves_tiers_and_p3_to_p4_blocks_score_exclusives
     let slot2 = &mut state.member_mut(1).augments[2];
     slot2.tier = 2;
     slot2.draft.slots = std::array::from_fn(|_| crate::hex_corruption::HexSlotState::clean(2));
-    assert_eq!(command(&mut state, 1, "AUGMENT 1 2 1 3 1 1 rapid-fire rapid-fire damage power", now), "OK\n");
+    // The free reroll can pollute slot 0. Pick untouched slot 1 so the ledger
+    // below has exactly the one supply shortage that the fixture injects.
+    assert_eq!(command(&mut state, 1, "AUGMENT 1 2 1 3 1 1 damage rapid-fire damage power", now), "OK\n");
     assert_eq!(command(&mut state, 1, "AUGMENT 1 3 2 1 0 0 - score_sun_compound haste power", now), "OK\n");
     assert_eq!(command(&mut state, 1, "AUGMENT 1 3 2 2 0 1 score_sun_compound score_sun_compound haste power", now), "OK\n");
     // Also inject Silver corrupt_supply_shortage (-100) to test step 4 floor/deduction.
@@ -3565,7 +3644,10 @@ fn pact_transmutation_replicates_once_to_both_seats_and_viewer() {
     let now = Instant::now();
     let settings = RoomSettings::hosted_with_mode(2, 1, true, crate::stage::GameMode::Score, "53636f7265", "-").unwrap();
     let mut state = RoomState::new("room-id".into(), settings, now);
-    state.speedrun.enabled = true;
+    #[cfg(feature = "online-server")]
+    {
+        state.speedrun.enabled = true;
+    }
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
         extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
     }), now).unwrap();
@@ -3576,7 +3658,10 @@ fn pact_transmutation_replicates_once_to_both_seats_and_viewer() {
         password_hex: "-",
     }, now).unwrap();
     watch_room(&mut state, 3, "obs-key", "obs-id", "-", now).unwrap();
-    state.set_leaderboard(1, Some("lb-tok-1".into()), true);
+    #[cfg(feature = "online-server")]
+    {
+        state.set_leaderboard(1, Some("lb-tok-1".into()), true);
+    }
     assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
     assert_eq!(command(&mut state, 1, "START", now), "OK\n");
     assert_eq!(command(&mut state, 1, "SYNC RESULTS ANIM", now).contains("GAME_MODE 1\n"), true);
@@ -3591,6 +3676,7 @@ fn pact_transmutation_replicates_once_to_both_seats_and_viewer() {
     draft.draft.slots=std::array::from_fn(|_|crate::hex_corruption::HexSlotState::clean(1));
     draft.draft.slots[0]=crate::hex_corruption::HexSlotState{
         frame_state:crate::hex_corruption::HexSlotFrameState::PactLocked,
+        next_reroll_guarantee: Default::default(),
         effective_tier:2,promotion_steps:1,pollution_id:Some("corrupt_hp".into()),reroll_tier:0,
     };
     assert_eq!(command(&mut state,1,"AUGMENT 1 1 1 1 0 0 - transmutation haste damage",now),"OK\n");

@@ -517,6 +517,7 @@ struct Seat {
     accepts_cards: bool,
     accepts_card_hex: bool,
     next_sun_gift_at: Option<Instant>,
+    next_prep_card: Option<Instant>,
     pending_sun: Vec<GiftId>,
     pending_refunds: Vec<GiftId>,
 }
@@ -686,6 +687,7 @@ impl Room {
                 accepts_cards: false,
                 accepts_card_hex: false,
                 next_sun_gift_at: None,
+                next_prep_card: None,
                 pending_sun: Vec::new(),
                 pending_refunds: Vec::new(),
             })
@@ -1025,19 +1027,40 @@ impl Room {
     }
 
     pub fn gift_sun_at(&mut self, id: GiftId, to: SeatId, now: Instant) -> Result<SunDrop, Error> {
+        self.gift_sun_phase(id, to, now, false)
+    }
+
+    pub(crate) fn gift_sun_phase(&mut self, id: GiftId, to: SeatId, now: Instant, prep: bool) -> Result<SunDrop, Error> {
+        let amount = self.gifts.get(&id).map_or(
+            if prep { SUN_GIFT_COST } else { SUN_GIFT_AMOUNT }, |r| r.drop.amount);
         self.gift(
-            SunDrop { id, to, amount: SUN_GIFT_AMOUNT, card: None },
+            SunDrop { id, to, amount, card: None },
             Some(now),
         )
     }
 
     pub fn gift_card(&mut self, id: GiftId, to: SeatId, card: GiftCard) -> Result<SunDrop, Error> {
+        self.gift_card_phase(id, to, card, None, false)
+    }
+
+    pub(crate) fn gift_card_phase(&mut self, id: GiftId, to: SeatId, mut card: GiftCard,
+        prep: Option<Instant>, score: bool) -> Result<SunDrop, Error> {
+        // Always quote the regular gross price. A score client requests the fee
+        // waiver via the existing rebate field. Never honor a stale prep quote.
+        let retry = self.gifts.get(&id).and_then(|r| r.drop.card);
+        let waived = retry.map_or(prep.is_some(), |old| score && old.rebate == 50);
+        if score {
+            if card.rebate != 0 && !(waived && card.rebate == 50) {
+                return Err(Error::InvalidGift);
+            }
+            card.rebate = if waived { 50 } else { 0 };
+        }
         // IDs 49 through 52 are special seeds and cannot be gifted.
         if !(50..=MAX_SUN).contains(&card.cost)
             || card.target().is_none()
             || card.slot_damage > 1000
             || card.chosen.is_some_and(|bonus| bonus > 1000)
-            || card.rebate > card.cost - 50
+            || card.rebate > card.cost - if waived { 0 } else { 50 }
             || card.chosen.is_some() && card.seed == 48 && card.imitater_stars.is_none()
             || card.stars.is_some_and(|stars| stars > 3)
             || card
@@ -1054,10 +1077,18 @@ impl Room {
         if card.chosen.is_some() && (!self.seats[sender].accepts_card_hex || !self.seats[recipient].accepts_card_hex) {
             return Err(Error::InvalidGift);
         }
-        self.gift(
-            SunDrop { id, to, amount: 0, card: Some(card) },
-            None,
-        )
+        let fresh = prep.filter(|_| retry.is_none());
+        if let Some(now) = fresh {
+            if self.seats[sender].next_prep_card.is_some_and(|deadline| now < deadline)
+                || self.seats[recipient].pending_sun.len() >= SUN_DELIVERY_BATCH {
+                return Err(Error::GiftCoolingDown);
+            }
+        }
+        let drop = self.gift(SunDrop { id, to, amount: 0, card: Some(card) }, None)?;
+        if let Some(now) = fresh {
+            self.seats[sender].next_prep_card = Some(now + Duration::from_millis(500));
+        }
+        Ok(drop)
     }
 
     pub(crate) fn share_colony_sun(&mut self, request: GiftId) -> Result<(), Error> {
