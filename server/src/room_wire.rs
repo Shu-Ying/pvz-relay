@@ -60,7 +60,10 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                 write!(reply, " ARMOR {} {} {} {} {}", armor.helm_type, armor.extra_helm_type,
                     armor.extra_helm_hp, armor.shield_type, u8::from(armor.is_enraged))
                     .expect("string writer");
-                if armor.initial_armor_experience > 0 || armor.enemy_hex.is_some() {
+                if let Some(bp) = armor.initial_score_bp {
+                    write!(reply, " VALUE {bp}").expect("string writer");
+                }
+                if armor.initial_score_bp.is_some() || armor.initial_armor_experience > 0 || armor.enemy_hex.is_some() {
                     write!(reply, " {}", armor.initial_armor_experience).expect("string writer");
                 }
                 if let Some(hex) = armor.enemy_hex.filter(|_| matches!(wire, CombatWire::Room)) {
@@ -339,6 +342,14 @@ fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<Arm
         "1" => Some(true),
         _ => None,
     };
+    let (initial_score_bp, bonus) = match bonus {
+        ["VALUE", bp, rest @ ..] => {
+            let value = bp.parse::<u16>().ok()?;
+            if value > 15_000 || rest.is_empty() { return None; }
+            (Some(value), rest)
+        }
+        _ => (None, bonus),
+    };
     let (initial_armor_experience, enemy_hex) = match bonus {
         [] => (0, None),
         [xp] => (xp.parse().ok()?, None),
@@ -372,6 +383,7 @@ fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<Arm
             _ => return None,
         },
         initial_armor_experience,
+        initial_score_bp,
         enemy_hex,
     })))
 }

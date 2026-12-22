@@ -96,6 +96,10 @@ pub(crate) struct RunCheckpoint {
     #[serde(flatten)]
     mutators: StageMutators,
     active_enemy_hexes: Vec<String>,
+    #[serde(default)]
+    team_pact_stats: Vec<crate::hex_corruption::PersonalCorruptionEntry>,
+    #[serde(default)]
+    team_pact_mask:u8,
     enemy_hex_tier: Option<usize>,
     enemy_hex_selected: Option<String>,
     results_rows: Vec<SavedResultRow>,
@@ -313,6 +317,8 @@ impl RunCheckpoint {
             || self.augment_tiers[5] != 3
             || self.enemy_hex_tier != enemy_hex::tier_at(d, &stages, self.stage_index)
             || self.enemy_hex_selected.is_some() != self.enemy_hex_tier.is_some()
+            || self.team_pact_stats.len()>256 || self.team_pact_mask>63
+            || self.team_pact_stats.iter().any(|e| !crate::hex_corruption::is_valid_corruption_entry(&e.id,e.tier))
             || self.active_enemy_hexes.len() > 19
             || self.active_enemy_hexes.iter().collect::<HashSet<_>>().len()
                 != self.active_enemy_hexes.len()
@@ -824,6 +830,8 @@ impl RoomState {
             }),
             stage_participants: r.stage_participants,
             mutators: r.mutators.clone(),
+            team_pact_stats:r.team_pact_stats.iter().filter(|e|crate::hex_corruption::prismatic_bit(&e.id).is_none()).cloned().collect(),
+            team_pact_mask:r.team_pact_stats.iter().filter_map(|e|crate::hex_corruption::prismatic_bit(&e.id)).fold(0,|m,b|m|(1<<b)),
             active_enemy_hexes: r.active_enemy_hexes.iter().map(|s| s.to_string()).collect(),
             enemy_hex_tier: r.enemy_hex_tier,
             enemy_hex_selected: r
@@ -886,6 +894,10 @@ impl RoomState {
             target_seat: v.target_seat,
         });
         run.mutators = cp.mutators.clone();
+        run.team_pact_stats=cp.team_pact_stats.clone();
+        for (bit,id) in crate::hex_corruption::PRISMATIC_AFFIXES.iter().enumerate(){
+            if cp.team_pact_mask&(1<<bit)!=0 {run.team_pact_stats.push(crate::hex_corruption::PersonalCorruptionEntry{id:id.to_string(),tier:3});}
+        }
         run.active_enemy_hexes = cp
             .active_enemy_hexes
             .iter()

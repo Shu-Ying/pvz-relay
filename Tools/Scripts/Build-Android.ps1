@@ -89,6 +89,14 @@ try {
     if ($null -eq $asset -or $asset.Length -eq 0) {
         throw "The Android APK is missing its bundled game resources: $apk"
     }
+    foreach ($name in @('main_menu_relay_grave', 'draft_panel_frame', 'plant_card_bg', 'hex_card_silver',
+            'hex_card_gold', 'hex_card_prismatic', 'hex_card_amplified', 'hex_card_pact', 'hex_pollution_tray',
+            'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle')) {
+        $ui = $package.GetEntry("assets/ui/$name.png")
+        if ($null -eq $ui -or $ui.Length -eq 0) {
+            throw "The Android APK is missing UI asset: assets/ui/$name.png"
+        }
+    }
 } finally {
     $package.Dispose()
 }

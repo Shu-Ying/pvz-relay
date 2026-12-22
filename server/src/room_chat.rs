@@ -196,6 +196,16 @@ impl RoomState {
             format!("{}(座位{s}{role})", nickname(&member.name)),
         ))
     }
+    pub(super) fn announce_pact(&mut self, (sender_id,sender_label):(u64,String), entry:&PersonalCorruptionEntry) {
+        if self.chat_history.len()==50 { self.chat_history.pop_front(); }
+        self.chat_history.push_back(ChatMessage {
+            msg_id:self.chat.next, sender_id, sender_label, kind:"pact",
+            content:format!("{}:{}",entry.tier,entry.id),
+            timestamp_ms:SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+        });
+        self.chat.next+=1;
+    }
+
     pub(super) fn append_chat(&mut self, c: u64, out: &mut String) {
         let Some(cursor) = self.chat.cursors.get_mut(&c) else {
             return;

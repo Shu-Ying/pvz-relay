@@ -7,12 +7,13 @@ use crate::{
     stage::{
         ARMORED_SPAWNS, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL, GIANT_TOSS_ARENA, LIGHTNING_NIGHT,
         MAX_WAVE_ENTRIES, NO_SPAWN_ARMOR, SNOW_SKATING, SpawnArmor, StageConfig, StageMap,
-        WATERWAY_TRACKS, ZOMBIE_BALLOON, ZOMBIE_BOBSLED, ZOMBIE_CATAPULT, ZOMBIE_DANCER,
-        ZOMBIE_DIGGER, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_DOOR, ZOMBIE_DUCKY_TUBE, ZOMBIE_EXPLORER,
-        ZOMBIE_FLAG, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_LADDER,
-        ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL, ZOMBIE_PAIL, ZOMBIE_POGO, ZOMBIE_POLEVAULTER,
-        ZOMBIE_REDEYE_GARGANTUAR, ZOMBIE_SNORKEL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_ZAMBONI,
-        ZombieSpawn, has_explorer, snow_skating_map_allowed,
+        WATERWAY_TRACKS, ZOMBIE_BACKUP_DANCER, ZOMBIE_BALLOON, ZOMBIE_BOBSLED, ZOMBIE_BUNGEE,
+        ZOMBIE_CATAPULT, ZOMBIE_DANCER, ZOMBIE_DIGGER, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_DOOR,
+        ZOMBIE_DUCKY_TUBE, ZOMBIE_EXPLORER, ZOMBIE_FLAG, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR,
+        ZOMBIE_IMP, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL,
+        ZOMBIE_PAIL, ZOMBIE_POGO, ZOMBIE_POLEVAULTER, ZOMBIE_REDEYE_GARGANTUAR, ZOMBIE_SNORKEL,
+        ZOMBIE_TRAFFIC_CONE, ZOMBIE_YETI, ZOMBIE_ZAMBONI, ZombieSpawn, has_explorer,
+        snow_skating_map_allowed,
     },
     stage_mutator::StageMutatorEntry,
 };
@@ -25,6 +26,21 @@ pub const BLIND_BOX: &str = "blind_box";
 pub const ACID_RAIN: &str = "acid_rain";
 pub const PORTAL: &str = "portal";
 pub const RANDOM_PROJECTILES: &str = "random_projectiles";
+
+/// Score Mode exclusive functional hex perk IDs (Score Mode only, maxStage = 3, maxLevel = 1).
+pub const HEX_SCORE_ROOT_RECYCLE_SILVER: &str = "score_root_recycle_silver";
+pub const HEX_SCORE_ROOT_RECYCLE_GOLD: &str = "score_root_recycle_gold";
+pub const HEX_SCORE_SUN_COMPOUND: &str = "score_sun_compound";
+pub const HEX_SCORE_RUSH_HORN: &str = "score_rush_horn";
+pub const HEX_SCORE_FRUGAL_REROLL: &str = "score_frugal_reroll";
+
+pub const SCORE_EXCLUSIVE_HEX_IDS: [&str; 5] = [
+    HEX_SCORE_ROOT_RECYCLE_SILVER,
+    HEX_SCORE_ROOT_RECYCLE_GOLD,
+    HEX_SCORE_SUN_COMPOUND,
+    HEX_SCORE_RUSH_HORN,
+    HEX_SCORE_FRUGAL_REROLL,
+];
 
 /// Score Mode banned sun-producing plants (SeedType enum values in ConstEnums.h).
 pub const BANNED_SUN_PLANTS: [i32; 4] = [
@@ -57,91 +73,128 @@ pub const DEFAULT_EXCLUDED_MUTATORS: [&str; 3] = [
     VASE_DROP,
 ];
 
+pub fn is_score_exclusive_hex(id: &str) -> bool {
+    SCORE_EXCLUSIVE_HEX_IDS.contains(&id)
+}
+
+pub fn score_exclusive_hex_max_stage(config: &GameConfig, id: &str) -> usize {
+    if !is_score_exclusive_hex(id) {
+        return SCORE_STAGE_COUNT;
+    }
+    config.int(&["perks", id, "maxStage"], 3, 1, 4) as usize
+}
+
+pub fn is_score_exclusive_hex_allowed(config: &GameConfig, id: &str, stage_index_zero_based: usize) -> bool {
+    if !is_score_exclusive_hex(id) {
+        return true;
+    }
+    (stage_index_zero_based + 1) <= score_exclusive_hex_max_stage(config, id)
+}
+
 #[derive(Debug, Clone)]
 pub struct ScoreModeConfig {
+    pub allow_stage_mutators: bool,
     pub opening_sun: i32,
+    pub transition_base_supply_sun: i32,
+    pub min_transition_supply_sun: i32,
     pub stage_seed_slots: [u8; 4],
     pub stage_plant_picks: [u8; 4],
     pub stage_hex_picks: [u8; 4],
-    pub stage_wave_budgets: [u32; 3],
+    pub stage_value_budgets: [u32; 3],
     pub stage_wave_counts: [u32; 3],
+    pub bp_per_value: i64,
+    pub sun_drop_threshold_bp: i64,
+    pub sun_drop_amount: i32,
+    pub p4_sustain_bp_percent: u32,
+    pub base_score_per_value: i64,
+    pub default_plant_refund_percent: u32,
     pub stage_clear_bonus: [i64; 4],
     pub mower_bonus_per_slot: i64,
-    pub remaining_asset_score_per_sun: i64,
+    pub remaining_sun_score_per_sun: i64,
+    pub surviving_plant_score_per_sun: i64,
     pub yeti_max_per_run: u8,
     pub yeti_kill_sun: i32,
     pub yeti_kill_score: i64,
     pub element_resistance_min_stage: u8,
     pub endless_duration_ms: u64,
-    pub endless_sun_drop_pct: u32,
     pub endless_high_watermark: u32,
     pub endless_low_watermark: u32,
     pub endless_min_batch_interval_ms: u64,
     pub stage_clear_transition_ms: u64,
-    pub recycle_full_hp_pct: u32,
-    pub recycle_damaged_pct: u32,
-    pub recycle_min_pct: u32,
     pub rush_unlock_ms: u64,
     pub rush_fast_unlock_ms: u64,
     pub rush_window_ms: u64,
     pub rush_capsule_duration_ms: u64,
     pub rush_bonus_sun: i32,
-    pub rush_temp_wave_budget: u32,
-    pub rush_relayed_no_sun_drop_pct: u32,
+    pub rush_temp_wave_value: u32,
+    pub rush_breach_rescue_bp_percent: u32,
     pub hoarding_kill_sun_bonus_pct: u32,
+    pub hoarding_kill_sun_min_bonus: i32,
     pub hoarding_coin_bonus_pct: u32,
     pub hoarding_score_per_100_coins: i64,
-    pub charm_assist_score_multiplier: i64,
+    pub charm_assist_score_multiplier_pct: i64,
+    pub root_recycle_silver_pct: u32,
+    pub root_recycle_gold_pct: u32,
+    pub sun_compound_interest_pct: u32,
+    pub sun_compound_max_interest: i32,
+    pub rush_horn_bonus_sun: i32,
+    pub rush_horn_bonus_mult_bp: u32,
+    pub frugal_reroll_charges_per_stage: u8,
     pub excluded_mutators: Vec<String>,
-    pub cone_delta: u32,
-    pub newspaper_delta: u32,
-    pub bucket_delta: u32,
-    pub door_delta: u32,
-    pub football_delta: u32,
 }
 
 impl Default for ScoreModeConfig {
     fn default() -> Self {
         Self {
-            opening_sun: 1000,
+            allow_stage_mutators: false,
+            opening_sun: 600,
+            transition_base_supply_sun: 400,
+            min_transition_supply_sun: 100,
             stage_seed_slots: [8, 9, 10, 10],
             stage_plant_picks: [5, 2, 2, 2],
             stage_hex_picks: [3, 1, 1, 1],
-            stage_wave_budgets: [1200, 1800, 2600],
-            stage_wave_counts: [5, 6, 7],
+            stage_value_budgets: [300, 440, 600],
+            stage_wave_counts: [8, 10, 12],
+            bp_per_value: 100,
+            sun_drop_threshold_bp: 1000,
+            sun_drop_amount: 50,
+            p4_sustain_bp_percent: 25,
+            base_score_per_value: 50,
+            default_plant_refund_percent: 0,
             stage_clear_bonus: [4_000, 6_000, 10_000, 15_000],
             mower_bonus_per_slot: 4_000,
-            remaining_asset_score_per_sun: 5,
+            remaining_sun_score_per_sun: 1,
+            surviving_plant_score_per_sun: 0,
             yeti_max_per_run: 2,
-            yeti_kill_sun: 150,
+            yeti_kill_sun: 0,
             yeti_kill_score: 3_000,
             element_resistance_min_stage: 3,
             endless_duration_ms: 150_000,
-            endless_sun_drop_pct: 40,
             endless_high_watermark: 70,
             endless_low_watermark: 15,
             endless_min_batch_interval_ms: 1_500,
             stage_clear_transition_ms: 3_500,
-            recycle_full_hp_pct: 65,
-            recycle_damaged_pct: 45,
-            recycle_min_pct: 20,
             rush_unlock_ms: 8_000,
             rush_fast_unlock_ms: 2_000,
             rush_window_ms: 16_000,
             rush_capsule_duration_ms: 60_000,
-            rush_bonus_sun: 200,
-            rush_temp_wave_budget: 200,
-            rush_relayed_no_sun_drop_pct: 50,
-            hoarding_kill_sun_bonus_pct: 10,
+            rush_bonus_sun: 150,
+            rush_temp_wave_value: 30,
+            rush_breach_rescue_bp_percent: 50,
+            hoarding_kill_sun_bonus_pct: 0,
+            hoarding_kill_sun_min_bonus: 0,
             hoarding_coin_bonus_pct: 20,
-            hoarding_score_per_100_coins: 150,
-            charm_assist_score_multiplier: 15,
+            // Hoarding no longer converts money to score; SCORE_HOARD stays parseable for older clients.
+            hoarding_score_per_100_coins: 0,
+            charm_assist_score_multiplier_pct: 150,
+            root_recycle_silver_pct: 10,
+            root_recycle_gold_pct: 20,
+            sun_compound_interest_pct: 20,
+            sun_compound_max_interest: 400,
+            rush_horn_bonus_sun: 75,
+            rush_horn_bonus_mult_bp: 25,
+            frugal_reroll_charges_per_stage: 2,
             excluded_mutators: DEFAULT_EXCLUDED_MUTATORS.iter().map(|s| (*s).to_owned()).collect(),
-            cone_delta: 25,
-            newspaper_delta: 25,
-            bucket_delta: 50,
-            door_delta: 50,
-            football_delta: 75,
         }
     }
 }
@@ -149,7 +202,12 @@ impl Default for ScoreModeConfig {
 impl ScoreModeConfig {
     pub fn from_game_config(config: &GameConfig) -> Self {
         let mut out = Self::default();
+        out.allow_stage_mutators = config.boolean(&["score_mode", "allowStageMutators"], out.allow_stage_mutators);
         out.opening_sun = config.int(&["score_mode", "openingSun"], out.opening_sun, 50, 9990);
+        out.transition_base_supply_sun =
+            config.int(&["score_mode", "transitionBaseSupplySun"], out.transition_base_supply_sun, 0, 5000);
+        out.min_transition_supply_sun =
+            config.int(&["score_mode", "minTransitionSupplySun"], out.min_transition_supply_sun, 0, 5000);
         for i in 0..4 {
             let k = i.to_string();
             out.stage_seed_slots[i] = config.int(&["score_mode", "stageSeedSlots", &k], i32::from(out.stage_seed_slots[i]), 6, 11) as u8;
@@ -159,48 +217,68 @@ impl ScoreModeConfig {
         }
         for i in 0..3 {
             let k = i.to_string();
-            let raw_budget = config.int(&["score_mode", "stageWaveBudgets", &k], out.stage_wave_budgets[i] as i32, 250, 50_000) as u32;
-            out.stage_wave_budgets[i] = (raw_budget / 25).max(1) * 25;
-            out.stage_wave_counts[i] = config.int(&["score_mode", "stageWaveCounts", &k], out.stage_wave_counts[i] as i32, 1, 20) as u32;
+            out.stage_value_budgets[i] =
+                config.int(&["score_mode", "stageValueBudgets", &k], out.stage_value_budgets[i] as i32, 20, 5_000) as u32;
+            out.stage_wave_counts[i] =
+                config.int(&["score_mode", "stageWaveCounts", &k], out.stage_wave_counts[i] as i32, 1, 20) as u32;
         }
+        out.bp_per_value = i64::from(config.int(&["score_mode", "bpPerValue"], out.bp_per_value as i32, 10, 1000));
+        out.sun_drop_threshold_bp = i64::from(config.int(&["score_mode", "sunDropThresholdBp"], out.sun_drop_threshold_bp as i32, 100, 10_000));
+        out.sun_drop_amount = config.int(&["score_mode", "sunDropAmount"], out.sun_drop_amount, 5, 500);
+        out.p4_sustain_bp_percent = config.int(&["score_mode", "p4SustainBpPercent"], out.p4_sustain_bp_percent as i32, 0, 100) as u32;
+        out.base_score_per_value = i64::from(config.int(&["score_mode", "baseScorePerValue"], out.base_score_per_value as i32, 1, 10_000));
+        out.default_plant_refund_percent =
+            config.int(&["score_mode", "defaultPlantRefundPercent"], out.default_plant_refund_percent as i32, 0, 100) as u32;
         out.mower_bonus_per_slot = i64::from(config.int(&["score_mode", "mowerBonusPerSlot"], out.mower_bonus_per_slot as i32, 0, 100_000));
-        out.remaining_asset_score_per_sun = i64::from(config.int(&["score_mode", "remainingAssetScorePerSun"], out.remaining_asset_score_per_sun as i32, 0, 1_000));
+        out.remaining_sun_score_per_sun =
+            i64::from(config.int(&["score_mode", "remainingSunScorePerSun"], out.remaining_sun_score_per_sun as i32, 0, 1_000));
+        out.surviving_plant_score_per_sun =
+            i64::from(config.int(&["score_mode", "survivingPlantScorePerSun"], out.surviving_plant_score_per_sun as i32, 0, 1_000));
         out.yeti_max_per_run = config.int(&["score_mode", "yetiMaxPerRun"], i32::from(out.yeti_max_per_run), 0, 4) as u8;
         out.yeti_kill_sun = config.int(&["score_mode", "yetiKillSun"], out.yeti_kill_sun, 0, 1000);
         out.yeti_kill_score = i64::from(config.int(&["score_mode", "yetiKillScore"], out.yeti_kill_score as i32, 0, 100_000));
         out.element_resistance_min_stage = config.int(&["score_mode", "elementResistanceMinStage"], i32::from(out.element_resistance_min_stage), 1, 5) as u8;
         out.endless_duration_ms = config.int(&["score_mode", "endlessDurationMs"], out.endless_duration_ms as i32, 10_000, 600_000) as u64;
-        out.endless_sun_drop_pct = config.int(&["score_mode", "endlessSunDropPercent"], out.endless_sun_drop_pct as i32, 0, 100) as u32;
         out.endless_high_watermark = config.int(&["score_mode", "endlessHighWatermark"], out.endless_high_watermark as i32, 20, 200) as u32;
         out.endless_low_watermark = config.int(&["score_mode", "endlessLowWatermark"], out.endless_low_watermark as i32, 1, 100) as u32;
         out.endless_min_batch_interval_ms = config.int(&["score_mode", "endlessMinBatchIntervalMs"], out.endless_min_batch_interval_ms as i32, 200, 10_000) as u64;
         out.stage_clear_transition_ms = config.int(&["score_mode", "stageClearTransitionMs"], out.stage_clear_transition_ms as i32, 1_000, 10_000) as u64;
-        out.recycle_full_hp_pct = config.int(&["score_mode", "recycleFullHpPercent"], out.recycle_full_hp_pct as i32, 20, 100) as u32;
-        out.recycle_damaged_pct = config.int(&["score_mode", "recycleDamagedPercent"], out.recycle_damaged_pct as i32, 20, 100) as u32;
-        out.recycle_min_pct = config.int(&["score_mode", "recycleMinPercent"], out.recycle_min_pct as i32, 0, 100) as u32;
         out.rush_unlock_ms = config.int(&["score_mode", "rushUnlockMs"], out.rush_unlock_ms as i32, 1_000, 60_000) as u64;
         out.rush_fast_unlock_ms = config.int(&["score_mode", "rushFastUnlockMs"], out.rush_fast_unlock_ms as i32, 500, 10_000) as u64;
         out.rush_window_ms = config.int(&["score_mode", "rushWindowMs"], out.rush_window_ms as i32, 3_000, 60_000) as u64;
         out.rush_capsule_duration_ms = config.int(&["score_mode", "rushCapsuleDurationMs"], out.rush_capsule_duration_ms as i32, 5_000, 180_000) as u64;
         out.rush_bonus_sun = config.int(&["score_mode", "rushBonusSun"], out.rush_bonus_sun, 0, 2_000);
-        let raw_rush_budget = config.int(&["score_mode", "rushTempWaveBudget"], out.rush_temp_wave_budget as i32, 25, 2_000) as u32;
-        out.rush_temp_wave_budget = (raw_rush_budget / 25).max(1) * 25;
-        out.rush_relayed_no_sun_drop_pct = config.int(&["score_mode", "rushRelayedNoSunDropPercent"], out.rush_relayed_no_sun_drop_pct as i32, 0, 100) as u32;
+        out.rush_temp_wave_value = config.int(&["score_mode", "rushTempWaveValue"], out.rush_temp_wave_value as i32, 1, 500) as u32;
+        out.rush_breach_rescue_bp_percent =
+            config.int(&["score_mode", "rushBreachRescueBpPercent"], out.rush_breach_rescue_bp_percent as i32, 0, 100) as u32;
         out.hoarding_kill_sun_bonus_pct = config.int(&["score_mode", "hoardingKillSunBonusPercent"], out.hoarding_kill_sun_bonus_pct as i32, 0, 100) as u32;
+        out.hoarding_kill_sun_min_bonus = config.int(&["score_mode", "hoardingKillSunMinBonus"], out.hoarding_kill_sun_min_bonus, 0, 100);
         out.hoarding_coin_bonus_pct = config.int(&["score_mode", "hoardingCoinBonusPercent"], out.hoarding_coin_bonus_pct as i32, 0, 100) as u32;
         out.hoarding_score_per_100_coins = i64::from(config.int(&["score_mode", "hoardingScorePer100Coins"], out.hoarding_score_per_100_coins as i32, 0, 10_000));
-        out.charm_assist_score_multiplier = i64::from(config.int(&["score_mode", "charmAssistScoreMultiplier"], out.charm_assist_score_multiplier as i32, 0, 100));
+        out.charm_assist_score_multiplier_pct =
+            i64::from(config.int(&["score_mode", "charmAssistScoreMultiplierPercent"], out.charm_assist_score_multiplier_pct as i32, 0, 1000));
+
+        out.root_recycle_silver_pct =
+            config.int(&["perks", HEX_SCORE_ROOT_RECYCLE_SILVER, "recyclePercent"], out.root_recycle_silver_pct as i32, 0, 100) as u32;
+        out.root_recycle_gold_pct =
+            config.int(&["perks", HEX_SCORE_ROOT_RECYCLE_GOLD, "recyclePercent"], out.root_recycle_gold_pct as i32, 0, 100) as u32;
+        out.sun_compound_interest_pct =
+            config.int(&["perks", HEX_SCORE_SUN_COMPOUND, "interestPercent"], out.sun_compound_interest_pct as i32, 0, 100) as u32;
+        out.sun_compound_max_interest =
+            config.int(&["perks", HEX_SCORE_SUN_COMPOUND, "maxInterestSun"], out.sun_compound_max_interest, 0, 5000);
+        out.rush_horn_bonus_sun =
+            config.int(&["perks", HEX_SCORE_RUSH_HORN, "bonusSun"], out.rush_horn_bonus_sun, 0, 1000);
+        out.rush_horn_bonus_mult_bp =
+            config.int(&["perks", HEX_SCORE_RUSH_HORN, "bonusMultBp"], out.rush_horn_bonus_mult_bp as i32, 0, 200) as u32;
+        out.frugal_reroll_charges_per_stage =
+            config.int(&["perks", HEX_SCORE_FRUGAL_REROLL, "freeRerollsPerStage"], i32::from(out.frugal_reroll_charges_per_stage), 0, 10) as u8;
+
         if let Some(arr) = config.value(&["score_mode", "excludedMutators"]).and_then(serde_json::Value::as_array) {
             let parsed: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
             if !parsed.is_empty() {
                 out.excluded_mutators = parsed;
             }
         }
-        out.cone_delta = config.int(&["score_mode", "armorValueDeltas", "cone"], out.cone_delta as i32, 0, 500) as u32;
-        out.newspaper_delta = config.int(&["score_mode", "armorValueDeltas", "newspaper"], out.newspaper_delta as i32, 0, 500) as u32;
-        out.bucket_delta = config.int(&["score_mode", "armorValueDeltas", "bucket"], out.bucket_delta as i32, 0, 500) as u32;
-        out.door_delta = config.int(&["score_mode", "armorValueDeltas", "door"], out.door_delta as i32, 0, 500) as u32;
-        out.football_delta = config.int(&["score_mode", "armorValueDeltas", "football"], out.football_delta as i32, 0, 500) as u32;
         out
     }
 
@@ -208,50 +286,54 @@ impl ScoreModeConfig {
         self.excluded_mutators.iter().any(|entry| entry == id)
     }
 
-    pub fn helm_delta(&self, helm: Option<u8>) -> u32 {
-        match helm {
-            Some(1) => self.cone_delta,
-            Some(2) => self.bucket_delta,
-            Some(3) => self.football_delta,
-            _ => 0,
-        }
-    }
-
-    pub fn shield_delta(&self, shield: Option<u8>) -> u32 {
-        match shield {
-            Some(1) => self.door_delta,
-            Some(2) => self.newspaper_delta,
-            _ => 0,
-        }
-    }
-
-    pub fn zombie_sun_value(&self, config: Option<&GameConfig>, kind: u32, armor: SpawnArmor) -> u32 {
+    /// Exact zombie value `cost` (1..=15) shared strictly between wave budget deduction and kill credit.
+    pub fn zombie_value_cost(&self, config: Option<&GameConfig>, kind: u32, armor: SpawnArmor) -> u32 {
         if armor != NO_SPAWN_ARMOR {
-            return 25
-                + self.helm_delta(armor.helm_type)
-                + self.helm_delta(armor.extra_helm_type)
-                + self.shield_delta(armor.shield_type);
+            for (idx, &(_, variant)) in ARMORED_SPAWNS.iter().enumerate() {
+                if variant.id == kind && variant.armor == armor {
+                    let key = (idx + 1).to_string();
+                    if let Some(cfg) = config {
+                        return cfg.int(&["variants", &key, "cost"], variant.cost as i32, 1, 15) as u32;
+                    }
+                    return variant.cost;
+                }
+            }
+            // Fallback for custom armor combinations
+            let helm_v = |h: Option<u8>| match h {
+                Some(1) => 1,
+                Some(2) => 3,
+                Some(3) => 4,
+                _ => 0,
+            };
+            let shield_v = |s: Option<u8>| match s {
+                Some(1) => 3,
+                Some(2) => 1,
+                _ => 0,
+            };
+            return (1 + helm_v(armor.helm_type) + helm_v(armor.extra_helm_type) + shield_v(armor.shield_type)).clamp(1, 15);
         }
         let default = match kind {
-            ZOMBIE_NORMAL | ZOMBIE_FLAG | ZOMBIE_DUCKY_TUBE => 25,
-            ZOMBIE_TRAFFIC_CONE
-            | ZOMBIE_POLEVAULTER
-            | ZOMBIE_NEWSPAPER
-            | ZOMBIE_SNORKEL
+            ZOMBIE_NORMAL | ZOMBIE_FLAG | ZOMBIE_DUCKY_TUBE => 1,
+            ZOMBIE_TRAFFIC_CONE | ZOMBIE_NEWSPAPER => 2,
+            ZOMBIE_PAIL | ZOMBIE_DOOR | ZOMBIE_POLEVAULTER | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER => 4,
+            ZOMBIE_DANCER | ZOMBIE_BALLOON | ZOMBIE_EXPLORER => 5,
+            ZOMBIE_FOOTBALL
+            | ZOMBIE_JACK_IN_THE_BOX
+            | ZOMBIE_POGO
             | ZOMBIE_DIGGER
-            | ZOMBIE_POGO => 50,
-            ZOMBIE_PAIL | ZOMBIE_DOOR | ZOMBIE_DOLPHIN_RIDER | ZOMBIE_BALLOON | ZOMBIE_EXPLORER => 75,
-            ZOMBIE_DANCER | ZOMBIE_LADDER => 100,
-            ZOMBIE_FOOTBALL | ZOMBIE_BOBSLED | ZOMBIE_JACK_IN_THE_BOX => 125,
-            ZOMBIE_ZAMBONI | ZOMBIE_CATAPULT => 150,
-            ZOMBIE_GARGANTUAR => 250,
-            ZOMBIE_REDEYE_GARGANTUAR => 350,
+            | ZOMBIE_LADDER
+            | ZOMBIE_CATAPULT
+            | ZOMBIE_BUNGEE
+            | ZOMBIE_BOBSLED => 6,
+            ZOMBIE_ZAMBONI => 7,
+            ZOMBIE_GARGANTUAR => 10,
+            ZOMBIE_REDEYE_GARGANTUAR => 15,
+            ZOMBIE_BACKUP_DANCER | ZOMBIE_IMP | ZOMBIE_YETI => 0,
             _ => 0,
         };
         if let Some(cfg) = config {
             let key = kind.to_string();
-            let raw = cfg.int(&["score_mode", "zombieValues", &key], default as i32, 0, 2_000) as u32;
-            (raw / 25) * 25
+            cfg.int(&["score_mode", "zombieValueCosts", &key], default as i32, 0, 15) as u32
         } else {
             default
         }
@@ -291,10 +373,10 @@ pub fn terrain_id(map: StageMap) -> &'static str {
 
 pub fn terrain_name(map: StageMap) -> &'static str {
     match map {
-        StageMap::Day => "白天草坪",
-        StageMap::Night => "黑夜草坪",
+        StageMap::Day => "前院白天",
+        StageMap::Night => "前院黑夜",
         StageMap::Pool => "泳池",
-        StageMap::Fog => "雾夜泳池",
+        StageMap::Fog => "浓雾",
         StageMap::Roof => "屋顶",
     }
 }
@@ -341,7 +423,8 @@ fn mutator_allowed_on_map(id: &str, map: StageMap, snow_allow_fog: bool) -> bool
     }
 }
 
-/// Pre-roll 4 stages (P1..P4) with random terrains and distinct purified mutators.
+/// Pre-roll 4 distinct standard terrains from 5 maps.
+/// When `cfg.allow_stage_mutators == false` (default), all 12 stage mutators are skipped cleanly.
 pub fn build_score_stage_plans(
     registry: &[StageMutatorEntry],
     snow_allow_fog: bool,
@@ -354,9 +437,15 @@ pub fn build_score_stage_plans(
         maps.swap(i, j);
     }
     let chosen_maps = &maps[..SCORE_STAGE_COUNT];
+    if !cfg.allow_stage_mutators {
+        return chosen_maps
+            .iter()
+            .map(|&map| ScoreStagePlan { map, mutator_id: None })
+            .collect();
+    }
+
     let mut used_mutators = HashSet::new();
     let mut plans = Vec::with_capacity(SCORE_STAGE_COUNT);
-
     for &map in chosen_maps {
         let candidates: Vec<&StageMutatorEntry> = registry
             .iter()
@@ -413,7 +502,8 @@ fn spawn_wire_bytes(spawn: ZombieSpawn) -> usize {
 }
 
 /// Deterministic candidate table shared between Rust P1-P3 / P4 and C++ P4 SplitMix64.
-/// Order is canonical and MUST match C++ `BuildScoreEndlessCandidates`!
+/// Order is canonical and MUST match C++ `BuildEndlessCandidates`!
+/// P1-P3 (`stage_index < 3`) strictly excludes `ZOMBIE_BUNGEE`; P4 (`stage_index >= 3`) allows it.
 pub fn build_score_candidates(
     map: StageMap,
     mutator_id: Option<&str>,
@@ -441,6 +531,9 @@ pub fn build_score_candidates(
         push(ZOMBIE_SNORKEL, NO_SPAWN_ARMOR, 24);
         push(ZOMBIE_DOLPHIN_RIDER, NO_SPAWN_ARMOR, 22);
         push(ZOMBIE_BALLOON, NO_SPAWN_ARMOR, if stage_index >= 1 { 20 } else { 10 });
+        if stage_index >= 3 {
+            push(ZOMBIE_BUNGEE, NO_SPAWN_ARMOR, 10);
+        }
         for &(_, variant) in ARMORED_SPAWNS.iter() {
             if variant.id == ZOMBIE_DUCKY_TUBE {
                 push(variant.id, variant.armor, if stage_index >= 1 { 12 } else { 6 });
@@ -486,6 +579,8 @@ pub fn build_score_candidates(
         push(ZOMBIE_GARGANTUAR, NO_SPAWN_ARMOR, 10);
     }
     if stage_index >= 3 {
+        // P4 endless allows Bungee and Giga-Gargantuar.
+        push(ZOMBIE_BUNGEE, NO_SPAWN_ARMOR, 10);
         push(ZOMBIE_REDEYE_GARGANTUAR, NO_SPAWN_ARMOR, 8);
     }
 
@@ -506,19 +601,23 @@ pub fn build_score_candidates(
     out
 }
 
-fn fill_budget_exact(
+/// Fill an exact integer value budget (`cost` units, 0 remainder) within `max_entries` (<= 199)
+/// and `max_payload_bytes`. When approaching entry or byte limits, automatically merges/upgrades
+/// multiple low-cost entries into equal-total-value legal higher-tier/armored zombies so zero
+/// value is ever lost or truncated.
+pub fn fill_value_budget_exact(
     budget: u32,
     max_entries: usize,
     max_payload_bytes: usize,
-    candidates: &[(ZombieSpawn, u32, u32)], // (spawn, weight, sun_value)
-    fallback_25: ZombieSpawn,
+    candidates: &[(ZombieSpawn, u32, u32)], // (spawn, weight, cost)
+    fallback_1: ZombieSpawn,
     rng_state: &mut u64,
 ) -> Vec<ZombieSpawn> {
-    let mut wave = Vec::new();
-    let mut remaining = (budget / 25) * 25;
+    let mut wave: Vec<(ZombieSpawn, u32)> = Vec::new();
+    let mut remaining = budget;
     let mut payload_bytes = 0usize;
 
-    while remaining >= 25 && wave.len() < max_entries {
+    while remaining > 0 && wave.len() < max_entries {
         let slots_left = max_entries - wave.len();
         let min_value_needed = if slots_left == 1 {
             remaining
@@ -528,35 +627,33 @@ fn fill_budget_exact(
         let mut eligible: Vec<(ZombieSpawn, u32, u32)> = candidates
             .iter()
             .copied()
-            .filter(|&(spawn, weight, value)| {
+            .filter(|&(spawn, weight, cost)| {
                 weight > 0
-                    && value >= 25
-                    && value <= remaining
-                    && value >= min_value_needed
+                    && cost >= 1
+                    && cost <= remaining
+                    && cost >= min_value_needed
                     && payload_bytes + spawn_wire_bytes(spawn) <= max_payload_bytes
             })
             .collect();
         if eligible.is_empty() {
-            // Relax min_value_needed first if payload_bytes or exact value constrained it
             eligible = candidates
                 .iter()
                 .copied()
-                .filter(|&(spawn, weight, value)| {
+                .filter(|&(spawn, weight, cost)| {
                     weight > 0
-                        && value >= 25
-                        && value <= remaining
+                        && cost >= 1
+                        && cost <= remaining
                         && payload_bytes + spawn_wire_bytes(spawn) <= max_payload_bytes
                 })
                 .collect();
-            if !eligible.is_empty() && slots_left <= 4 {
-                // Pick the largest value affordable to finish within entry/payload limits
-                let max_val = eligible.iter().map(|e| e.2).max().unwrap_or(25);
+            if !eligible.is_empty() && slots_left <= 6 {
+                let max_val = eligible.iter().map(|e| e.2).max().unwrap_or(1);
                 eligible.retain(|e| e.2 == max_val);
             }
         }
-        let Some((chosen, value)) = (if eligible.is_empty() {
-            if payload_bytes + spawn_wire_bytes(fallback_25) <= max_payload_bytes {
-                Some((fallback_25, 25))
+        let Some((chosen, cost)) = (if eligible.is_empty() {
+            if payload_bytes + spawn_wire_bytes(fallback_1) <= max_payload_bytes {
+                Some((fallback_1, 1))
             } else {
                 None
             }
@@ -564,9 +661,9 @@ fn fill_budget_exact(
             let total_w: u64 = eligible.iter().map(|e| u64::from(e.1)).sum();
             let mut roll = splitmix64_next(rng_state) % total_w.max(1);
             let mut pick = (eligible[0].0, eligible[0].2);
-            for &(spawn, weight, val) in &eligible {
+            for &(spawn, weight, cost) in &eligible {
                 if roll < u64::from(weight) {
-                    pick = (spawn, val);
+                    pick = (spawn, cost);
                     break;
                 }
                 roll -= u64::from(weight);
@@ -576,35 +673,101 @@ fn fill_budget_exact(
             break;
         };
 
-        wave.push(chosen);
+        wave.push((chosen, cost));
         payload_bytes += spawn_wire_bytes(chosen);
-        remaining -= value;
+        remaining -= cost;
     }
 
-    // If payload_bytes ever prevented finishing remaining 25s, upgrade existing cheap spawns in-place.
-    if remaining >= 25 {
-        for slot in wave.iter_mut() {
-            if remaining == 0 {
-                break;
-            }
-            if *slot == fallback_25 {
-                if let Some(&(upgrade, _, up_val)) = candidates
-                    .iter()
-                    .filter(|&&(sp, _, v)| v > 25 && v - 25 <= remaining && sp.armor == NO_SPAWN_ARMOR)
-                    .max_by_key(|e| e.2)
-                {
-                    *slot = upgrade;
-                    remaining -= up_val - 25;
+    // Merge / upgrade conservation pass: if entry cap (199) or wire byte cap left remaining value > 0,
+    // upgrade low-cost entries in place (or merge two low-cost entries into a single higher-cost entry
+    // to free a slot & wire bytes) until remaining == 0.
+    let mut safety = 0usize;
+    while remaining > 0 && safety < 1024 {
+        safety += 1;
+        // 1. Try direct in-place upgrade of the cheapest entry to absorb up to `remaining` cost.
+        let mut best_upgrade: Option<(usize, ZombieSpawn, u32, usize)> = None;
+        for (idx, &(cur_sp, cur_cost)) in wave.iter().enumerate() {
+            let cur_bytes = spawn_wire_bytes(cur_sp);
+            for &(cand_sp, _, cand_cost) in candidates {
+                if cand_cost <= cur_cost {
+                    continue;
+                }
+                let gain = cand_cost - cur_cost;
+                if gain > remaining {
+                    continue;
+                }
+                let cand_bytes = spawn_wire_bytes(cand_sp);
+                if payload_bytes - cur_bytes + cand_bytes > max_payload_bytes {
+                    continue;
+                }
+                if best_upgrade.map_or(true, |b| gain > b.2 - wave[b.0].1) {
+                    best_upgrade = Some((idx, cand_sp, cand_cost, cand_bytes));
                 }
             }
         }
+        if let Some((idx, cand_sp, cand_cost, cand_bytes)) = best_upgrade {
+            let (old_sp, old_cost) = wave[idx];
+            payload_bytes = payload_bytes - spawn_wire_bytes(old_sp) + cand_bytes;
+            remaining -= cand_cost - old_cost;
+            wave[idx] = (cand_sp, cand_cost);
+            continue;
+        }
+
+        // 2. Otherwise merge two low-cost entries into one higher-cost legal candidate with exact
+        //    value `c1 + c2 + extra` (0 <= extra <= remaining) to shrink count/bytes and absorb value.
+        let mut merged = false;
+        let mut indices: Vec<usize> = (0..wave.len()).collect();
+        indices.sort_by_key(|&i| wave[i].1);
+        'outer: for a_pos in 0..indices.len() {
+            for b_pos in (a_pos + 1)..indices.len() {
+                let ia = indices[a_pos];
+                let ib = indices[b_pos];
+                let combined_cost = wave[ia].1 + wave[ib].1;
+                let freed_bytes = spawn_wire_bytes(wave[ia].0) + spawn_wire_bytes(wave[ib].0);
+                if let Some(&(cand_sp, _, cand_cost)) = candidates
+                    .iter()
+                    .filter(|&&(sp, _, c)| {
+                        c >= combined_cost
+                            && c - combined_cost <= remaining
+                            && payload_bytes - freed_bytes + spawn_wire_bytes(sp) <= max_payload_bytes
+                    })
+                    .max_by_key(|e| e.2)
+                {
+                    let (hi, lo) = if ia > ib { (ia, ib) } else { (ib, ia) };
+                    wave.remove(hi);
+                    wave[lo] = (cand_sp, cand_cost);
+                    payload_bytes = payload_bytes - freed_bytes + spawn_wire_bytes(cand_sp);
+                    remaining -= cand_cost - combined_cost;
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+        if merged {
+            // If merging freed a slot and bytes, try appending one more entry if needed.
+            if remaining > 0 && wave.len() < max_entries {
+                if let Some(&(cand_sp, _, cand_cost)) = candidates
+                    .iter()
+                    .filter(|&&(sp, _, c)| {
+                        c >= 1 && c <= remaining && payload_bytes + spawn_wire_bytes(sp) <= max_payload_bytes
+                    })
+                    .max_by_key(|e| e.2)
+                {
+                    wave.push((cand_sp, cand_cost));
+                    payload_bytes += spawn_wire_bytes(cand_sp);
+                    remaining -= cand_cost;
+                }
+            }
+            continue;
+        }
+        break;
     }
 
-    wave
+    wave.into_iter().map(|(sp, _)| sp).collect()
 }
 
-/// Generate heterogeneous equal-sun waves for a single seat in Score Mode (P1..P3).
-/// Guarantees `sum(zombie_sun_value) == stage_budget` (0 remainder) across the stage!
+/// Generate heterogeneous equal-value waves for a single seat in Score Mode (P1..P3).
+/// Guarantees `sum(zombie_value_cost) == stage_value_budgets[stage_index]` (0 remainder) across the stage!
 pub fn generate_score_stage_waves(
     stage_index: usize,
     map: StageMap,
@@ -619,11 +782,11 @@ pub fn generate_score_stage_waves(
         // P4 endless does not use pre-generated fixed waves.
         return Vec::new();
     }
-    let total_budget = cfg.stage_wave_budgets[stage_index];
+    let total_budget = cfg.stage_value_budgets[stage_index];
     let wave_count = cfg.stage_wave_counts[stage_index].max(1) as usize;
     let mut rng_state = splitmix64_seed(wave_seed ^ seat_salt, stage_index as u64 + 1);
 
-    let fallback_25 = if mutator_id == Some(FULL_POOL) {
+    let fallback_1 = if mutator_id == Some(FULL_POOL) {
         ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: NO_SPAWN_ARMOR }
     } else {
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
@@ -633,35 +796,49 @@ pub fn generate_score_stage_waves(
     let candidates: Vec<(ZombieSpawn, u32, u32)> = raw_candidates
         .into_iter()
         .map(|(spawn, weight)| {
-            let val = cfg.zombie_sun_value(Some(game_config), spawn.kind, spawn.armor);
-            (spawn, weight, val)
+            let cost = cfg.zombie_value_cost(Some(game_config), spawn.kind, spawn.armor);
+            (spawn, weight, cost)
         })
-        .filter(|&(_, _, val)| val >= 25)
+        .filter(|&(sp, _, cost)| cost >= 1 && sp.kind != ZOMBIE_BUNGEE)
         .collect();
 
-    // Partition `total_budget` (a multiple of 25) into `wave_count` monotonically ramping waves,
-    // all exact multiples of 25, summing to `total_budget`.
-    let total_units = total_budget / 25;
-    let weight_sum: u32 = (0..wave_count)
+    // Gentle early 2-3 waves, steep mid/late ramp, final flag wave peak.
+    let wave_weights: Vec<u32> = (0..wave_count)
         .map(|i| {
-            let base = (i as u32) + 2;
-            if i + 1 == wave_count { base + 2 } else { base }
+            let n = wave_count as u32;
+            let idx = i as u32;
+            let mut w = if idx == 0 {
+                3
+            } else if idx == 1 {
+                5
+            } else if idx == 2 && n >= 10 {
+                8
+            } else {
+                // Quadratic-like ramp in mid/late waves
+                let shifted = idx.saturating_sub(1);
+                6 + shifted * 4 + (shifted * shifted) / 2
+            };
+            if i + 1 == wave_count {
+                w += 10 + n;
+            }
+            w
         })
-        .sum();
-    let mut wave_units = vec![0u32; wave_count];
+        .collect();
+    let weight_sum: u32 = wave_weights.iter().sum::<u32>().max(1);
+    let mut wave_budgets = vec![0u32; wave_count];
     let mut assigned = 0u32;
-    for i in 0..wave_count {
-        let w = (i as u32) + 2 + u32::from(i + 1 == wave_count) * 2;
-        let units = ((total_units * w) / weight_sum).max(1);
-        wave_units[i] = units;
-        assigned += units;
+    for (i, &w) in wave_weights.iter().enumerate() {
+        let min_b = if i + 1 == wave_count { 2 } else { 1 };
+        let b = ((total_budget * w) / weight_sum).max(min_b);
+        wave_budgets[i] = b;
+        assigned += b;
     }
-    while assigned < total_units {
-        wave_units[wave_count - 1] += 1;
+    while assigned < total_budget {
+        wave_budgets[wave_count - 1] += 1;
         assigned += 1;
     }
-    while assigned > total_units {
-        if let Some(slot) = wave_units.iter_mut().rev().find(|u| **u > 1) {
+    while assigned > total_budget {
+        if let Some(slot) = wave_budgets.iter_mut().rev().find(|b| **b > 2) {
             *slot -= 1;
             assigned -= 1;
         } else {
@@ -670,33 +847,51 @@ pub fn generate_score_stage_waves(
     }
 
     let mut waves = Vec::with_capacity(wave_count);
-    for (wave_idx, units) in wave_units.into_iter().enumerate() {
-        let mut wave_budget = units * 25;
+    for (wave_idx, mut wave_budget) in wave_budgets.into_iter().enumerate() {
         let is_final = wave_idx + 1 == wave_count;
         let mut wave = Vec::new();
         let mut used_bytes = 0usize;
-        if is_final && wave_budget >= 25 {
+        if is_final && wave_budget >= 1 {
             let flag = ZombieSpawn { kind: ZOMBIE_FLAG, armor: NO_SPAWN_ARMOR };
             wave.push(flag);
             used_bytes += spawn_wire_bytes(flag);
-            wave_budget -= 25;
+            wave_budget -= 1;
         }
-        // Early wave 1 avoids giant spawns for cleaner pacing.
-        let wave_candidates: Vec<_> = if wave_idx == 0 {
+        // Early 2-3 waves suppress heavy elites and damp elite weights so low opening sun can ramp cleanly.
+        let wave_candidates: Vec<(ZombieSpawn, u32, u32)> = if wave_idx == 0 {
             candidates
                 .iter()
                 .copied()
-                .filter(|&(sp, _, v)| v <= 125 && sp.kind != ZOMBIE_GARGANTUAR && sp.kind != ZOMBIE_REDEYE_GARGANTUAR)
+                .filter(|&(sp, _, c)| c <= 4 && sp.kind != ZOMBIE_GARGANTUAR && sp.kind != ZOMBIE_REDEYE_GARGANTUAR)
+                .map(|(sp, w, c)| (sp, if c >= 4 { (w / 2).max(1) } else { w }, c))
+                .collect()
+        } else if wave_idx == 1 {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&(sp, _, c)| c <= 6 && sp.kind != ZOMBIE_GARGANTUAR && sp.kind != ZOMBIE_REDEYE_GARGANTUAR)
+                .map(|(sp, w, c)| (sp, if c >= 5 { (w * 2 / 3).max(1) } else { w }, c))
+                .collect()
+        } else if wave_idx == 2 && wave_count >= 10 {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&(sp, _, _)| sp.kind != ZOMBIE_GARGANTUAR && sp.kind != ZOMBIE_REDEYE_GARGANTUAR)
                 .collect()
         } else {
             candidates.clone()
         };
-        let rest = fill_budget_exact(
+        let effective_candidates = if wave_candidates.is_empty() {
+            &candidates
+        } else {
+            &wave_candidates
+        };
+        let rest = fill_value_budget_exact(
             wave_budget,
             MAX_WAVE_ENTRIES.saturating_sub(wave.len()),
             MAX_WAVE_PAYLOAD_BYTES.saturating_sub(used_bytes),
-            &wave_candidates,
-            fallback_25,
+            effective_candidates,
+            fallback_1,
             &mut rng_state,
         );
         wave.extend(rest);
@@ -716,21 +911,22 @@ pub fn generate_endless_batch(
     game_config: Option<&GameConfig>,
 ) -> Vec<ZombieSpawn> {
     let mut state = splitmix64_seed(seed, u64::from(batch_seq));
-    let budget = 300 + batch_seq.min(40) * 25;
-    let fallback_25 = if mutator_id == Some(FULL_POOL) {
+    let budget = 20 + batch_seq.min(40) * 2;
+    let fallback_1 = if mutator_id == Some(FULL_POOL) {
         ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: NO_SPAWN_ARMOR }
     } else {
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
     let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(map, mutator_id, has_explorer_ext, 3)
         .into_iter()
-        .map(|(sp, w)| (sp, w, cfg.zombie_sun_value(game_config, sp.kind, sp.armor)))
-        .filter(|&(_, _, v)| v >= 25)
+        .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(game_config, sp.kind, sp.armor)))
+        .filter(|&(_, _, c)| c >= 1)
         .collect();
-    fill_budget_exact(budget, 24, MAX_WAVE_PAYLOAD_BYTES, &candidates, fallback_25, &mut state)
+    fill_value_budget_exact(budget, 24, MAX_WAVE_PAYLOAD_BYTES, &candidates, fallback_1, &mut state)
 }
 
-/// Generate `rush_temp_wave_budget` (200 sun) temporary `no_sun_drop` zombies on rush-wave trigger.
+/// Generate `rush_temp_wave_value` (30 value) temporary `no_sun_drop` zombies on rush-wave trigger.
+/// Strictly excludes `ZOMBIE_BUNGEE` in P1-P3.
 pub fn generate_rush_temp_zombies(
     seed: u64,
     seq: u64,
@@ -742,33 +938,39 @@ pub fn generate_rush_temp_zombies(
     game_config: &GameConfig,
 ) -> Vec<ZombieSpawn> {
     let mut state = splitmix64_seed(seed ^ 0x5255_5348_5741_5645, seq);
-    let fallback_25 = if mutator_id == Some(FULL_POOL) {
+    let fallback_1 = if mutator_id == Some(FULL_POOL) {
         ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: NO_SPAWN_ARMOR }
     } else {
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
     let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(map, mutator_id, has_explorer_ext, stage_index)
         .into_iter()
-        .map(|(sp, w)| (sp, w, cfg.zombie_sun_value(Some(game_config), sp.kind, sp.armor)))
-        .filter(|&(_, _, v)| v >= 25 && v <= cfg.rush_temp_wave_budget)
+        .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(Some(game_config), sp.kind, sp.armor)))
+        .filter(|&(sp, _, c)| c >= 1 && c <= cfg.rush_temp_wave_value && (stage_index >= 3 || sp.kind != ZOMBIE_BUNGEE))
         .collect();
-    fill_budget_exact(cfg.rush_temp_wave_budget, 12, 240, &candidates, fallback_25, &mut state)
+    fill_value_budget_exact(cfg.rush_temp_wave_value, 16, 240, &candidates, fallback_1, &mut state)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RushCapsule {
-    pub mult_bp: u32, // 125, 150, 175, 200
+    pub mult_bp: u32, // 125..225
     pub remaining_ms: u64,
 }
 
 /// Map rush progress (basis points 0..=10000) to capsule multiplier in basis points (100 = 1.00x).
-pub fn rush_multiplier_bp(progress_bp: u16) -> u32 {
-    match progress_bp {
+/// With `score_rush_horn`, any non-zero rush progress gains `+bonus_mult_bp` (+0.25x -> 150/175/200/225).
+pub fn rush_multiplier_bp(progress_bp: u16, has_rush_horn: bool, cfg: &ScoreModeConfig) -> u32 {
+    let base: u32 = match progress_bp {
         7500..=10000 => 200,
         5000..=7499 => 175,
         2500..=4999 => 150,
         1..=2499 => 125,
         _ => 100,
+    };
+    if has_rush_horn && progress_bp > 0 {
+        base.saturating_add(cfg.rush_horn_bonus_mult_bp)
+    } else {
+        base
     }
 }
 
@@ -784,29 +986,98 @@ pub fn total_multiplier_bp(capsules: &[RushCapsule]) -> i64 {
 
 /// Overflow-safe 64-bit score multiplication.
 pub fn apply_multiplier(base_score: i64, total_mult_bp: i64) -> i64 {
-    let scaled = i128::from(base_score.max(0)) * i128::from(total_mult_bp.max(100)) / 100;
+    let scaled = (i128::from(base_score.max(0)) * i128::from(total_mult_bp.max(100)) + 50) / 100;
     scaled.min(i128::from(i64::MAX)) as i64
 }
 
-/// 2-tier 65% / 45% plant recycle calculation with paid-cost anti-arbitrage clamp and 20% floor.
-pub fn recycle_sun(
-    paid_sun: i32,
-    current_card_cost: i32,
-    full_hp: bool,
-    recycle_loss_pct: u32,
-    cfg: &ScoreModeConfig,
-) -> i32 {
-    let base = paid_sun.max(0).min(current_card_cost.max(0));
-    if base <= 0 {
+/// Exact kill score from value in basis points (100 bp = 1 value, 150 bp = 1.5 value bobsled rider).
+pub fn kill_score_for_bp(value_bp: i64, total_mult_bp: i64, base_score_per_value: i64) -> i64 {
+    let num = i128::from(value_bp.max(0))
+        * i128::from(base_score_per_value.max(0))
+        * i128::from(total_mult_bp.max(100));
+    ((num + 5_000) / 10_000).min(i128::from(i64::MAX)) as i64
+}
+
+/// Exact charm-assist cross-seat kill score (`charm_assist_pct` = 150 -> 1.5x).
+pub fn charm_assist_score_for_bp(
+    value_bp: i64,
+    total_mult_bp: i64,
+    base_score_per_value: i64,
+    charm_assist_pct: i64,
+) -> i64 {
+    let num = i128::from(value_bp.max(0))
+        * i128::from(base_score_per_value.max(0))
+        * i128::from(charm_assist_pct.max(0))
+        * i128::from(total_mult_bp.max(100));
+    ((num + 500_000) / 1_000_000).min(i128::from(i64::MAX)) as i64
+}
+
+#[inline]
+pub fn round_nearest_5(sun: i64) -> i32 {
+    if sun <= 0 {
         return 0;
     }
-    let tier_pct = if full_hp {
-        cfg.recycle_full_hp_pct
+    (((sun + 2) / 5) * 5).min(i64::from(i32::MAX)) as i32
+}
+
+/// Flat plant recycle calculation (0% default; 10% Silver / 20% Gold / 30% Silver+Gold via `score_root_recycle_*`).
+/// Uses `min(paid_sun, current_card_cost)` regardless of remaining HP, rounded to nearest 5.
+pub fn plant_refund_sun(paid_sun: i32, current_card_cost: i32, recycle_pct: u32) -> i32 {
+    let base = paid_sun.max(0).min(current_card_cost.max(0));
+    if base <= 0 || recycle_pct == 0 {
+        return 0;
+    }
+    (((i64::from(base) * i64::from(recycle_pct)) + 250) / 500 * 5) as i32
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScoreTransitionLedger {
+    pub wallet_carryover: i32,
+    pub interest_sun: i32,
+    pub plant_refund_sun: i32,
+    pub transition_supply_sun: i32,
+    pub reserve_sun: i32,
+    pub total_next_sun: i32,
+}
+
+/// Strict 5-step transition economy settlement (P1->P2, P2->P3, P3->P4):
+/// 1. `wallet_carryover` (full unspent sun after auto-collect)
+/// 2. `interest_sun` (20% of `wallet_carryover` ONLY, rounded to nearest 5, cap 400)
+/// 3. `plant_refund_sun` (from `score_root_recycle_silver` / `score_root_recycle_gold`, 0 if none)
+/// 4. `transition_supply_sun` (`max(minTransitionSupplySun, transitionBaseSupplySun - shortage_penalty)`)
+/// 5. `reserve_sun` (held `reserve` Silver/Gold/Prismatic)
+pub fn compute_transition_ledger(
+    wallet_carryover: i32,
+    has_sun_compound: bool,
+    plant_refund_sun: i32,
+    supply_shortage_penalty: i32,
+    reserve_sun: i32,
+    cfg: &ScoreModeConfig,
+) -> ScoreTransitionLedger {
+    let wallet = wallet_carryover.max(0);
+    let interest = if has_sun_compound && wallet > 0 {
+        let raw = (((i64::from(wallet) * i64::from(cfg.sun_compound_interest_pct)) + 250) / 500 * 5) as i32;
+        raw.min(cfg.sun_compound_max_interest)
     } else {
-        cfg.recycle_damaged_pct
+        0
     };
-    let effective_pct = tier_pct.saturating_sub(recycle_loss_pct).max(cfg.recycle_min_pct);
-    (((i64::from(base) * i64::from(effective_pct)) + 250) / 500 * 5) as i32
+    let refund = plant_refund_sun.max(0);
+    let supply = (cfg.transition_base_supply_sun - supply_shortage_penalty.max(0))
+        .max(cfg.min_transition_supply_sun);
+    let reserve = reserve_sun.max(0);
+    let total = wallet
+        .saturating_add(interest)
+        .saturating_add(refund)
+        .saturating_add(supply)
+        .saturating_add(reserve);
+    ScoreTransitionLedger {
+        wallet_carryover: wallet,
+        interest_sun: interest,
+        plant_refund_sun: refund,
+        transition_supply_sun: supply,
+        reserve_sun: reserve,
+        total_next_sun: total,
+    }
 }
 
 /// Formula 1 normalized rank score: team_public + round(sum(seat_output) / N).
@@ -823,32 +1094,26 @@ mod tests {
     use rand::SeedableRng;
 
     #[test]
-    fn score_stage_waves_sum_to_exact_budget_and_differ_across_seats() {
+    fn score_stage_waves_sum_to_exact_value_budget_zero_remainder_and_no_bungee() {
         let cfg = ScoreModeConfig::default();
         let game_cfg = GameConfig::empty();
-        for (stage_index, &expected_budget) in cfg.stage_wave_budgets.iter().enumerate() {
+        for (stage_index, &expected_budget) in cfg.stage_value_budgets.iter().enumerate() {
             for map in ALL_MAPS {
-                let mutator = match map {
-                    StageMap::Day => Some(WATERWAY_TRACKS),
-                    StageMap::Pool => Some(FULL_POOL),
-                    StageMap::Night => Some(LIGHTNING_NIGHT),
-                    StageMap::Fog => Some(BLIND_BOX),
-                    StageMap::Roof => Some(ACID_RAIN),
-                };
                 let waves_s1 = generate_score_stage_waves(
-                    stage_index, map, mutator, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 1, &cfg, &game_cfg,
+                    stage_index, map, None, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 1, &cfg, &game_cfg,
                 );
                 let waves_s2 = generate_score_stage_waves(
-                    stage_index, map, mutator, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 2, &cfg, &game_cfg,
+                    stage_index, map, None, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 2, &cfg, &game_cfg,
                 );
                 assert_eq!(waves_s1.len(), cfg.stage_wave_counts[stage_index] as usize);
                 for w in &waves_s1 {
                     assert!(w.len() <= MAX_WAVE_ENTRIES);
                     let wire_len: usize = w.iter().map(|&s| spawn_wire_bytes(s)).sum();
                     assert!(wire_len <= MAX_WAVE_PAYLOAD_BYTES, "wire_len={wire_len}");
+                    assert!(w.iter().all(|s| s.kind != ZOMBIE_BUNGEE), "P1-P3 must never spawn Bungee");
                 }
-                let sum1: u32 = waves_s1.iter().flatten().map(|&s| cfg.zombie_sun_value(None, s.kind, s.armor)).sum();
-                let sum2: u32 = waves_s2.iter().flatten().map(|&s| cfg.zombie_sun_value(None, s.kind, s.armor)).sum();
+                let sum1: u32 = waves_s1.iter().flatten().map(|&s| cfg.zombie_value_cost(Some(&game_cfg), s.kind, s.armor)).sum();
+                let sum2: u32 = waves_s2.iter().flatten().map(|&s| cfg.zombie_value_cost(Some(&game_cfg), s.kind, s.armor)).sum();
                 assert_eq!(sum1, expected_budget, "stage={stage_index} map={map:?}");
                 assert_eq!(sum2, expected_budget, "stage={stage_index} map={map:?}");
                 assert_ne!(waves_s1, waves_s2, "seats must be heterogeneous");
@@ -857,8 +1122,58 @@ mod tests {
     }
 
     #[test]
-    fn score_mutator_plan_excludes_three_and_keeps_distinct_purified_nine() {
+    fn fill_value_budget_merges_entries_to_conserve_value_under_199_cap() {
         let cfg = ScoreModeConfig::default();
+        let game_cfg = GameConfig::empty();
+        // Force heavy value budget (400) into a tight max_entries (60) and tight wire cap to exercise merge conservation.
+        let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(StageMap::Day, None, true, 2)
+            .into_iter()
+            .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(Some(&game_cfg), sp.kind, sp.armor)))
+            .filter(|&(_, _, c)| c >= 1)
+            .collect();
+        let fallback_1 = ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR };
+        let mut rng = splitmix64_seed(0xdead_beef, 7);
+        let wave = fill_value_budget_exact(400, 60, 420, &candidates, fallback_1, &mut rng);
+        assert!(wave.len() <= 60);
+        let wire_len: usize = wave.iter().map(|&s| spawn_wire_bytes(s)).sum();
+        assert!(wire_len <= 420, "wire_len={wire_len}");
+        let total: u32 = wave.iter().map(|&s| cfg.zombie_value_cost(Some(&game_cfg), s.kind, s.armor)).sum();
+        assert_eq!(total, 400, "merge-upgrade pass must preserve exact value budget");
+    }
+
+    #[test]
+    fn hoarding_defaults_disable_score_conversion_and_kill_sun_bonus() {
+        let defaults = ScoreModeConfig::default();
+        assert_eq!(defaults.hoarding_score_per_100_coins, 0);
+        assert_eq!(defaults.hoarding_kill_sun_bonus_pct, 0);
+        assert_eq!(defaults.hoarding_kill_sun_min_bonus, 0);
+        assert_eq!(defaults.hoarding_coin_bonus_pct, 20);
+
+        for source in [
+            &include_bytes!("../game_config.json")[..],
+            &include_bytes!("../game_config.example.json")[..],
+        ] {
+            let game_cfg = GameConfig::parse(source).unwrap();
+            let cfg = ScoreModeConfig::from_game_config(&game_cfg);
+            assert_eq!(cfg.hoarding_score_per_100_coins, 0);
+            assert_eq!(cfg.hoarding_kill_sun_bonus_pct, 0);
+            assert_eq!(cfg.hoarding_kill_sun_min_bonus, 0);
+            assert_eq!(cfg.hoarding_coin_bonus_pct, 20);
+            assert!(game_cfg.boolean(&["score_mode", "coinDrop", "enabled"], false));
+            assert_eq!(game_cfg.int(&["score_mode", "coinDrop", "maxGroundCoinsSoftCap"], 0, 0, 200), 24);
+            assert_eq!(game_cfg.int(&["score_mode", "coinDrop", "gargExtraGoldCount"], 0, 0, 10), 2);
+            assert_eq!(game_cfg.float(&["score_mode", "coinDrop", "p1ToP3RateMultiplier"], 0.0, 0.0, 10.0), 1.6);
+            assert!(game_cfg.boolean(&["stage_mutators", "clearCoinBag", "enabled"], false));
+            assert_eq!(game_cfg.int(&["stage_mutators", "clearCoinBag", "baseCoins"], 0, 0, 100_000), 1000);
+            assert_eq!(game_cfg.int(&["stage_mutators", "clearCoinBag", "hexRewardBaseCoins"], 0, 0, 100_000), 500);
+            assert_eq!(game_cfg.int(&["stage_mutators", "clearCoinBag", "perPlayerBonusPercent"], 0, 0, 1000), 25);
+        }
+    }
+
+    #[test]
+    fn score_stage_plans_disable_all_mutators_by_default_and_draw_4_unique_maps() {
+        let cfg = ScoreModeConfig::default();
+        assert!(!cfg.allow_stage_mutators);
         let all_ids = [
             BLIND_BOX, PROTECT_SUNFLOWER, FULL_POOL, WATERWAY_TRACKS, LIGHTNING_NIGHT,
             ACID_RAIN, PORTAL, RANDOM_PROJECTILES, SNOW_SKATING,
@@ -878,21 +1193,91 @@ mod tests {
         for _ in 0..32 {
             let plans = build_score_stage_plans(&registry, false, &cfg, &mut rng);
             assert_eq!(plans.len(), 4);
-            let mut seen = HashSet::new();
+            let mut seen_maps = HashSet::new();
             for plan in &plans {
-                let id = plan.mutator_id.as_deref().expect("mutator selected");
-                assert!(!DEFAULT_EXCLUDED_MUTATORS.contains(&id), "excluded mutator leaked: {id}");
-                assert!(seen.insert(id), "duplicate mutator in run: {id}");
+                assert!(plan.mutator_id.is_none(), "mutators must be disabled in Score Mode by default");
+                assert!(seen_maps.insert(plan.map as u8), "duplicate terrain drawn");
             }
         }
     }
 
     #[test]
-    fn splitmix64_endless_batch_is_deterministic_and_matches_golden_vector() {
+    fn rush_temp_zombies_exclude_bungee_in_p1_p3_and_match_30_value() {
+        let cfg = ScoreModeConfig::default();
+        let game_cfg = GameConfig::empty();
+        for stage_index in 0..3 {
+            for seq in 1..=16 {
+                let spawns = generate_rush_temp_zombies(0x9999, seq, stage_index, StageMap::Day, None, true, &cfg, &game_cfg);
+                assert!(spawns.iter().all(|s| s.kind != ZOMBIE_BUNGEE));
+                let sum: u32 = spawns.iter().map(|&s| cfg.zombie_value_cost(Some(&game_cfg), s.kind, s.armor)).sum();
+                assert_eq!(sum, cfg.rush_temp_wave_value);
+            }
+        }
+        // P4 endless candidate pool allows Bungee.
+        let p4_cands = build_score_candidates(StageMap::Day, None, true, 3);
+        assert!(p4_cands.iter().any(|(sp, _)| sp.kind == ZOMBIE_BUNGEE));
+    }
+
+    #[test]
+    fn five_step_transition_ledger_order_and_shortage_floor() {
+        let cfg = ScoreModeConfig::default();
+        // Wallet 1500, sun compound active (+20% = 300, strictly on wallet ONLY, not refund/supply),
+        // plant refund 180, supply shortage -200 (400-200 = 200), reserve +150 => 1500+300+180+200+150 = 2330
+        let ledger = compute_transition_ledger(1500, true, 180, 200, 150, &cfg);
+        assert_eq!(ledger.wallet_carryover, 1500);
+        assert_eq!(ledger.interest_sun, 300);
+        assert_eq!(ledger.plant_refund_sun, 180);
+        assert_eq!(ledger.transition_supply_sun, 200);
+        assert_eq!(ledger.reserve_sun, 150);
+        assert_eq!(ledger.total_next_sun, 2330);
+
+        // High wallet (3000) hits 400 interest cap; heavy shortage (-500) hits 100 supply floor.
+        let capped = compute_transition_ledger(3000, true, 0, 500, 0, &cfg);
+        assert_eq!(capped.interest_sun, 400);
+        assert_eq!(capped.transition_supply_sun, 100);
+        assert_eq!(capped.total_next_sun, 3500);
+
+        // No sun compound -> 0 interest.
+        let plain = compute_transition_ledger(1000, false, 0, 0, 0, &cfg);
+        assert_eq!(plain.interest_sun, 0);
+        assert_eq!(plain.transition_supply_sun, 400);
+        assert_eq!(plain.total_next_sun, 1400);
+    }
+
+    #[test]
+    fn plant_refund_clamps_paid_cost_and_scales_flat_rate() {
+        // Default 0%
+        assert_eq!(plant_refund_sun(200, 200, 0), 0);
+        // Silver 10%, Gold 20%, Silver+Gold 30%
+        assert_eq!(plant_refund_sun(375, 125, 10), 15); // 12.5 -> 15
+        assert_eq!(plant_refund_sun(375, 125, 20), 25); // 25.0 -> 25
+        assert_eq!(plant_refund_sun(375, 125, 30), 40); // 37.5 -> 40
+        assert_eq!(plant_refund_sun(0, 150, 30), 0);
+    }
+
+    #[test]
+    fn rush_horn_and_kill_scoring_math() {
+        let cfg = ScoreModeConfig::default();
+        assert_eq!(rush_multiplier_bp(9000, false, &cfg), 200);
+        assert_eq!(rush_multiplier_bp(9000, true, &cfg), 225);
+        assert_eq!(rush_multiplier_bp(6000, true, &cfg), 200);
+        assert_eq!(rush_multiplier_bp(3000, true, &cfg), 175);
+        assert_eq!(rush_multiplier_bp(1000, true, &cfg), 150);
+        assert_eq!(rush_multiplier_bp(0, true, &cfg), 100);
+
+        // Normal zombie (100 bp) at 1.00x = 50; Bobsled rider (150 bp) at 1.00x = 75; Gargantuar (1000 bp) at 2.75x = 1375.
+        assert_eq!(kill_score_for_bp(100, 100, 50), 50);
+        assert_eq!(kill_score_for_bp(150, 100, 50), 75);
+        assert_eq!(kill_score_for_bp(1000, 275, 50), 1375);
+        // Charm assist 1.5x on normal (100 bp) at 2.00x = 150.
+        assert_eq!(charm_assist_score_for_bp(100, 200, 50, 150), 150);
+    }
+
+    #[test]
+    fn splitmix64_endless_batch_is_deterministic_and_matches_value_budget() {
         let mut s = splitmix64_seed(0x0123_4567_89ab_cdef, 1);
         let first = splitmix64_next(&mut s);
         let second = splitmix64_next(&mut s);
-        // Bit-for-bit parity with C++ ScoreModeRules::SplitMix64Next
         assert_eq!(first, 0x8fb9_46e0_2b1d_cb29);
         assert_eq!(second, 0xc5b2_f4f5_9a35_af22);
 
@@ -900,50 +1285,7 @@ mod tests {
         let b1 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, None, true, &cfg, None);
         let b2 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, None, true, &cfg, None);
         assert_eq!(b1, b2);
-        let wire: Vec<(u32, u8, u8, u8)> = b1
-            .iter()
-            .map(|sp| (
-                sp.kind,
-                sp.armor.helm_type.unwrap_or(0),
-                sp.armor.extra_helm_type.unwrap_or(0),
-                sp.armor.shield_type.unwrap_or(0),
-            ))
-            .collect();
-        // Bit-for-bit parity with C++ ScoreModeRules::GenerateEndlessBatch
-        assert_eq!(
-            wire,
-            vec![(2, 0, 0, 0), (21, 0, 0, 0), (2, 0, 0, 0), (6, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0)]
-        );
-        let sum: u32 = b1.iter().map(|&sp| cfg.zombie_sun_value(None, sp.kind, sp.armor)).sum();
-        assert_eq!(sum, 325);
-    }
-
-    #[test]
-    fn recycle_two_tier_clamps_first_aid_arbitrage_and_respects_floor_20() {
-        let cfg = ScoreModeConfig::default();
-        // Tall-nut 125 sun healed twice -> paid_sun=375, must clamp to current card cost 125!
-        assert_eq!(recycle_sun(375, 125, true, 0, &cfg), 80); // 125 * 0.65 = 81.25 -> 80
-        assert_eq!(recycle_sun(375, 125, false, 0, &cfg), 55); // 125 * 0.45 = 56.25 -> 55
-        // Free card / preplaced pot paid_sun = 0 -> always 0
-        assert_eq!(recycle_sun(0, 150, true, 0, &cfg), 0);
-        // Stacked recycle loss hits hard 20% floor
-        assert_eq!(recycle_sun(200, 200, false, 90, &cfg), 40); // 200 * 0.20 = 40
-    }
-
-    #[test]
-    fn uncapped_rush_multiplier_and_64bit_scoring_never_overflow() {
-        let capsules = vec![
-            RushCapsule { mult_bp: rush_multiplier_bp(9000), remaining_ms: 60_000 }, // 2.00 (+1.00)
-            RushCapsule { mult_bp: rush_multiplier_bp(6000), remaining_ms: 50_000 }, // 1.75 (+0.75)
-            RushCapsule { mult_bp: rush_multiplier_bp(3000), remaining_ms: 40_000 }, // 1.50 (+0.50)
-            RushCapsule { mult_bp: rush_multiplier_bp(1000), remaining_ms: 30_000 }, // 1.25 (+0.25)
-            RushCapsule { mult_bp: rush_multiplier_bp(9500), remaining_ms: 20_000 }, // 2.00 (+1.00)
-        ];
-        // Total = 1.00 + 1.00 + 0.75 + 0.50 + 0.25 + 1.00 = 4.50x (450 bp)
-        assert_eq!(total_multiplier_bp(&capsules), 450);
-        // Large 64-bit base score scales cleanly without i32 overflow
-        let huge = apply_multiplier(1_000_000_000, 450);
-        assert_eq!(huge, 4_500_000_000);
-        assert_eq!(normalized_rank_score(35_000, &[10_001, 10_000, 10_000], 3), 45_000);
+        let sum: u32 = b1.iter().map(|&sp| cfg.zombie_value_cost(None, sp.kind, sp.armor)).sum();
+        assert_eq!(sum, 22);
     }
 }

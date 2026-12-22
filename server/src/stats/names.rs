@@ -62,6 +62,11 @@ pub fn perk(id: &str) -> Option<(&'static str, &'static str)> {
         "critical-rhythm" => ("critical-rhythm", "暴击律动"),
         "slow-tempo" => ("slow-tempo", "慢节奏"),
         "transmutation" => ("transmutation", "质变"),
+        "score_root_recycle_silver" => ("score_root_recycle_silver", "根系回收·银"),
+        "score_root_recycle_gold" => ("score_root_recycle_gold", "根系回收·金"),
+        "score_sun_compound" => ("score_sun_compound", "阳光复利"),
+        "score_rush_horn" => ("score_rush_horn", "激进号角"),
+        "score_frugal_reroll" => ("score_frugal_reroll", "精打细算"),
         _ => return None,
     })
 }

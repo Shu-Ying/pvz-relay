@@ -57,7 +57,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "39";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "41";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -303,7 +303,9 @@ struct Member {
     last_score_kill_seq: u64,
     last_score_hoard_seq: u64,
     seat_output_score: i64,
-    pending_recycle_sun: i32,
+    pending_wallet_carryover: i32,
+    pending_plant_refund_sun: i32,
+    transition_ledger: Option<crate::score_mode::ScoreTransitionLedger>,
     stage_recycle_reported: Option<usize>,
     endless_max_batch: u32,
     loadout_preview: Option<String>,
@@ -322,6 +324,7 @@ struct Member {
     draft_sun_spent: u32,
     plant_reroll_tiers: [u8; 3],
     plant_reroll_seq: u64,
+    free_reroll_charges: u8,
     personal_corruptions: Vec<PersonalCorruptionEntry>,
     notice: Option<RoomError>,
     progress: Option<PlayerProgress>,
@@ -406,6 +409,7 @@ struct RunState {
     cloud: cloud_save::RunCloud,
     extensions: Extensions,
     stages: Vec<StageConfig>,
+    team_pact_stats: Vec<PersonalCorruptionEntry>,
     active_enemy_hexes: Vec<&'static str>,
     enemy_hex_vote: Option<enemy_hex::EnemyHexVote>,
     enemy_hex_tier: Option<usize>,
@@ -722,6 +726,16 @@ impl LightningNightSettings {
 }
 
 impl RoomState {
+    fn corruption_config(&self)->HexCorruptionConfig {
+        let mut cfg=HexCorruptionConfig::from_game_config(&self.game_config);
+        if let Some(run)=&self.run {
+            cfg.solo=run.initial_seat_count==1;
+            cfg.team=run.team_pact_stats.clone();
+            cfg.votes=run.active_enemy_hexes.clone();
+        }
+        cfg
+    }
+
     pub fn new(id: String, settings: RoomSettings, now: Instant) -> Self {
         Self::with_game_config(id, settings, now, crate::game_config::GameConfig::empty())
     }
@@ -1550,7 +1564,10 @@ impl RoomState {
                         return Ok(format!("REJECT {sequence}\n"));
                     }
                     let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
-                    let mult_bp = crate::score_mode::rush_multiplier_bp(progress_bp);
+                    let has_rush_horn = self.member_holds_augment(seat, crate::score_mode::HEX_SCORE_RUSH_HORN);
+                    let mult_bp = crate::score_mode::rush_multiplier_bp(progress_bp, has_rush_horn, &score_cfg);
+                    let rush_bonus_sun = score_cfg.rush_bonus_sun
+                        + if has_rush_horn { score_cfg.rush_horn_bonus_sun } else { 0 };
                     let member_last = self.member(seat).last_rush_seq;
                     let (stage_index, map, mutator, seed, has_exp) = {
                         let run = self.run.as_ref().ok_or("STARTED")?;
@@ -1611,17 +1628,17 @@ impl RoomState {
                         csv.push('-');
                     }
                     return Ok(format!(
-                        "RUSHED {sequence} {} {mult_bp} {} {csv}\n",
-                        score_cfg.rush_bonus_sun, score_cfg.rush_capsule_duration_ms
+                        "RUSHED {sequence} {rush_bonus_sun} {mult_bp} {} {csv}\n",
+                        score_cfg.rush_capsule_duration_ms
                     ));
                 }
-                if let ["SCORE_KILL", sequence, sun_value] = combat {
+                if let ["SCORE_KILL", sequence, value_bp] = combat {
                     if self.settings.game_mode != GameMode::Score {
                         return Err("COMMAND");
                     }
                     let sequence: u64 = sequence.parse().map_err(|_| "INVALID")?;
-                    let sun_value: u32 = sun_value.parse().map_err(|_| "INVALID")?;
-                    if sequence == 0 || sun_value > 1_000 || sun_value % 25 != 0 {
+                    let value_bp: u32 = value_bp.parse().map_err(|_| "INVALID")?;
+                    if sequence == 0 || value_bp == 0 || value_bp > 1_500 || value_bp % 50 != 0 {
                         return Err("INVALID");
                     }
                     if sequence <= self.member(seat).last_score_kill_seq {
@@ -1630,10 +1647,15 @@ impl RoomState {
                     if self.phase != Phase::Playing || sequence != self.member(seat).last_score_kill_seq + 1 {
                         return Ok(format!("REJECT {sequence}\n"));
                     }
+                    let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
                     let member = self.member_mut(seat);
                     member.last_score_kill_seq = sequence;
                     let mult_bp = crate::score_mode::total_multiplier_bp(&member.rush_capsules);
-                    let pts = crate::score_mode::apply_multiplier(i64::from(sun_value) * 10, mult_bp);
+                    let pts = crate::score_mode::kill_score_for_bp(
+                        i64::from(value_bp),
+                        mult_bp,
+                        score_cfg.base_score_per_value,
+                    );
                     member.seat_output_score = member.seat_output_score.saturating_add(pts);
                     return Ok(format!("SCORED_KILL {sequence}\n"));
                 }
@@ -1672,14 +1694,14 @@ impl RoomState {
                     }
                     return Ok("OK\n".into());
                 }
-                if let ["RECYCLE", stage_idx, recycle_sun, remaining_sun] = combat {
+                if let ["RECYCLE", stage_idx, plant_refund_sun, remaining_sun] = combat {
                     if self.settings.game_mode != GameMode::Score {
                         return Err("COMMAND");
                     }
                     let stage_idx: usize = stage_idx.parse().map_err(|_| "INVALID")?;
-                    let recycle_sun: i32 = recycle_sun.parse().map_err(|_| "INVALID")?;
+                    let plant_refund_sun: i32 = plant_refund_sun.parse().map_err(|_| "INVALID")?;
                     let remaining_sun: i32 = remaining_sun.parse().map_err(|_| "INVALID")?;
-                    if !(0..=99_990).contains(&recycle_sun) || !(0..=99_990).contains(&remaining_sun) {
+                    if !(0..=200_000).contains(&plant_refund_sun) || !(0..=200_000).contains(&remaining_sun) {
                         return Err("INVALID");
                     }
                     let current_stage = self.run.as_ref().map_or(0, |r| r.stage_index + 1);
@@ -1687,16 +1709,41 @@ impl RoomState {
                         return Ok("OK\n".into());
                     }
                     let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                    let hex_cfg = self.corruption_config();
                     let is_p4_victory = stage_idx == crate::score_mode::SCORE_STAGE_COUNT
                         && matches!(self.phase, Phase::Finished { result: 'V', .. });
+                    let has_silver_recycle = self.member_holds_augment(seat, crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER);
+                    let has_gold_recycle = self.member_holds_augment(seat, crate::score_mode::HEX_SCORE_ROOT_RECYCLE_GOLD);
+                    let has_sun_compound = self.member_holds_augment(seat, crate::score_mode::HEX_SCORE_SUN_COMPOUND);
+                    let recycle_pct = score_cfg.default_plant_refund_percent
+                        + if has_silver_recycle { score_cfg.root_recycle_silver_pct } else { 0 }
+                        + if has_gold_recycle { score_cfg.root_recycle_gold_pct } else { 0 };
+                    let validated_refund = if recycle_pct > 0 { plant_refund_sun } else { 0 };
+                    let reserve_sun = self.member_score_reserve_sun(seat, &hex_cfg);
                     let member = self.member_mut(seat);
                     if member.stage_recycle_reported != Some(stage_idx) {
                         member.stage_recycle_reported = Some(stage_idx);
-                        member.pending_recycle_sun = recycle_sun.min(9990);
+                        member.pending_wallet_carryover = remaining_sun;
+                        member.pending_plant_refund_sun = validated_refund;
+                        if !is_p4_victory && stage_idx < crate::score_mode::SCORE_STAGE_COUNT {
+                            let shortage_pen = hex_cfg.supply_shortage_penalty(&member.personal_corruptions);
+                            member.transition_ledger = Some(crate::score_mode::compute_transition_ledger(
+                                remaining_sun,
+                                has_sun_compound,
+                                validated_refund,
+                                shortage_pen,
+                                reserve_sun,
+                                &score_cfg,
+                            ));
+                        }
                         if is_p4_victory {
-                            let asset_score = i64::from(remaining_sun.saturating_add(recycle_sun))
-                                .saturating_mul(score_cfg.remaining_asset_score_per_sun);
-                            member.seat_output_score = member.seat_output_score.saturating_add(asset_score);
+                            let sun_score = i64::from(remaining_sun)
+                                .saturating_mul(score_cfg.remaining_sun_score_per_sun);
+                            let plant_score = i64::from(plant_refund_sun)
+                                .saturating_mul(score_cfg.surviving_plant_score_per_sun);
+                            member.seat_output_score = member
+                                .seat_output_score
+                                .saturating_add(sun_score.saturating_add(plant_score));
                         }
                     }
                     #[cfg(feature = "online-server")]
@@ -1806,7 +1853,7 @@ impl RoomState {
                     let stage_index: usize = stage_index.parse().map_err(|_| "INVALID")?;
                     let kind = kind.parse().map_err(|_| "INVALID")?;
                     let armor_xp = armor_xp.parse().map_err(|_| "INVALID")?;
-                    let sun_value: u32 = match rest {
+                    let value_bp: u32 = match rest {
                         [sv] => sv.parse().map_err(|_| "INVALID")?,
                         _ => 0,
                     };
@@ -1820,21 +1867,24 @@ impl RoomState {
                         || target_seat == seat
                         || stage_index == 0
                         || xp_amount == 0
-                        || sun_value > 1_000
+                        || value_bp > 1_500
+                        || value_bp % 50 != 0
                     {
                         return Err("INVALID");
                     }
                     let id = BreachId { seat, sequence };
-                    let score_points = if self.settings.game_mode == GameMode::Score && sun_value > 0 {
+                    let score_points = if self.settings.game_mode == GameMode::Score && value_bp > 0 {
                         let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
                         let target_mult_bp = self
                             .members
                             .get(target_seat - 1)
                             .and_then(Option::as_ref)
                             .map_or(100, |m| crate::score_mode::total_multiplier_bp(&m.rush_capsules));
-                        crate::score_mode::apply_multiplier(
-                            i64::from(sun_value).saturating_mul(score_cfg.charm_assist_score_multiplier),
+                        crate::score_mode::charm_assist_score_for_bp(
+                            i64::from(value_bp),
                             target_mult_bp,
+                            score_cfg.base_score_per_value,
+                            score_cfg.charm_assist_score_multiplier_pct,
                         )
                     } else {
                         0
@@ -2017,6 +2067,25 @@ impl RoomState {
         self.coop_enabled && self.settings.game_mode != GameMode::Score
     }
 
+    fn member_holds_augment(&self, seat: SeatId, id: &str) -> bool {
+        let member = self.member(seat);
+        member.earned_augments.iter().any(|h| h.id == id)
+            || member.augments.iter().flat_map(|s| s.earned()).any(|h| h.id == id)
+    }
+
+    fn member_score_reserve_sun(&self, seat: SeatId, hex_cfg: &HexCorruptionConfig) -> i32 {
+        let member = self.member(seat);
+        member
+            .earned_augments
+            .iter()
+            .cloned()
+            .chain(member.augments.iter().flat_map(|s| s.earned()))
+            .filter(|h| h.id == "reserve")
+            .fold(0i32, |acc, h| {
+                acc.saturating_add(hex_cfg.reserve_score_stage_sun(&self.game_config, h.tier))
+            })
+    }
+
     fn base_stage_opening_sun(&self, seat: SeatId) -> i32 {
         if self.settings.game_mode == GameMode::Score {
             let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
@@ -2024,7 +2093,7 @@ impl RoomState {
             return if is_first {
                 score_cfg.opening_sun
             } else {
-                self.member(seat).pending_recycle_sun
+                self.member(seat).pending_wallet_carryover
             };
         }
         let Some(run) = &self.run else {
@@ -2074,7 +2143,7 @@ impl RoomState {
     }
 
     pub(super) fn projected_opening_sun(&self, seat: SeatId) -> i32 {
-        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let hex_cfg = self.corruption_config();
         let member = self.member(seat);
         match self.settings.game_mode {
             GameMode::Score => member.stage_sun_budget,
@@ -2200,6 +2269,7 @@ impl RoomState {
             member.draft_sun_spent = 0;
             member.plant_reroll_tiers = [0; 3];
             member.plant_reroll_seq = 0;
+            member.free_reroll_charges = 0;
             member.personal_corruptions.clear();
             member.prep_ready = false;
             member.rush_capsules.clear();
@@ -2207,7 +2277,9 @@ impl RoomState {
             member.last_score_kill_seq = 0;
             member.last_score_hoard_seq = 0;
             member.seat_output_score = 0;
-            member.pending_recycle_sun = 0;
+            member.pending_wallet_carryover = 0;
+            member.pending_plant_refund_sun = 0;
+            member.transition_ledger = None;
             member.stage_recycle_reported = None;
             member.endless_max_batch = 0;
         }
@@ -2251,6 +2323,7 @@ impl RoomState {
             ),
             extensions,
             stages,
+            team_pact_stats: vec![],
             active_enemy_hexes: Vec::new(),
             enemy_hex_vote: None,
             enemy_hex_tier: None,
@@ -2466,7 +2539,7 @@ impl RoomState {
         let yeti_tiers: Vec<u8> = (0..pending_yeti)
             .map(|_| roll_augment_tier(&mut rng, &self.game_config))
             .collect();
-        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let mut hex_cfg = self.corruption_config();
         let corruption_enabled = hex_cfg.is_enabled(self.settings.game_mode, stage_index);
         let active_global_hexes: Vec<&str> = self
             .run
@@ -2528,9 +2601,6 @@ impl RoomState {
                         level.saturating_sub(member.claimed_level) as u8,
                     )
                 };
-                if game_mode == GameMode::Score {
-                    member.pending_recycle_sun = 0;
-                }
                 let base_sun = base_opening_suns[index];
                 let carried_reserve_sun = if game_mode == GameMode::Score {
                     member
@@ -2562,17 +2632,49 @@ impl RoomState {
                         })
                         .min(cap)
                 };
-                member.stage_sun_budget = if game_mode == GameMode::Score {
-                    base_sun.saturating_add(carried_reserve_sun)
+                if game_mode == GameMode::Score {
+                    if is_first_stage {
+                        member.stage_sun_budget = score_cfg.opening_sun.saturating_add(carried_reserve_sun);
+                        member.free_reroll_charges = 0;
+                    } else {
+                        let has_sun_compound = member
+                            .earned_augments
+                            .iter()
+                            .any(|h| h.id == crate::score_mode::HEX_SCORE_SUN_COMPOUND);
+                        let shortage_pen = hex_cfg.supply_shortage_penalty(&member.personal_corruptions);
+                        let ledger = crate::score_mode::compute_transition_ledger(
+                            member.pending_wallet_carryover,
+                            has_sun_compound,
+                            member.pending_plant_refund_sun,
+                            shortage_pen,
+                            carried_reserve_sun,
+                            &score_cfg,
+                        );
+                        member.stage_sun_budget = ledger.total_next_sun;
+                        let has_frugal = member
+                            .earned_augments
+                            .iter()
+                            .any(|h| h.id == crate::score_mode::HEX_SCORE_FRUGAL_REROLL);
+                        member.free_reroll_charges = if has_frugal {
+                            score_cfg.frugal_reroll_charges_per_stage
+                        } else {
+                            0
+                        };
+                    }
+                    member.pending_wallet_carryover = 0;
+                    member.pending_plant_refund_sun = 0;
+                    member.transition_ledger = None;
                 } else {
-                    hex_cfg.clamp_opening_sun(base_sun, &member.personal_corruptions)
-                };
+                    member.stage_sun_budget = hex_cfg.clamp_opening_sun(base_sun, &member.personal_corruptions);
+                    member.free_reroll_charges = 0;
+                }
                 let projected_sun = if game_mode == GameMode::Score {
                     member.stage_sun_budget
                 } else {
                     hex_cfg.clamp_opening_sun(base_sun.saturating_add(carried_reserve_sun), &member.personal_corruptions)
                 };
-                let held_mask = hex_cfg.aggregate_snapshot(&member.personal_corruptions).prismatic_mask;
+                hex_cfg.current = hex_cfg.resolve(&member.personal_corruptions);
+                let held_mask = hex_cfg.current.mask;
                 let mut push_slot = |tier: u8, source: AugmentSource, rng: &mut rand::rngs::ThreadRng| {
                     let slots = hex_cfg.roll_initial_slots(
                         tier,
@@ -2689,7 +2791,9 @@ impl RoomState {
                     member.last_score_kill_seq = 0;
                     member.last_score_hoard_seq = 0;
                     member.seat_output_score = 0;
-                    member.pending_recycle_sun = 0;
+                    member.pending_wallet_carryover = 0;
+                    member.pending_plant_refund_sun = 0;
+                    member.transition_ledger = None;
                     member.stage_recycle_reported = None;
                     member.endless_max_batch = 0;
                     member.augments.clear();
@@ -2705,6 +2809,7 @@ impl RoomState {
                     member.draft_sun_spent = 0;
                     member.plant_reroll_tiers = [0; 3];
                     member.plant_reroll_seq = 0;
+                    member.free_reroll_charges = 0;
                     member.personal_corruptions.clear();
                     member.progress = None;
                 }
@@ -3097,7 +3202,8 @@ impl RoomState {
             let _ = write!(reply, " {score}");
         }
         reply.push('\n');
-        if matches!(run.results.finish, Some(FinishReport::StageClear))
+        if (matches!(run.results.finish, Some(FinishReport::StageClear))
+            || (matches!(self.phase, Phase::Finished { result: 'V', .. }) && self.has_next_stage()))
             && let Some(next_plan) = run.score_plans.get(run.stage_index + 1)
         {
             let _ = writeln!(
@@ -3107,6 +3213,22 @@ impl RoomState {
                 next_plan.map as u8,
                 next_plan.mutator_id.as_deref().unwrap_or("-")
             );
+            if let Some(s) = seat
+                && let Some(member) = self.members.get(s - 1).and_then(Option::as_ref)
+                && let Some(ledger) = member.transition_ledger
+            {
+                let _ = writeln!(
+                    reply,
+                    "SCORE_LEDGER {} {} {} {} {} {} {}",
+                    self.match_id,
+                    ledger.wallet_carryover,
+                    ledger.interest_sun,
+                    ledger.plant_refund_sun,
+                    ledger.transition_supply_sun,
+                    ledger.reserve_sun,
+                    ledger.total_next_sun
+                );
+            }
         }
     }
 
@@ -3946,7 +4068,9 @@ fn prepare_member(
         last_score_kill_seq: 0,
         last_score_hoard_seq: 0,
         seat_output_score: 0,
-        pending_recycle_sun: 0,
+        pending_wallet_carryover: 0,
+        pending_plant_refund_sun: 0,
+        transition_ledger: None,
         stage_recycle_reported: None,
         endless_max_batch: 0,
         loadout_preview: None,
@@ -3965,6 +4089,7 @@ fn prepare_member(
         draft_sun_spent: 0,
         plant_reroll_tiers: [0; 3],
         plant_reroll_seq: 0,
+        free_reroll_charges: 0,
         personal_corruptions: Vec::new(),
         notice: None,
         progress: None,

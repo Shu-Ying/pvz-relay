@@ -258,12 +258,13 @@ fn append_augment_drafts(reply: &mut String, match_id: u64, member: &super::Memb
 fn append_stage_sun(reply: &mut String, match_id: u64, member: &super::Member) {
     writeln!(
         reply,
-        "STAGE_SUN {} {} {} {} {}",
+        "STAGE_SUN {} {} {} {} {} {}",
         match_id,
         member.stage_sun_budget,
         member.plant_reroll_tiers[0],
         member.plant_reroll_tiers[1],
         member.plant_reroll_tiers[2],
+        member.free_reroll_charges,
     )
     .expect("string writer");
 }
@@ -276,7 +277,7 @@ fn append_personal_corruptions(
 ) {
     let snap = hex_cfg.aggregate_snapshot(&member.personal_corruptions);
     let sun_pen = hex_cfg.opening_sun_penalty(&member.personal_corruptions);
-    let recycle_loss = hex_cfg.recycle_loss_pct(&member.personal_corruptions);
+    let supply_shortage = hex_cfg.supply_shortage_penalty(&member.personal_corruptions);
     write!(
         reply,
         "PERSONAL_CORRUPTIONS {} {} {} {} {} {} {} {} {} {}",
@@ -289,10 +290,10 @@ fn append_personal_corruptions(
         snap.elem_resist_pct,
         snap.prismatic_mask,
         sun_pen,
-        recycle_loss,
+        supply_shortage,
     )
     .expect("string writer");
-    for entry in &member.personal_corruptions {
+    for entry in member.personal_corruptions.iter().chain(&hex_cfg.team) {
         write!(reply, " {}:{}", entry.tier, entry.id).expect("string writer");
     }
     reply.push('\n');
@@ -450,7 +451,9 @@ impl RoomState {
         let status = status.parse::<u8>().map_err(|_| "INVALID")?;
         let config = self.game_config.clone();
         let hex_cfg = HexCorruptionConfig::from_game_config(&config);
+        let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&config);
         let game_mode = self.settings.game_mode;
+        let stage_index = self.run.as_ref().map_or(0, |r| r.stage_index);
         let member = self.member(seat);
         let unique_reserve = config.boolean(&["perks", "reserve", "uniquePerQuality"], true);
         let held_augments = || member.earned_augments.iter().cloned()
@@ -458,6 +461,10 @@ impl RoomState {
                 .filter(|(index, _)| index + 1 != round)
                 .flat_map(|(_, slot)| slot.earned()));
         let has_bottomless_pocket = held_augments().any(|h| h.id == "bottomless-pocket");
+        let held_score_exclusives: Vec<String> = held_augments()
+            .filter(|h| crate::score_mode::is_score_exclusive_hex(&h.id))
+            .map(|h| h.id)
+            .collect();
         let reserve_qualities = held_augments()
             .filter(|h| h.id == "reserve")
             .fold(0u8, |mask, h| mask | (1 << h.tier));
@@ -473,6 +480,10 @@ impl RoomState {
                 && id != "-"
                 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
                 && !(game_mode == GameMode::Score && crate::score_mode::is_banned_hex(id))
+                && (!crate::score_mode::is_score_exclusive_hex(id)
+                    || (game_mode == GameMode::Score
+                        && crate::score_mode::is_score_exclusive_hex_allowed(&config, id, stage_index)
+                        && !held_score_exclusives.iter().any(|held| held == id)))
                 && config.boolean(&["perks", id, "enabled"], true)
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
@@ -480,6 +491,11 @@ impl RoomState {
             match id {
                 "bottomless-pocket" => quality == 3,
                 "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
+                crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER
+                | crate::score_mode::HEX_SCORE_FRUGAL_REROLL => quality == 1,
+                crate::score_mode::HEX_SCORE_ROOT_RECYCLE_GOLD
+                | crate::score_mode::HEX_SCORE_SUN_COMPOUND
+                | crate::score_mode::HEX_SCORE_RUSH_HORN => quality == 2,
                 _ => true,
             }
         };
@@ -582,6 +598,7 @@ impl RoomState {
         if !valid {
             return Err("INVALID");
         }
+        let pact = selected_slot.is_some_and(|i| update.slots[i].frame_state == crate::hex_corruption::HexSlotFrameState::PactLocked);
         let chosen_pollution = if status == 1 {
             selected_slot.and_then(|idx| {
                 let s = &update.slots[idx];
@@ -607,6 +624,13 @@ impl RoomState {
         } else {
             0
         };
+        let granted_frugal_reroll = status == 1
+            && game_mode == GameMode::Score
+            && ((*selected == crate::score_mode::HEX_SCORE_FRUGAL_REROLL && update.rewards.is_empty())
+                || update
+                    .rewards
+                    .iter()
+                    .any(|(_, id)| id == crate::score_mode::HEX_SCORE_FRUGAL_REROLL));
         if status == 1 {
             let granted = std::iter::once((effective_selected_tier, *selected))
                 .chain(update.rewards.iter().map(|(quality, id)| (*quality, id.as_str())));
@@ -626,11 +650,20 @@ impl RoomState {
             member.has_colony_resonance |= colony;
             member.has_absolute_zero |= absolute;
             member.has_glacial_epoch |= glacial;
-            if let Some(entry) = chosen_pollution {
-                member.personal_corruptions.push(entry);
-            }
             if score_reserve_sun > 0 {
                 member.stage_sun_budget = member.stage_sun_budget.saturating_add(score_reserve_sun);
+            }
+            if granted_frugal_reroll {
+                member.free_reroll_charges = score_cfg.frugal_reroll_charges_per_stage;
+            }
+            if let Some(entry) = chosen_pollution {
+                if pact {
+                    let sender = (member.id,member.name.clone());
+                    self.run.as_mut().ok_or("STARTED")?.team_pact_stats.push(entry.clone());
+                    self.announce_pact(sender, &entry);
+                } else {
+                    member.personal_corruptions.push(entry);
+                }
             }
         } else {
             *old = update;
@@ -658,7 +691,16 @@ impl RoomState {
             return Err("INVALID");
         }
         let config = self.game_config.clone();
-        let hex_cfg = HexCorruptionConfig::from_game_config(&config);
+        let mut hex_cfg = self.corruption_config();
+        hex_cfg.current=hex_cfg.resolve(&self.member(seat).personal_corruptions);
+        hex_cfg.peers=self.members.iter().enumerate().filter_map(|(idx,m)|{
+            let m=m.as_ref()?;
+            if idx+1==seat || !m.online(){return None}
+            let mut e=hex_cfg.resolve(&m.personal_corruptions);
+            let space=(self.projected_opening_sun(idx+1)-hex_cfg.min_opening_sun).max(0);
+            e.stats[5]=e.stats[5].max(hex_cfg.caps[5]-space);
+            Some(e)
+        }).collect();
         let game_mode = self.settings.game_mode;
         let stage_index = self.run.as_ref().ok_or("STARTED")?.stage_index;
         let corruption_enabled = hex_cfg.is_enabled(game_mode, stage_index);
@@ -675,6 +717,10 @@ impl RoomState {
                 .filter(|(index, _)| index + 1 != round)
                 .flat_map(|(_, slot)| slot.earned()));
         let has_bottomless_pocket = held_augments().any(|h| h.id == "bottomless-pocket");
+        let held_score_exclusives: Vec<String> = held_augments()
+            .filter(|h| crate::score_mode::is_score_exclusive_hex(&h.id))
+            .map(|h| h.id)
+            .collect();
         let reserve_qualities = held_augments()
             .filter(|h| h.id == "reserve")
             .fold(0u8, |mask, h| mask | (1 << h.tier));
@@ -702,12 +748,21 @@ impl RoomState {
                 && id != "-"
                 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
                 && !(game_mode == GameMode::Score && crate::score_mode::is_banned_hex(id))
+                && (!crate::score_mode::is_score_exclusive_hex(id)
+                    || (game_mode == GameMode::Score
+                        && crate::score_mode::is_score_exclusive_hex_allowed(&config, id, stage_index)
+                        && !held_score_exclusives.iter().any(|held| held == id)))
                 && config.boolean(&["perks", id, "enabled"], true)
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
         let valid_quality = |id: &str, quality: u8| match id {
             "bottomless-pocket" => quality == 3,
             "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
+            crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER
+            | crate::score_mode::HEX_SCORE_FRUGAL_REROLL => quality == 1,
+            crate::score_mode::HEX_SCORE_ROOT_RECYCLE_GOLD
+            | crate::score_mode::HEX_SCORE_SUN_COMPOUND
+            | crate::score_mode::HEX_SCORE_RUSH_HORN => quality == 2,
             _ => true,
         };
         let repeats_reserve = |id: &str, quality: u8| {
@@ -734,8 +789,13 @@ impl RoomState {
         if !available.iter().any(|&ok| ok) {
             return Err("INVALID");
         }
+        let use_free = game_mode == GameMode::Score && member.free_reroll_charges > 0;
         let current_reroll_tier = slot.draft.slots[slot_idx].reroll_tier;
-        let sun_cost = hex_cfg.refresh_sun_cost(game_mode, current_reroll_tier);
+        let sun_cost = if use_free {
+            0
+        } else {
+            hex_cfg.refresh_sun_cost(game_mode, current_reroll_tier)
+        };
         if game_mode == GameMode::Score && member.stage_sun_budget < sun_cost {
             return Err("SUN");
         }
@@ -749,11 +809,14 @@ impl RoomState {
             held_prismatic_mask,
             &active_global_hexes,
             available,
+            !use_free,
             &mut rng,
         )?;
         let chosen_cand = parsed_cands[usize::from(chosen_tier - 1)].ok_or("INVALID")?.to_owned();
         let member = self.member_mut(seat);
-        if game_mode == GameMode::Score && sun_cost > 0 {
+        if use_free {
+            member.free_reroll_charges = member.free_reroll_charges.saturating_sub(1);
+        } else if game_mode == GameMode::Score && sun_cost > 0 {
             member.stage_sun_budget -= sun_cost;
             member.draft_sun_spent = member.draft_sun_spent.saturating_add(sun_cost as u32);
         }
@@ -791,7 +854,7 @@ impl RoomState {
         if slot_idx >= 3 || seq == 0 {
             return Err("INVALID");
         }
-        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let hex_cfg = self.corruption_config();
         let game_mode = self.settings.game_mode;
         let member = self.member(seat);
         if seq <= member.plant_reroll_seq {
@@ -808,16 +871,25 @@ impl RoomState {
         {
             return Err("INVALID");
         }
-        let sun_cost = hex_cfg.refresh_sun_cost(game_mode, member.plant_reroll_tiers[slot_idx]);
+        let use_free = game_mode == GameMode::Score && member.free_reroll_charges > 0;
+        let sun_cost = if use_free {
+            0
+        } else {
+            hex_cfg.refresh_sun_cost(game_mode, member.plant_reroll_tiers[slot_idx])
+        };
         if game_mode == GameMode::Score && member.stage_sun_budget < sun_cost {
             return Err("SUN");
         }
         let member = self.member_mut(seat);
-        if game_mode == GameMode::Score && sun_cost > 0 {
-            member.stage_sun_budget -= sun_cost;
-            member.draft_sun_spent = member.draft_sun_spent.saturating_add(sun_cost as u32);
+        if use_free {
+            member.free_reroll_charges = member.free_reroll_charges.saturating_sub(1);
+        } else {
+            if game_mode == GameMode::Score && sun_cost > 0 {
+                member.stage_sun_budget -= sun_cost;
+                member.draft_sun_spent = member.draft_sun_spent.saturating_add(sun_cost as u32);
+            }
+            member.plant_reroll_tiers[slot_idx] = member.plant_reroll_tiers[slot_idx].saturating_add(1);
         }
-        member.plant_reroll_tiers[slot_idx] = member.plant_reroll_tiers[slot_idx].saturating_add(1);
         member.plant_reroll_seq = seq;
         let mut reply = String::new();
         append_stage_sun(&mut reply, self.match_id, self.member(seat));
@@ -1107,7 +1179,10 @@ impl RoomState {
             }
         }
         self.append_enemy_hexes(seat, is_partner, now, &mut reply);
-        let hex_cfg = HexCorruptionConfig::from_game_config(&self.game_config);
+        let hex_cfg = self.corruption_config();
+        if matches!(self.phase, Phase::Loading(_) | Phase::Prep) {
+            append_personal_corruptions(&mut reply, self.match_id, self.member(seat), &hex_cfg);
+        }
         if is_partner {
             if matches!(self.phase, Phase::Choosing | Phase::Playing) {
                 append_held_augments(&mut reply, self.match_id, self.member(seat));

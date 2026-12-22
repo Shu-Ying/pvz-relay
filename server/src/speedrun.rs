@@ -251,7 +251,7 @@ fn participant(
         .collect();
     let snap = hex_cfg.aggregate_snapshot(&owner.personal_corruptions);
     let sun_penalty = hex_cfg.opening_sun_penalty(&owner.personal_corruptions);
-    let recycle_loss = hex_cfg.recycle_loss_pct(&owner.personal_corruptions);
+    let supply_shortage = hex_cfg.supply_shortage_penalty(&owner.personal_corruptions);
     let entries: Vec<_> = owner
         .personal_corruptions
         .iter()
@@ -272,7 +272,7 @@ fn participant(
         "elem_resist_pct": snap.elem_resist_pct,
         "prismatic_mask": snap.prismatic_mask,
         "opening_sun_penalty": sun_penalty,
-        "recycle_loss_pct": recycle_loss,
+        "supply_shortage_penalty": supply_shortage,
         "count": entries.len(),
         "entries": entries
     });
@@ -869,7 +869,7 @@ mod tests {
                     "elem_resist_pct": 0,
                     "prismatic_mask": 0,
                     "opening_sun_penalty": 0,
-                    "recycle_loss_pct": 0,
+                    "supply_shortage_penalty": 0,
                     "count": 0,
                     "entries": []
                 }

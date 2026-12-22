@@ -223,6 +223,7 @@ pub struct ArmorState {
     pub shield_type: u8,
     pub is_enraged: bool,
     pub initial_armor_experience: u32,
+    pub initial_score_bp: Option<u16>,
     pub enemy_hex: Option<EnemyHexCarry>,
 }
 
@@ -288,7 +289,7 @@ impl ArmorState {
         let shields = [0, config.int(&["armor", "shield", "1"], 1300, 1, 8000) as u32,
             config.int(&["armor", "shield", "2"], 180, 1, 8000) as u32];
         let scaled_armor_cap = |base: u32, extra_global_pct: u32| -> u32 {
-            let pct = 100u32.saturating_add(extra_global_pct).saturating_add(personal_armor_pct);
+            let pct = 100u32.saturating_add(extra_global_pct.max(personal_armor_pct));
             ((u64::from(base) * u64::from(pct) + 50) / 100).min(u64::from(max_armor_limit)) as u32
         };
         if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {

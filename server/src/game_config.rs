@@ -133,6 +133,13 @@ impl GameConfig {
                 "game config must be an object",
             ));
         }
+        for key in ["globalMaxWalkSpeedMultiplier", "globalMaxIceWalkSpeedMultiplier"] {
+            if let Some(limit) = values.get("hex_corruption").and_then(|v| v.get(key))
+                && !limit.as_f64().is_some_and(|v| (1.0..=10.0).contains(&v))
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, key));
+            }
+        }
         // Compact the document once so formatting changes do not affect its identity.
         let json = serde_json::to_vec(&values)?;
         if json.len() > MAX_BYTES {

@@ -155,6 +155,8 @@ impl RoomState {
                     .map(|member| (index, member))
             })
             .collect::<Vec<_>>();
+        if self.run.as_ref().is_none_or(|run|run.enemy_hex_tier.is_none()) {return;}
+        let cfg = self.corruption_config();
         let Some(run) = &mut self.run else { return };
         let Some(tier) = run.enemy_hex_tier else {
             return;
@@ -169,7 +171,8 @@ impl RoomState {
                 .iter()
                 .copied()
                 .filter(|id| {
-                    !run.active_enemy_hexes.contains(id)
+                    online.iter().any(|(_,m)|cfg.vote_ok(id,cfg.resolve(&m.personal_corruptions)))
+                        && !run.active_enemy_hexes.contains(id)
                         && (multiplayer || !matches!(*id, "relay_momentum" | "lethal_relay"))
                         && !(*id == "heavy_tenacity"
                             && run.active_enemy_hexes.contains(&"unyielding_march"))
@@ -177,6 +180,10 @@ impl RoomState {
                             && run.active_enemy_hexes.contains(&"heavy_tenacity"))
                 })
                 .collect::<Vec<_>>();
+            if pool.len() < 2 {
+                run.enemy_hex_tier = None;
+                return;
+            }
             pool.shuffle(&mut rand::rng());
             let candidates: [&'static str; 2] = pool[..2].try_into().expect("two candidates per node");
             #[cfg(feature = "online-server")]
@@ -249,6 +256,9 @@ impl RoomState {
                 u8::from(self.member(seat).enemy_hex_ready)
             )
             .expect("string writer");
+        }
+        if !restored && run.enemy_hex_tier.is_none() && self.member(seat).enemy_hex_ready {
+            writeln!(reply, "ENEMY_HEX_NODE {} 0 0", self.match_id).expect("string writer");
         }
         if !restored && let Some(vote) = &run.enemy_hex_vote {
             let [a, b] = vote.candidates;

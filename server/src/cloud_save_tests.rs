@@ -118,6 +118,9 @@ fn stage_two(now: Instant) -> (RoomState, UnboundedReceiver<Job>) {
     }
     r.used_mower_rows = 0b1000101;
     let run = r.run.as_mut().unwrap();
+    run.team_pact_stats.push(crate::hex_corruption::PersonalCorruptionEntry {
+        id: "corrupt_hp".into(), tier: 3,
+    });
     run.results.rows.get_mut(&1).unwrap().damage = 900;
     run.mutators.remaining_weights.remove(LIGHTNING_NIGHT);
     run.mutators.has_triggered = true;
@@ -215,6 +218,7 @@ fn compare(r: &RoomState, restored: &RoomState) {
     assert_eq!(a.yeti_spawned, b.yeti_spawned);
     assert_eq!(a.mutators.remaining_weights, b.mutators.remaining_weights);
     assert_eq!(a.active_enemy_hexes, b.active_enemy_hexes);
+    assert_eq!(a.team_pact_stats,b.team_pact_stats);
     assert_eq!(r.used_mower_rows, restored.used_mower_rows);
     assert_eq!(b.extensions, EXT);
     assert!(b.cloud.stage_snapshot_emitted);
