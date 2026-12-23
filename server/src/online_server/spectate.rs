@@ -3,7 +3,7 @@ use std::{
     io,
     pin::Pin,
     task::{Context, Poll},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -23,12 +23,19 @@ use tokio_tungstenite::{
 };
 
 use crate::spectate_wire::{MAX_FRAGMENT, MAX_FRAGMENTS};
-use crate::room_service::{PLAYER_SEATS, VIEWER_SEATS, spectate_source};
+use crate::room_service::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, VIEWER_SEATS, spectate_source};
+use crate::sync_v2::{
+    CursorSubV2, MAX_BUNDLE_BYTES, ReqIframeV2, SyncNackV2, is_v2_control_magic, is_v2_frame_magic,
+};
+use crate::sync_v2_cache::{
+    CursorDispatch, IngestResult, RoomSyncV2Cache, ViewerSyncCursor, ViewerTier,
+};
 
 use super::spectate_budget::{Bucket, GlobalBudget, ViewerBudget, spectator_intervals};
 
 pub(super) const FRAME_HEADER: usize = 18;
 pub(super) const MAX_PAYLOAD: usize = MAX_FRAGMENT * MAX_FRAGMENTS;
+pub(super) const MAX_WS_MESSAGE: usize = 64 * 1024;
 const SEATS: usize = VIEWER_SEATS;
 const TICKET_TTL: Duration = Duration::from_secs(10);
 const BIND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -266,6 +273,7 @@ pub(super) struct Hub {
 struct Room {
     participants: [Option<Participant>; SEATS],
     next_sequence: u32,
+    sync_v2: RoomSyncV2Cache,
 }
 
 struct Participant {
@@ -275,6 +283,9 @@ struct Participant {
     target: Option<(usize, u32)>,
     demand: watch::Sender<bool>,
     mailbox: Arc<Mailbox>,
+    v2_cursor: ViewerSyncCursor,
+    v2_control: VecDeque<Bytes>,
+    v2_publisher: bool,
 }
 
 #[derive(Default)]
@@ -331,18 +342,82 @@ impl Hub {
             room: Mutex::new(Room {
                 participants: array::from_fn(|_| None),
                 next_sequence: 0,
+                sync_v2: RoomSyncV2Cache::new(),
             }),
         }
     }
 
     pub fn set_attendance(&self, attendance: Attendance) {
+        let mut match_changed = false;
         self.attendance.send_if_modified(|previous| {
             if *previous == attendance {
                 return false;
             }
+            match_changed = previous.match_id != attendance.match_id || attendance.match_id == 0;
             *previous = attendance;
             true
         });
+        if match_changed {
+            self.room.lock().unwrap().sync_v2.reset_all();
+        }
+    }
+
+    pub fn ingest_v2_shared(&self, seat: usize, payload: Bytes, now: Instant) -> Option<ReqIframeV2> {
+        let mut room = self.room.lock().unwrap();
+        let attendance = *self.attendance.borrow();
+        let Some(cache) = room.sync_v2.seat_mut(seat) else {
+            return None;
+        };
+        match cache.ingest(payload, now) {
+            IngestResult::AcceptedIFrame | IngestResult::AcceptedPFrame => {
+                for (idx, viewer) in room.participants.iter().enumerate() {
+                    if let Some(viewer) = viewer
+                        && viewer.matches(idx, attendance)
+                        && viewer.v2_cursor.target_seat == Some(seat as u8)
+                    {
+                        viewer.mailbox.changed.notify_one();
+                    }
+                }
+                None
+            }
+            IngestResult::BrokenChain { req_iframe } => req_iframe,
+            IngestResult::RejectedInvalid => None,
+        }
+    }
+
+    pub fn register_coop_v2_subscriber(&self, seat: usize, now: Instant) -> Option<ReqIframeV2> {
+        let mut room = self.room.lock().unwrap();
+        room.sync_v2.seat_mut(seat).and_then(|c| c.on_subscriber_added(now))
+    }
+
+    pub fn unregister_coop_v2_subscriber(&self, seat: usize) {
+        let mut room = self.room.lock().unwrap();
+        if let Some(c) = room.sync_v2.seat_mut(seat) {
+            c.on_subscriber_removed();
+        }
+    }
+
+    pub fn apply_coop_v2_nack(&self, seat: usize, nack: SyncNackV2, cursor: &mut ViewerSyncCursor) {
+        let room = self.room.lock().unwrap();
+        if let Some(cache) = room.sync_v2.seat(seat) {
+            cursor.apply_nack(nack, cache);
+        }
+    }
+
+    pub fn apply_coop_v2_cursor_sub(&self, sub: CursorSubV2, cursor: &mut ViewerSyncCursor) {
+        let room = self.room.lock().unwrap();
+        let cache = (sub.target_seat >= 1)
+            .then(|| room.sync_v2.seat((sub.target_seat - 1) as usize))
+            .flatten();
+        cursor.apply_cursor_sub(sub, cache);
+    }
+
+    pub fn poll_coop_v2(&self, seat: usize, cursor: &mut ViewerSyncCursor) -> CursorDispatch {
+        let room = self.room.lock().unwrap();
+        let Some(cache) = room.sync_v2.seat(seat) else {
+            return CursorDispatch::Idle;
+        };
+        cursor.next_dispatch(cache, true, MAX_BUNDLE_BYTES, |_| true)
     }
 
     fn bind(ticket: Ticket, id: u64) -> Option<Session> {
@@ -353,6 +428,11 @@ impl Hub {
             if !ticket.is_current() {
                 return None;
             }
+            let tier = if ticket.seat >= PARTNER_VIEWER_OFFSET {
+                ViewerTier::CoopPartner
+            } else {
+                ViewerTier::Spectator
+            };
             room.participants[ticket.seat] = Some(Participant {
                 id,
                 connection: ticket.connection,
@@ -360,6 +440,9 @@ impl Hub {
                 target: None,
                 demand: sender,
                 mailbox: Arc::clone(&mailbox),
+                v2_cursor: ViewerSyncCursor::new(tier),
+                v2_control: VecDeque::new(),
+                v2_publisher: false,
             });
             room.refresh_demand(*ticket.hub.attendance.borrow());
         }
@@ -401,7 +484,12 @@ impl Participant {
 }
 
 impl Session {
+    #[cfg(test)]
     fn watch(&self, seat: u8, generation: u32) -> bool {
+        self.watch_with_cursor(seat, generation, 0, 0, 0, Instant::now())
+    }
+
+    fn watch_with_cursor(&self, seat: u8, generation: u32, have_epoch: u16, have_seq: u32, switch_gen: u8, now: Instant) -> bool {
         let Ok(source) = spectate_source(self.ticket.seat, usize::from(seat)) else {
             return false;
         };
@@ -410,22 +498,151 @@ impl Session {
         }
         let target = source.map(|index| (index, generation));
         let mut room = self.ticket.hub.room.lock().unwrap();
-        let Some(viewer) = room.participants[self.ticket.seat]
-            .as_mut()
+        let prev_v2_seat = match room.participants[self.ticket.seat]
+            .as_ref()
             .filter(|viewer| viewer.id == self.id)
-        else {
-            return false;
+        {
+            Some(viewer) => viewer.v2_cursor.target_seat,
+            None => return false,
         };
+        let new_v2_seat = source.map(|index| index as u8);
+        if prev_v2_seat != new_v2_seat {
+            if let Some(old_idx) = prev_v2_seat
+                && let Some(cache) = room.sync_v2.seat_mut(usize::from(old_idx))
+            {
+                cache.on_subscriber_removed();
+            }
+            if let Some(new_idx) = new_v2_seat
+                && let Some(req) = room.sync_v2.seat_mut(usize::from(new_idx)).and_then(|c| c.on_subscriber_added(now))
+                && let Some(pub_slot) = room.participants[usize::from(new_idx)].as_mut()
+                && (pub_slot.v2_publisher || switch_gen != 0 || have_epoch != 0 || have_seq != 0)
+            {
+                pub_slot.v2_control.push_back(Bytes::from(req.encode().to_vec()));
+                pub_slot.mailbox.changed.notify_one();
+            }
+        }
+        let sub = CursorSubV2 {
+            target_seat: new_v2_seat.map_or(0, |idx| idx + 1),
+            switch_gen,
+            have_epoch,
+            have_seq,
+            flags: 0,
+        };
+        let target_cache = new_v2_seat.and_then(|idx| room.sync_v2.seat(usize::from(idx)));
+        let mut next_cursor = room.participants[self.ticket.seat].as_ref().unwrap().v2_cursor.clone();
+        next_cursor.apply_cursor_sub(sub, target_cache);
+        let viewer = room.participants[self.ticket.seat].as_mut().unwrap();
+        viewer.v2_cursor = next_cursor;
         if viewer.target != target {
             viewer.target = target;
             let mut latest = viewer.mailbox.latest.lock().unwrap();
             viewer.mailbox.revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             *latest = None;
             drop(latest);
-            viewer.mailbox.changed.notify_one();
-            room.refresh_demand(*self.ticket.hub.attendance.borrow());
         }
+        viewer.mailbox.changed.notify_one();
+        room.refresh_demand(*self.ticket.hub.attendance.borrow());
         true
+    }
+
+    fn handle_v2_cursor_sub(&self, sub: CursorSubV2, now: Instant) -> bool {
+        let generation = {
+            let room = self.ticket.hub.room.lock().unwrap();
+            room.participants[self.ticket.seat]
+                .as_ref()
+                .filter(|v| v.id == self.id)
+                .and_then(|v| v.target.map(|(_, g)| g))
+                .unwrap_or(1)
+        };
+        self.watch_with_cursor(sub.target_seat, generation, sub.have_epoch, sub.have_seq, sub.switch_gen, now)
+    }
+
+    fn handle_v2_nack(&self, nack: SyncNackV2) {
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        let Some(mut cursor) = room.participants[self.ticket.seat]
+            .as_ref()
+            .filter(|v| v.id == self.id)
+            .map(|v| v.v2_cursor.clone())
+        else {
+            return;
+        };
+        if let Some(cache) = room.sync_v2.seat(usize::from(nack.seat_index)) {
+            cursor.apply_nack(nack, cache);
+        }
+        if let Some(viewer) = room.participants[self.ticket.seat].as_mut() {
+            viewer.v2_cursor = cursor;
+            viewer.mailbox.changed.notify_one();
+        }
+    }
+
+    fn publish_v2(&self, payload: Bytes, now: Instant) {
+        let source = self.ticket.seat;
+        if source >= PLAYER_SEATS {
+            return;
+        }
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        let attendance = *self.ticket.hub.attendance.borrow();
+        if !room.participants[source]
+            .as_ref()
+            .is_some_and(|member| member.id == self.id && member.matches(source, attendance))
+        {
+            return;
+        }
+        if let Some(publisher) = room.participants[source].as_mut() {
+            publisher.v2_publisher = true;
+        }
+        let Some(cache) = room.sync_v2.seat_mut(source) else {
+            return;
+        };
+        match cache.ingest(payload, now) {
+            IngestResult::AcceptedIFrame | IngestResult::AcceptedPFrame => {
+                for (seat, viewer) in room.participants.iter().enumerate() {
+                    if let Some(viewer) = viewer
+                        && viewer.matches(seat, attendance)
+                        && viewer.v2_cursor.target_seat == Some(source as u8)
+                    {
+                        viewer.mailbox.changed.notify_one();
+                    }
+                }
+            }
+            IngestResult::BrokenChain { req_iframe: Some(req) } => {
+                if let Some(publisher) = room.participants[source].as_mut() {
+                    publisher.v2_control.push_back(Bytes::from(req.encode().to_vec()));
+                    publisher.mailbox.changed.notify_one();
+                }
+            }
+            IngestResult::BrokenChain { req_iframe: None } | IngestResult::RejectedInvalid => {}
+        }
+    }
+
+    fn pop_v2_control(&self) -> Option<Bytes> {
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        room.participants[self.ticket.seat]
+            .as_mut()
+            .filter(|m| m.id == self.id)
+            .and_then(|m| m.v2_control.pop_front())
+    }
+
+    fn poll_v2(&self, allow_bytes: impl FnMut(usize) -> bool) -> CursorDispatch {
+        let mut room = self.ticket.hub.room.lock().unwrap();
+        let Some(mut cursor) = room.participants[self.ticket.seat]
+            .as_ref()
+            .filter(|v| v.id == self.id)
+            .map(|v| v.v2_cursor.clone())
+        else {
+            return CursorDispatch::Idle;
+        };
+        let Some(target_idx) = cursor.target_seat else {
+            return CursorDispatch::Idle;
+        };
+        let Some(cache) = room.sync_v2.seat(usize::from(target_idx)) else {
+            return CursorDispatch::Idle;
+        };
+        let dispatch = cursor.next_dispatch(cache, true, MAX_BUNDLE_BYTES, allow_bytes);
+        if let Some(viewer) = room.participants[self.ticket.seat].as_mut() {
+            viewer.v2_cursor = cursor;
+        }
+        dispatch
     }
 
     fn publish(&self, payload: Bytes) {
@@ -475,9 +692,25 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let mut room = self.ticket.hub.room.lock().unwrap();
-        let slot = &mut room.participants[self.ticket.seat];
-        if slot.as_ref().is_some_and(|member| member.id == self.id) {
-            *slot = None;
+        let old_target = room.participants[self.ticket.seat]
+            .as_ref()
+            .filter(|member| member.id == self.id)
+            .and_then(|member| member.v2_cursor.target_seat);
+        let matches_self = room.participants[self.ticket.seat]
+            .as_ref()
+            .is_some_and(|member| member.id == self.id);
+        if matches_self {
+            room.participants[self.ticket.seat] = None;
+            if let Some(old_idx) = old_target
+                && let Some(cache) = room.sync_v2.seat_mut(usize::from(old_idx))
+            {
+                cache.on_subscriber_removed();
+            }
+            if self.ticket.seat < PLAYER_SEATS
+                && let Some(cache) = room.sync_v2.seat_mut(self.ticket.seat)
+            {
+                cache.reset_seat();
+            }
             room.refresh_demand(*self.ticket.hub.attendance.borrow());
         }
     }
@@ -506,7 +739,16 @@ enum Request {
         #[serde(default)]
         protocol_version: Option<u32>,
     },
-    Watch { seat: u8, generation: u32 },
+    Watch {
+        seat: u8,
+        generation: u32,
+        #[serde(default)]
+        have_epoch: u16,
+        #[serde(default)]
+        have_seq: u32,
+        #[serde(default)]
+        switch_gen: u8,
+    },
 }
 
 #[derive(Serialize)]
@@ -627,7 +869,26 @@ async fn read_side(
         }
         match frame {
             Message::Binary(payload) => {
-                if !payload.is_empty()
+                if is_v2_frame_magic(&payload) {
+                    if payload.len() <= crate::sync_v2::MAX_WIRE_FRAME_BYTES
+                        && budget.allows(payload.len(), now)
+                        && frames.allows(1, now)
+                    {
+                        budget.take(payload.len());
+                        frames.take(1);
+                        session.publish_v2(payload, now);
+                    }
+                } else if is_v2_control_magic(&payload) {
+                    control_count += 1;
+                    if control_count > 64 {
+                        return;
+                    }
+                    if let Ok(sub) = CursorSubV2::decode(&payload) {
+                        let _ = session.handle_v2_cursor_sub(sub, now);
+                    } else if let Ok(nack) = SyncNackV2::decode(&payload) {
+                        session.handle_v2_nack(nack);
+                    }
+                } else if !payload.is_empty()
                     && payload.len() <= limits.max_frame_bytes()
                     && *session.demand.borrow()
                     && budget.allows(payload.len(), now)
@@ -643,10 +904,10 @@ async fn read_side(
                 if control_count > 64 {
                     return;
                 }
-                let Ok(Request::Watch { seat, generation }) = serde_json::from_str(&text) else {
+                let Ok(Request::Watch { seat, generation, have_epoch, have_seq, switch_gen }) = serde_json::from_str(&text) else {
                     return;
                 };
-                if !session.watch(seat, generation) {
+                if !session.watch_with_cursor(seat, generation, have_epoch, have_seq, switch_gen, now) {
                     return;
                 }
             }
@@ -753,6 +1014,27 @@ async fn write_side<F: Future<Output = io::Result<()>> + Send>(
                         }
                     }
                 }
+            }
+            while let Some(ctrl) = session.pop_v2_control() {
+                if !write(&mut writer, Message::Binary(ctrl)).await { return; }
+            }
+            let v2_dispatch = session.poll_v2(|bytes| budget.try_take(bytes, Instant::now()));
+            match v2_dispatch {
+                CursorDispatch::Send { packets, bytes, .. } => {
+                    retry = None;
+                    budget.clear_wait();
+                    for pkt in packets {
+                        if !write(&mut writer, Message::Binary(pkt)).await { return; }
+                    }
+                    let mut global = service.global.lock().unwrap();
+                    global.delivered(bytes, Instant::now());
+                    continue;
+                }
+                CursorDispatch::BudgetDeferred => {
+                    retry = Some(tokio::time::Instant::now() + BUDGET_RETRY);
+                    continue;
+                }
+                CursorDispatch::Idle => {}
             }
             let (delivery, blocked) = session.mailbox.reserve(limits.max_frame_bytes(), |bytes| {
                 budget.try_take(bytes, Instant::now())
@@ -1029,5 +1311,61 @@ mod tests {
             .unwrap()
         );
         assert!(start.elapsed() >= WRITE_TIMEOUT);
+    }
+
+    #[test]
+    fn dual_track_v37_and_sync_v2_coexist_with_zero_interference() {
+        let now = Instant::now();
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        let mut players = [None; SEATS];
+        players[0] = Some(10); // seat 1 (1P)
+        players[1] = Some(20); // seat 2 (spectator)
+        players[PARTNER_VIEWER_OFFSET] = Some(30); // seat 1 coop 2P
+        hub.set_attendance(Attendance { match_id: 7, players });
+
+        let t1 = service.issue(Arc::clone(&hub), 10, 7, now).unwrap();
+        let t2 = service.issue(Arc::clone(&hub), 20, 7, now).unwrap();
+        let t3 = service.issue(Arc::clone(&hub), 30, 7, now).unwrap();
+        let s1 = Hub::bind(service.claim(&t1, now).unwrap(), 10).unwrap();
+        let s2 = Hub::bind(service.claim(&t2, now).unwrap(), 20).unwrap();
+        let s3 = Hub::bind(service.claim(&t3, now).unwrap(), 30).unwrap();
+
+        // Viewer watches seat 1 (0 -> 1 triggers 1 REQ_IFRAME to 1P since cache empty).
+        assert!(s2.watch_with_cursor(1, 1, 0, 0, 1, now));
+        let wake_ctrl = s1.pop_v2_control().expect("0->1 wake REQ_IFRAME");
+        assert_eq!(crate::sync_v2::ReqIframeV2::decode(&wake_ctrl).unwrap().seat_index, 0);
+
+        // Legacy v37 frame (starts with 0x25) still routes through mailbox untouched.
+        let v37_payload = Bytes::from_static(&[0x25, 1, 2, 3, 4]);
+        s1.publish(v37_payload.clone());
+        let (legacy_delivery, _) = s2.mailbox.reserve(MAX_PAYLOAD, |_| true);
+        assert_eq!(legacy_delivery.unwrap().frame.payload, v37_payload);
+
+        // RelaySync v2 I-Frame ("RS") routes through SeatSyncCache to both spectator & Coop 2P!
+        let iframe = crate::sync_v2::encode_single_frame_raw(
+            true, 0, 0, 1, 1, 0, 100, &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap();
+        s1.publish_v2(Bytes::from(iframe.clone()), now);
+        assert!(matches!(
+            s2.poll_v2(|_| true),
+            CursorDispatch::Send { ref packets, is_full_gop: true, .. } if packets[0].as_ref() == iframe.as_slice()
+        ));
+
+        // Coop 2P subscribes via shared Hub and receives same cached Bytes with zero soft-throttle.
+        let mut coop_cursor = ViewerSyncCursor::new(ViewerTier::CoopPartner);
+        hub.apply_coop_v2_cursor_sub(
+            CursorSubV2 { target_seat: 1, switch_gen: 1, have_epoch: 0, have_seq: 0, flags: 0 },
+            &mut coop_cursor,
+        );
+        assert!(matches!(
+            hub.poll_coop_v2(0, &mut coop_cursor),
+            CursorDispatch::Send { ref packets, is_full_gop: true, .. } if packets[0].as_ref() == iframe.as_slice()
+        ));
+        // Secondary subscriber & NACK produce zero REQ_IFRAME to 1P!
+        s2.handle_v2_nack(SyncNackV2 { seat_index: 0, epoch_id: 1, last_good_seq: 0 });
+        assert!(s1.pop_v2_control().is_none());
+        drop(s3);
     }
 }

@@ -1,11 +1,19 @@
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::spectate_wire::{
-    DOWNLOAD, DOWNLOAD_HEADER, Fragment, HEARTBEAT, MAX_DATAGRAM, MAX_FRAGMENTS, TOKEN_BYTES,
-    UPLOAD, UPLOAD_FRAGMENT_OFFSET, fragment,
+    DOWNLOAD, DOWNLOAD_HEADER, Fragment, HEARTBEAT, MAX_DATAGRAM, MAX_FRAGMENT, MAX_FRAGMENTS,
+    TOKEN_BYTES, UPLOAD, UPLOAD_FRAGMENT_OFFSET, fragment,
+};
+use crate::sync_v2::{
+    CursorSubV2, MAX_BUNDLE_BYTES, SyncNackV2, is_v2_control_magic, is_v2_frame_magic,
+    wire_bytes_from_vec,
+};
+use crate::sync_v2_cache::{
+    CursorDispatch, IngestResult, RoomSyncV2Cache, ViewerSyncCursor, ViewerTier,
 };
 
 use super::super::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, Phase, RoomError, RoomState, VIEWER_SEATS};
@@ -154,6 +162,8 @@ struct Participant {
     ingress: Bandwidth,
     sending: Option<Delivery>,
     latest: Option<Arc<PublishedFrame>>,
+    v2_cursor: ViewerSyncCursor,
+    v2_queue: VecDeque<Arc<PublishedFrame>>,
 }
 
 #[derive(Default)]
@@ -180,6 +190,7 @@ pub(super) struct SpectateHub {
     source_sequences: [u32; SEATS],
     egress: Bandwidth,
     egress_cursor: usize,
+    sync_v2: RoomSyncV2Cache,
     stats: SpectateStats,
     stats_since: Option<Instant>,
 }
@@ -198,6 +209,7 @@ impl SpectateHub {
             source_sequences: [0; SEATS],
             egress: Bandwidth::new(Instant::now(), EGRESS_BURST, EGRESS_RATE),
             egress_cursor: 0,
+            sync_v2: RoomSyncV2Cache::new(),
             stats: SpectateStats::default(),
             stats_since: None,
         }
@@ -213,6 +225,7 @@ impl SpectateHub {
             self.match_id = active;
             self.members.fill_with(|| None);
             self.source_sequences.fill(0);
+            self.sync_v2.reset_all();
         }
         for (index, route) in self.members.iter_mut().enumerate() {
             let valid = route.as_ref().is_some_and(|route| {
@@ -222,7 +235,18 @@ impl SpectateHub {
                     })
             });
             if !valid {
-                *route = None;
+                if let Some(removed) = route.take() {
+                    if let Some(old_seat) = removed.v2_cursor.target_seat
+                        && let Some(c) = self.sync_v2.seat_mut(usize::from(old_seat))
+                    {
+                        c.on_subscriber_removed();
+                    }
+                    if index < PLAYER_SEATS
+                        && let Some(c) = self.sync_v2.seat_mut(index)
+                    {
+                        c.reset_seat();
+                    }
+                }
             } else if let Some(viewer) = route
                 && viewer.target.is_some_and(|target| {
                     state
@@ -232,9 +256,15 @@ impl SpectateHub {
                         .is_none_or(|member| member.id != target.member)
                 })
             {
+                if let Some(old_seat) = viewer.v2_cursor.target_seat.take()
+                    && let Some(c) = self.sync_v2.seat_mut(usize::from(old_seat))
+                {
+                    c.on_subscriber_removed();
+                }
                 viewer.target = None;
                 viewer.sending = None;
                 viewer.latest = None;
+                viewer.v2_queue.clear();
             }
         }
     }
@@ -270,8 +300,18 @@ impl SpectateHub {
             return Err("SESSION");
         };
         self.synchronize(state);
-        let ["SPECTATE", version, match_id, target, generation] = *parts else {
-            return Err("COMMAND");
+        let (version, match_id, target, generation, have_epoch, have_seq, switch_gen) = match *parts {
+            ["SPECTATE", v, m, t, g] => (v, m, t, g, 0u16, 0u32, 0u8),
+            ["SPECTATE", v, m, t, g, ep, sq, sg] => (
+                v,
+                m,
+                t,
+                g,
+                ep.parse::<u16>().map_err(|_| "INVALID")?,
+                sq.parse::<u32>().map_err(|_| "INVALID")?,
+                sg.parse::<u8>().map_err(|_| "INVALID")?,
+            ),
+            _ => return Err("COMMAND"),
         };
         if version != "4" {
             return Err("VERSION");
@@ -300,6 +340,11 @@ impl SpectateHub {
             .map(|address| address.port())
             .ok_or("SPECTATE_UNAVAILABLE")?;
         if self.members[seat - 1].is_none() {
+            let tier = if seat - 1 >= PARTNER_VIEWER_OFFSET {
+                ViewerTier::CoopPartner
+            } else {
+                ViewerTier::Spectator
+            };
             self.members[seat - 1] = Some(Participant {
                 member: member_id,
                 connection,
@@ -314,8 +359,32 @@ impl SpectateHub {
                 ingress: Bandwidth::new(now, INGRESS_BURST, INGRESS_RATE),
                 sending: None,
                 latest: None,
+                v2_cursor: ViewerSyncCursor::new(tier),
+                v2_queue: VecDeque::new(),
             });
         }
+        let prev_v2_seat = self.members[seat - 1].as_ref().unwrap().v2_cursor.target_seat;
+        let new_v2_seat = target.map(|t| t.index as u8);
+        if prev_v2_seat != new_v2_seat {
+            if let Some(old_idx) = prev_v2_seat
+                && let Some(c) = self.sync_v2.seat_mut(usize::from(old_idx))
+            {
+                c.on_subscriber_removed();
+            }
+            if let Some(new_idx) = new_v2_seat
+                && let Some(req) = self.sync_v2.seat_mut(usize::from(new_idx)).and_then(|c| c.on_subscriber_added(now))
+            {
+                self.send_lan_v2_control(usize::from(new_idx), &req.encode(), now);
+            }
+        }
+        let sub = CursorSubV2 {
+            target_seat: new_v2_seat.map_or(0, |idx| idx + 1),
+            switch_gen,
+            have_epoch,
+            have_seq,
+            flags: 0,
+        };
+        let target_cache = new_v2_seat.and_then(|idx| self.sync_v2.seat(usize::from(idx)));
         let member = self.members[seat - 1].as_mut().unwrap();
         if generation < member.generation
             || (generation == member.generation && member.target != target)
@@ -325,7 +394,9 @@ impl SpectateHub {
         if generation != member.generation || target != member.target {
             member.sending = None;
             member.latest = None;
+            member.v2_queue.clear();
         }
+        member.v2_cursor.apply_cursor_sub(sub, target_cache);
         member.generation = generation;
         member.target = target;
         let token = member.token;
@@ -454,7 +525,7 @@ impl SpectateHub {
             .members
             .iter()
             .flatten()
-            .any(|viewer| viewer.sending.is_some() || viewer.latest.is_some());
+            .any(|viewer| viewer.sending.is_some() || viewer.latest.is_some() || !viewer.v2_queue.is_empty());
         let active = self
             .members
             .iter()
@@ -517,7 +588,114 @@ impl SpectateHub {
         }
         self.stats.rx += packet.len();
         if let Some(frame) = source.upload.receive(fragment, &mut source.ingress, now) {
-            self.publish(index, frame, now);
+            if frame.first().is_some_and(|first| is_v2_frame_magic(first)) {
+                self.publish_v2(index, frame.concat(), now);
+            } else if frame.first().is_some_and(|first| is_v2_control_magic(first)) {
+                self.handle_lan_v2_control(index, &frame.concat(), now);
+            } else {
+                self.publish(index, frame, now);
+            }
+        }
+    }
+
+    fn send_lan_v2_control(&mut self, seat_index: usize, bytes: &[u8], now: Instant) {
+        let Some(target) = self.members.get(seat_index).and_then(Option::as_ref) else {
+            return;
+        };
+        if !target.endpoint.active(now) || DOWNLOAD_HEADER + bytes.len() > MAX_DATAGRAM {
+            return;
+        }
+        let mut packet = [0u8; MAX_DATAGRAM];
+        packet[0] = DOWNLOAD;
+        packet[1] = (seat_index + 1) as u8;
+        packet[2..6].copy_from_slice(&target.generation.to_le_bytes());
+        packet[6..10].copy_from_slice(&1u32.to_le_bytes());
+        packet[10] = 0;
+        packet[11] = 1;
+        packet[DOWNLOAD_HEADER..DOWNLOAD_HEADER + bytes.len()].copy_from_slice(bytes);
+        let _ = target
+            .endpoint
+            .send(self.socket.as_ref(), &packet[..DOWNLOAD_HEADER + bytes.len()]);
+    }
+
+    fn handle_lan_v2_control(&mut self, viewer_index: usize, bytes: &[u8], now: Instant) {
+        if let Ok(nack) = SyncNackV2::decode(bytes) {
+            if let Some(cache) = self.sync_v2.seat(usize::from(nack.seat_index))
+                && let Some(viewer) = self.members[viewer_index].as_mut()
+            {
+                viewer.v2_cursor.apply_nack(nack, cache);
+                self.enqueue_lan_v2_for_viewer(viewer_index, now);
+            }
+        } else if let Ok(sub) = CursorSubV2::decode(bytes) {
+            let new_seat = (sub.target_seat >= 1).then_some(sub.target_seat - 1);
+            let cache = new_seat.and_then(|s| self.sync_v2.seat(usize::from(s)));
+            if let Some(viewer) = self.members[viewer_index].as_mut() {
+                viewer.v2_cursor.apply_cursor_sub(sub, cache);
+                viewer.v2_queue.clear();
+            }
+            self.enqueue_lan_v2_for_viewer(viewer_index, now);
+        }
+    }
+
+    fn enqueue_lan_v2_for_viewer(&mut self, viewer_index: usize, now: Instant) {
+        let Some((target, source_conn, target_idx)) = self.members[viewer_index].as_ref().and_then(|v| {
+            let t = v.target?;
+            let src = self.members.get(t.index)?.as_ref()?;
+            Some((t, src.connection, t.index))
+        }) else {
+            return;
+        };
+        let Some(cache) = self.sync_v2.seat(target_idx) else {
+            return;
+        };
+        let dispatch = {
+            let viewer = self.members[viewer_index].as_mut().unwrap();
+            if !viewer.endpoint.active(now) {
+                return;
+            }
+            // LAN UDP sends individual frames (use_bundles = false) via existing fragmentation.
+            viewer.v2_cursor.next_dispatch(cache, false, MAX_BUNDLE_BYTES, |_| true)
+        };
+        if let CursorDispatch::Send { packets, .. } = dispatch {
+            for pkt in packets {
+                self.source_sequences[target_idx] = self.source_sequences[target_idx].saturating_add(1);
+                let seq = self.source_sequences[target_idx];
+                let fragments: Vec<Vec<u8>> = pkt.chunks(MAX_FRAGMENT).map(|c| c.to_vec()).collect();
+                let published = Arc::new(PublishedFrame {
+                    source: target,
+                    connection: source_conn,
+                    sequence: seq,
+                    created: now,
+                    fragments,
+                });
+                if let Some(viewer) = self.members[viewer_index].as_mut() {
+                    if viewer.v2_queue.len() < 64 {
+                        viewer.v2_queue.push_back(published);
+                    }
+                }
+            }
+        }
+    }
+
+    fn publish_v2(&mut self, index: usize, payload: Vec<u8>, now: Instant) {
+        let Some(cache) = self.sync_v2.seat_mut(index) else {
+            return;
+        };
+        match cache.ingest(wire_bytes_from_vec(payload), now) {
+            IngestResult::AcceptedIFrame | IngestResult::AcceptedPFrame => {
+                for viewer_idx in 0..SEATS {
+                    if self.members[viewer_idx]
+                        .as_ref()
+                        .is_some_and(|v| v.v2_cursor.target_seat == Some(index as u8))
+                    {
+                        self.enqueue_lan_v2_for_viewer(viewer_idx, now);
+                    }
+                }
+            }
+            IngestResult::BrokenChain { req_iframe: Some(req) } => {
+                self.send_lan_v2_control(index, &req.encode(), now);
+            }
+            IngestResult::BrokenChain { req_iframe: None } | IngestResult::RejectedInvalid => {}
         }
     }
 
@@ -568,19 +746,29 @@ impl SpectateHub {
             }) {
                 viewer.sending = None;
             }
-            // Complete an in-flight snapshot while retaining only the newest queued replacement.
+            // Complete an in-flight snapshot while retaining causal V2 queue or newest legacy snapshot.
             if viewer.sending.is_none() {
-                viewer.sending = viewer
-                    .latest
-                    .take()
-                    .filter(|frame| {
-                        frame.current(state, viewer.target)
-                            && now.duration_since(frame.created) <= FRAME_LIFETIME
-                    })
-                    .map(|frame| Delivery {
-                        frame,
+                if let Some(next_v2) = viewer.v2_queue.pop_front().filter(|frame| {
+                    frame.current(state, viewer.target)
+                        && now.duration_since(frame.created) <= FRAME_LIFETIME
+                }) {
+                    viewer.sending = Some(Delivery {
+                        frame: next_v2,
                         next_part: 0,
                     });
+                } else {
+                    viewer.sending = viewer
+                        .latest
+                        .take()
+                        .filter(|frame| {
+                            frame.current(state, viewer.target)
+                                && now.duration_since(frame.created) <= FRAME_LIFETIME
+                        })
+                        .map(|frame| Delivery {
+                            frame,
+                            next_part: 0,
+                        });
+                }
             }
             let Some(sending) = viewer.sending.as_mut() else {
                 continue;

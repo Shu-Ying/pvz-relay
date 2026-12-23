@@ -17,7 +17,7 @@ pub(super) struct Loadout {
 pub(super) struct MemberBuild {
     pub uid: String,
     pub loadout: Loadout,
-    pub auto_pair: bool,
+    pub saved_partner_index: Option<usize>,
 }
 #[derive(Default)]
 pub(super) struct RunCloud {
@@ -315,7 +315,10 @@ impl RunCheckpoint {
             || self.seats.len() != self.stage_participants
             || self.augment_tiers.iter().any(|t| !(1..=3).contains(t))
             || self.augment_tiers[5] != 3
-            || self.enemy_hex_tier != enemy_hex::tier_at(d, &stages, self.stage_index)
+            // A scheduled ballot can be skipped when fewer than two choices survive.
+            || self.enemy_hex_tier.is_some_and(|tier| {
+                Some(tier) != enemy_hex::tier_at(d, &stages, self.stage_index)
+            })
             || self.enemy_hex_selected.is_some() != self.enemy_hex_tier.is_some()
             || self.team_pact_stats.len()>256 || self.team_pact_mask>63
             || self.team_pact_stats.iter().any(|e| !crate::hex_corruption::is_valid_corruption_entry(&e.id,e.tier))
@@ -500,20 +503,12 @@ impl RoomState {
         now: Instant,
     ) -> Result<(), RoomError> {
         self.cloud.joining_uid = uid.unwrap_or_default();
-        let joining = matches!(admission, RoomAdmission::Join { .. });
         let result = self.admit(connection, admission, now);
         let uid = std::mem::take(&mut self.cloud.joining_uid);
         result?;
         let primary = self.connection_seat(connection);
         let observer = self.observer_connection(connection);
         let partner = self.partner_connection_seat(connection);
-        let reserved = primary.is_some_and(|seat| {
-            self.cloud.pending_resume.as_ref().is_some_and(|cp| {
-                cp.seats
-                    .iter()
-                    .any(|s| s.seat_index + 1 == seat && s.last_client_uid == uid)
-            })
-        });
         let member = if let Some(seat) = primary {
             self.member_mut(seat)
         } else if let Some(index) = observer {
@@ -526,52 +521,66 @@ impl RoomState {
         };
         if !uid.is_empty() {
             member.cloud.uid = uid;
-            member.cloud.auto_pair = joining && !reserved;
         }
         Ok(())
     }
-    pub(super) fn match_saved_partners(&mut self) {
-        let Some(cp) = &self.cloud.pending_resume else {
-            return;
-        };
-        let capable = |m: &Member| {
-            m.online() && m.coop_capable && m.coop_revision == 2 && m.partner.is_none()
-        };
-        for s in &cp.seats {
-            let Some(uid) = &s.coop_partner_uid else {
-                continue;
-            };
-            let i = s.seat_index;
-            if !self.members[i].as_ref().is_some_and(capable) {
-                continue;
-            }
-            let matches =
-                |m: &Member| capable(m) && !m.host && m.cloud.auto_pair && m.cloud.uid == *uid;
-            let partner = if let Some((j, _)) = self
-                .members
-                .iter()
-                .enumerate()
-                .find(|(j, m)| *j != i && m.as_ref().is_some_and(matches))
-            {
-                self.members[j].take()
-            } else if let Some(j) = self.observer_matching(matches) {
-                self.observers[j].take().map(|mut p| {
-                    p.observer_origin = Some(j);
-                    p
-                })
-            } else {
-                None
-            };
-            if let Some(mut p) = partner {
-                p.cloud.auto_pair = false;
-                self.swaps.clear();
-                self.coop_invites.clear();
-                self.members[i]
-                    .as_mut()
-                    .unwrap()
-                    .pair_with(p, self.match_id);
+    // A partner arriving first may temporarily play on their own saved lawn.
+    // Match explicit identities before falling back to names on another device.
+    pub(super) fn seat_saved_join(&mut self, mut player: Member) -> bool {
+        let cp = self.cloud.pending_resume.as_ref().unwrap();
+        let uid = self.cloud.joining_uid.as_str();
+        let name = nickname(&player);
+        let primary_uid = cp.seats.iter().find(|s| !uid.is_empty() && s.last_client_uid == uid);
+        let partner_uid = cp.seats.iter().find(|s| s.coop_partner_uid.as_deref() == Some(uid));
+        let primary = primary_uid.or_else(|| {
+            cp.seats.iter().find(|s| {
+                partner_uid.is_none() && s.last_nickname == name
+                    && self.members[s.seat_index].as_ref().is_none_or(|m| {
+                        m.cloud.saved_partner_index == Some(s.seat_index)
+                    })
+            })
+        });
+        let secondary = partner_uid.or_else(|| {
+            cp.seats.iter().find(|s| {
+                !name.is_empty() && s.coop_partner_nickname.as_ref() == Some(&name)
+            })
+        });
+        if self.effective_coop_enabled() {
+            if let Some(s) = primary {
+                let i = s.seat_index;
+                if self.members[i].as_ref().is_some_and(|m| {
+                    m.cloud.saved_partner_index == Some(i) && !m.host && m.partner.is_none()
+                }) {
+                    let guest = self.members[i].take().unwrap();
+                    player.pair_with(guest, self.match_id);
+                    self.members[i] = Some(player);
+                    self.clear_swap_for(i + 1);
+                    self.coop_invites.clear();
+                    return true;
+                }
+            } else if let Some(s) = secondary {
+                let i = s.seat_index;
+                // Also survive promotion when a paired 1P leaves during rollback.
+                player.cloud.saved_partner_index = Some(i);
+                match &mut self.members[i] {
+                    None => {
+                        self.members[i] = Some(player);
+                    }
+                    Some(m) if m.partner.is_none() && m.cloud.saved_partner_index != Some(i) => {
+                        m.pair_with(player, self.match_id);
+                        self.clear_swap_for(i + 1);
+                        self.coop_invites.clear();
+                    }
+                    _ => return false,
+                }
+                return true;
             }
         }
+        if let Some(index) = self.cloud.preferred(&player, &self.members) {
+            self.members[index] = Some(player);
+            return true;
+        }
+        false
     }
     fn missing(&self, required: &[u64]) -> Vec<MissingExtensionInfo> {
         let mut list = Vec::new();
@@ -614,7 +623,7 @@ impl RoomState {
         observer: bool,
     ) {
         let cloud = &self.cloud;
-        if let Some(cp) = &cloud.pending_resume {
+        if self.phase == Phase::Waiting && let Some(cp) = &cloud.pending_resume {
             let summary = cp.summary(&self.game_config);
             let recommended = cp
                 .seats
@@ -673,15 +682,17 @@ impl RoomState {
             return Err("COMMAND");
         }
         let run = self.run.as_ref().ok_or("MATCH")?;
-        if self.phase != Phase::Choosing
-            || id.is_empty()
-            || run.cloud.run_id != id
-            || run.stage_index != index
-        {
+        if id.is_empty() || run.cloud.run_id != id || run.stage_index != index {
             return Err("MATCH");
         }
-        if run.cloud.stage_snapshot_emitted || run.cloud.loadout_confirmed_seats.contains(&seat) {
-            eprintln!("[cloud] LOADOUT_READY duplicate seat={seat} stage={index}");
+        // A retransmission may race the last PICK. Never replace a confirmed build.
+        if run.cloud.loadout_confirmed_seats.contains(&seat) {
+            return Ok(());
+        }
+        if self.phase != Phase::Choosing {
+            return Err("MATCH");
+        }
+        if run.cloud.stage_snapshot_emitted {
             return Ok(());
         }
         let member = self.member(seat);
@@ -754,7 +765,6 @@ impl RoomState {
         }
         let seq = b.next_snapshot_seq.max(b.latest.saturating_add(1));
         let cp = self.checkpoint();
-        self.run.as_mut().unwrap().cloud.stage_snapshot_emitted = true;
         if let Err(error) = cp.validate(&self.game_config) {
             eprintln!("[cloud] checkpoint stage={stage} invalid: {error}");
             self.cloud.status = Some(format!(
@@ -764,6 +774,7 @@ impl RoomState {
             return;
         }
         eprintln!("[cloud] checkpoint stage={stage} enqueue seq={seq}");
+        self.run.as_mut().unwrap().cloud.stage_snapshot_emitted = true;
         self.cloud.enqueue(Box::new(FailedSnapshotPayload {
             snapshot_seq: seq,
             summary: cp.summary(&self.game_config),
@@ -965,10 +976,13 @@ impl RoomState {
                 combat.remove_seat(i + 1).map_err(|_| INVALID)?;
             }
         }
-        let cp = self.cloud.pending_resume.take().unwrap();
+        // Keep the original checkpoint through Loading and Choosing for rollback.
+        let saved_seats = cp.seats.clone();
+        self.augment_tiers = cp.augment_tiers;
+        self.used_mower_rows = cp.used_mower_rows;
         // The room may host a fresh ranked run after this restored one ends.
         self.speedrun.active = None;
-        for s in cp.seats {
+        for s in saved_seats {
             let m = self.member_mut(s.seat_index + 1);
             m.progress = Some(PlayerProgress {
                 entry_experience: s.entry_experience,
@@ -989,8 +1003,6 @@ impl RoomState {
             m.has_absolute_zero = has(2, ABSOLUTE_ZERO_AUGMENT);
             m.has_glacial_epoch = has(3, GLACIAL_EPOCH_AUGMENT);
         }
-        self.augment_tiers = cp.augment_tiers;
-        self.used_mower_rows = cp.used_mower_rows;
         self.swaps.clear();
         self.coop_invites.clear();
         self.mowing_seats.fill(None);

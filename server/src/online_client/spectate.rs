@@ -1,4 +1,12 @@
-use std::{ptr, slice, sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    ptr, slice,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -18,7 +26,9 @@ use super::{
 };
 
 const PAYLOAD_LIMIT: usize = 32_956;
+const WS_MESSAGE_LIMIT: usize = 64 * 1024;
 const HEADER_BYTES: usize = 18;
+const MAX_V2_QUEUE: usize = 128;
 const TICKET_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -216,6 +226,8 @@ struct Buffers {
     limits: Limits,
     upload: Option<Bytes>,
     download: Option<Download>,
+    v2_upload: VecDeque<Bytes>,
+    v2_download: VecDeque<Bytes>,
 }
 
 impl Buffers {
@@ -226,6 +238,8 @@ impl Buffers {
         self.limits = Limits::default();
         self.upload = None;
         self.download = None;
+        self.v2_upload.clear();
+        self.v2_download.clear();
     }
 }
 
@@ -234,6 +248,7 @@ pub(super) struct Spectate {
     buffers: Mutex<Buffers>,
     desire: watch::Sender<Desire>,
     upload_available: Notify,
+    v2_req_iframe: AtomicU32,
 }
 
 impl Default for Spectate {
@@ -242,6 +257,7 @@ impl Default for Spectate {
             buffers: Mutex::default(),
             desire: watch::Sender::new(Desire::default()),
             upload_available: Notify::new(),
+            v2_req_iframe: AtomicU32::new(0),
         }
     }
 }
@@ -307,6 +323,23 @@ impl Spectate {
     }
 
     fn download(&self, session: Session, bytes: Bytes) {
+        if crate::sync_v2::is_v2_frame_magic(&bytes) {
+            let mut buffers = self.buffers.lock().unwrap();
+            if buffers.connected && self.desire.borrow().session == session {
+                if buffers.v2_download.len() >= MAX_V2_QUEUE {
+                    buffers.v2_download.pop_front();
+                }
+                buffers.v2_download.push_back(bytes);
+            }
+            return;
+        }
+        if let Ok(req) = crate::sync_v2::ReqIframeV2::decode(&bytes) {
+            let packed = (1u32 << 31)
+                | (u32::from(req.seat_index & 0x03) << 16)
+                | u32::from(req.expected_epoch);
+            self.v2_req_iframe.store(packed, Ordering::Release);
+            return;
+        }
         let mut buffers = self.buffers.lock().unwrap();
         let desired = *self.desire.borrow();
         if buffers.connected && desired.session == session && matches_download(desired, &bytes) {
@@ -319,12 +352,19 @@ impl Spectate {
         loop {
             {
                 let mut buffers = self.buffers.lock().unwrap();
-                if buffers.connected
-                    && self.desire.borrow().session == session
-                    && let Some(bytes) = buffers.upload.take()
-                {
-                    let interval = buffers.limits.interval(bytes.len());
-                    return (bytes, interval);
+                if buffers.connected && self.desire.borrow().session == session {
+                    if let Some(bytes) = buffers.v2_upload.pop_front() {
+                        let interval = if crate::sync_v2::is_v2_control_magic(&bytes) {
+                            Duration::ZERO
+                        } else {
+                            buffers.limits.interval(bytes.len())
+                        };
+                        return (bytes, interval);
+                    }
+                    if let Some(bytes) = buffers.upload.take() {
+                        let interval = buffers.limits.interval(bytes.len());
+                        return (bytes, interval);
+                    }
                 }
             }
             self.upload_available.notified().await;
@@ -494,7 +534,7 @@ async fn connect(
 }
 
 async fn bind(address: &Endpoint, ticket: &str) -> Result<ServerSocket, Code> {
-    let mut socket = open_websocket(address, "/spectate", HEADER_BYTES + PAYLOAD_LIMIT).await?;
+    let mut socket = open_websocket(address, "/spectate", WS_MESSAGE_LIMIT).await?;
     send(
         &mut socket,
         Request::Bind {
@@ -630,6 +670,121 @@ pub unsafe extern "C" fn pvz_online_spectate_poll(
     let written = frame.bytes.len() as isize;
     buffers.download = None;
     written
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_sync_v2_send(
+    peer: *const Peer,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return false;
+    };
+    if data.is_null() || len == 0 || len > crate::sync_v2::MAX_WIRE_FRAME_BYTES {
+        return false;
+    }
+    let slice = unsafe { slice::from_raw_parts(data, len) };
+    if !crate::sync_v2::is_v2_wire_packet(slice) {
+        return false;
+    }
+    let spectate = peer.spectate();
+    {
+        let mut buffers = spectate.buffers.lock().unwrap();
+        if !buffers.connected || buffers.v2_upload.len() >= MAX_V2_QUEUE {
+            return false;
+        }
+        buffers.v2_upload.push_back(Bytes::copy_from_slice(slice));
+    }
+    spectate.upload_available.notify_one();
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_sync_v2_poll(
+    peer: *const Peer,
+    out: *mut u8,
+    len: usize,
+) -> isize {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return -1;
+    };
+    if out.is_null() || len == 0 {
+        return -1;
+    }
+    let mut buffers = peer.spectate().buffers.lock().unwrap();
+    if buffers.disabled {
+        return -2;
+    }
+    let Some(front) = buffers.v2_download.front() else {
+        return 0;
+    };
+    if len < front.len() {
+        return -1;
+    }
+    let packet = buffers.v2_download.pop_front().unwrap();
+    unsafe {
+        ptr::copy_nonoverlapping(packet.as_ptr(), out, packet.len());
+    }
+    packet.len() as isize
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_sync_v2_take_req_iframe(
+    peer: *const Peer,
+    seat_out: *mut u8,
+    epoch_out: *mut u16,
+) -> bool {
+    let Some(peer) = (unsafe { peer.as_ref() }) else {
+        return false;
+    };
+    let packed = peer.spectate().v2_req_iframe.swap(0, Ordering::AcqRel);
+    if (packed & (1u32 << 31)) == 0 {
+        return false;
+    }
+    if !seat_out.is_null() {
+        unsafe { *seat_out = ((packed >> 16) & 0x03) as u8; }
+    }
+    if !epoch_out.is_null() {
+        unsafe { *epoch_out = (packed & 0xFFFF) as u16; }
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_sync_v2_subscribe(
+    peer: *const Peer,
+    target_seat: u8,
+    switch_gen: u8,
+    have_epoch: u16,
+    have_seq: u32,
+    flags: u16,
+) -> bool {
+    let encoded = crate::sync_v2::CursorSubV2 {
+        target_seat,
+        switch_gen,
+        have_epoch,
+        have_seq,
+        flags,
+    }
+    .encode();
+    unsafe { pvz_online_sync_v2_send(peer, encoded.as_ptr(), encoded.len()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_sync_v2_send_nack(
+    peer: *const Peer,
+    seat_index: u8,
+    epoch_id: u16,
+    last_good_seq: u32,
+) -> bool {
+    let encoded = crate::sync_v2::SyncNackV2 {
+        seat_index,
+        epoch_id,
+        last_good_seq,
+    }
+    .encode();
+    unsafe { pvz_online_sync_v2_send(peer, encoded.as_ptr(), encoded.len()) }
 }
 
 #[cfg(test)]

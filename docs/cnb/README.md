@@ -76,8 +76,8 @@ install -m 0755 docs/cnb/debian/receive.sh /usr/local/lib/pvz/
 install -m 0644 docs/cnb/debian/pvz-update.* deploy/pvz-relay-server.service /etc/systemd/system/
 install -m 0644 docs/cnb/debian/maintenance.conf /etc/systemd/system/pvz-relay-server.service.d/
 (cd "$init" && tar -xzf pvz-relay-server-linux-x64.tar.gz && sha256sum --strict -c SHA256SUMS)
-if ! test -f "$base/pvz-relay-server.json"; then
-  install -o root -g pvz-relay -m 0640 deploy/pvz-relay-server.json "$base/"
+if [ ! -e "$base/pvz-relay-server.yaml" ] && [ ! -e "$base/pvz-relay-server.yml" ] && [ ! -e "$base/pvz-relay-server.json" ]; then
+  install -o pvz-relay -g pvz-relay -m 0600 deploy/pvz-relay-server.yaml "$base/"
 fi
 ```
 

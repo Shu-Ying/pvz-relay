@@ -3151,7 +3151,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "42");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "44");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -3714,4 +3714,419 @@ fn silver_vote_skips_exhausted_pool_without_blocking_draft() {
     assert_eq!(command(&mut room, 1, "ENEMY_HEX_READY 3", now), "OK\n");
     assert!(!room.enemy_hex_blocks_pick());
     assert!(command(&mut room,1,"SYNC",now).contains("ENEMY_HEX_NODE 3 0 0"));
+}
+
+fn parse_sync_rev(reply: &str) -> Option<u64> {
+    reply
+        .lines()
+        .find_map(|line| line.strip_prefix("SYNC_REV "))
+        .and_then(|v| v.parse::<u64>().ok())
+}
+
+#[test]
+fn sync_rev_short_circuit_and_discrete_change_invalidation() {
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
+    state.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key", "guest-id", "1", "4775657374", "-"], now).unwrap();
+    watch_room(&mut state, 3, "obs-key", "obs-id", "-", now).unwrap();
+    for c in [1, 2, 3] {
+        command(&mut state, c, "CHAT SYNC", now);
+    }
+
+    // Legacy no-arg SYNC returns full snapshot + rev=1; follow-up SYNC 1 short-circuits.
+    let r1 = command(&mut state, 1, "SYNC", now);
+    assert!(r1.contains("ROOM W ") && r1.contains("STATE "));
+    let rev1 = parse_sync_rev(&r1).expect("SYNC_REV present");
+    assert_eq!(rev1, 1);
+    assert_eq!(command(&mut state, 1, &format!("SYNC {rev1}"), now), format!("SYNC_OK {rev1}\n"));
+
+    // SYNC 0 always forces a full snapshot and advances rev.
+    let r2 = command(&mut state, 1, "SYNC 0", now);
+    assert!(r2.contains("ROOM W "));
+    let rev2 = parse_sync_rev(&r2).unwrap();
+    assert_eq!(rev2, 2);
+    assert_eq!(command(&mut state, 1, &format!("SYNC {rev2}"), now), format!("SYNC_OK {rev2}\n"));
+
+    // Observer also gets SYNC_REV and short-circuits cleanly.
+    let obs1 = command(&mut state, 3, "SYNC 0", now);
+    assert!(obs1.contains("WATCH_SELF 1") && obs1.ends_with("OK\n"));
+    let orev = parse_sync_rev(&obs1).unwrap();
+    assert_eq!(command(&mut state, 3, &format!("SYNC {orev}"), now), format!("SYNC_OK {orev}\n"));
+
+    // Discrete state change (READY 1) invalidates cached baseline.
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    let r3 = command(&mut state, 1, &format!("SYNC {rev2}"), now);
+    assert!(r3.contains("MEMBER 2 ") && r3.contains("ROOM W "));
+    let rev3 = parse_sync_rev(&r3).unwrap();
+    assert_eq!(rev3, 3);
+    assert_eq!(command(&mut state, 1, &format!("SYNC {rev3}"), now), format!("SYNC_OK {rev3}\n"));
+
+    // Chat message is one-shot drained: bypasses short-circuit and is never cached as steady-state.
+    assert_eq!(command(&mut state, 2, "CHAT text 6869", now), "CHAT_OK text\n");
+    let r_chat = command(&mut state, 1, &format!("SYNC {rev3}"), now);
+    assert!(r_chat.contains("CHAT_MSG "), "{r_chat}");
+    let rev_chat = parse_sync_rev(&r_chat).unwrap();
+    // Next beat after one-shot must rebuild clean steady-state baseline (not short-circuit on rev_chat).
+    let r_clean = command(&mut state, 1, &format!("SYNC {rev_chat}"), now);
+    assert!(r_clean.contains("ROOM W ") && !r_clean.contains("CHAT_MSG "));
+    let rev_clean = parse_sync_rev(&r_clean).unwrap();
+    assert_eq!(command(&mut state, 1, &format!("SYNC {rev_clean}"), now), format!("SYNC_OK {rev_clean}\n"));
+}
+
+#[test]
+fn sync_consecutive_identical_oneshot_events_never_swallowed() {
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
+    state.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key", "guest-id", "1", "4775657374", "-"], now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    for c in [1, 2] {
+        assert_eq!(command(&mut state, c, "LOAD 1", now), "OK\n");
+    }
+    for c in [1, 2] {
+        for slot in &mut state.member_mut(c as usize).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+    }
+
+    // Establish clean steady-state short-circuit on seat 2.
+    let s0 = command(&mut state, 2, "SYNC RESULTS ANIM 0", now);
+    let rev0 = parse_sync_rev(&s0).unwrap();
+    assert_eq!(command(&mut state, 2, &format!("SYNC RESULTS ANIM {rev0}"), now), format!("SYNC_OK {rev0}\n"));
+
+    // Beat 1: Seat 1 sends a zombie breach to seat 2.
+    let breach1 = command(
+        &mut state,
+        1,
+        "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0",
+        now,
+    );
+    assert_eq!(breach1, "BREACHED 1\n");
+    let s1 = command(&mut state, 2, &format!("SYNC RESULTS ANIM {rev0}"), now);
+    assert!(s1.contains("ZOMBIE 1 1 4 2 38"), "beat 1 delivery missing: {s1}");
+    let rev1 = parse_sync_rev(&s1).unwrap();
+    assert_eq!(command(&mut state, 2, "M 1 ACKZ 1 1", now), "OK\n");
+
+    // Beat 2: Seat 1 immediately sends an identical-parameter zombie breach (#2).
+    let breach2 = command(
+        &mut state,
+        1,
+        "M 1 BREACH 2 4 2 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0",
+        now,
+    );
+    assert_eq!(breach2, "BREACHED 2\n");
+    let s2 = command(&mut state, 2, &format!("SYNC RESULTS ANIM {rev1}"), now);
+    assert!(s2.contains("ZOMBIE 1 2 4 2 38"), "beat 2 delivery swallowed: {s2}");
+    let rev2 = parse_sync_rev(&s2).unwrap();
+    assert_eq!(command(&mut state, 2, "M 1 ACKZ 1 2", now), "OK\n");
+
+    // Beat 3: No pending one-shot -> rebuilds clean steady-state baseline (full snapshot).
+    let s3 = command(&mut state, 2, &format!("SYNC RESULTS ANIM {rev2}"), now);
+    assert!(s3.contains("ROOM P ") && !s3.contains("ZOMBIE "));
+    let rev3 = parse_sync_rev(&s3).unwrap();
+
+    // Beat 4: Enters steady-state short-circuit cleanly.
+    assert_eq!(command(&mut state, 2, &format!("SYNC RESULTS ANIM {rev3}"), now), format!("SYNC_OK {rev3}\n"));
+}
+
+#[test]
+fn sync_dynamic_clocks_short_circuit_and_expiry_invalidates() {
+    let now = Instant::now();
+    let cfg = crate::game_config::GameConfig::empty();
+    let settings = RoomSettings::parse(&["2", "1", "27015", "1", "53636f7265", "-", "1"]).unwrap();
+    let mut state = RoomState::with_game_config("score-room".into(), settings, now, cfg);
+    state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
+    }), now).unwrap();
+    state.admit(2, super::RoomAdmission::Join {
+        profile: super::MemberProfile {
+            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032",
+        },
+        password_hex: "-",
+    }, now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    for c in [1, 2] {
+        assert_eq!(command(&mut state, c, "LOAD 1", now), "OK\n");
+    }
+    for c in [1, 2] {
+        for slot in &mut state.member_mut(c as usize).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+    }
+    for c in [1, 2] {
+        assert_eq!(command(&mut state, c, "PREP_READY 1", now), "OK\n");
+    }
+
+    // Trigger a 15s rush capsule in Score mode.
+    let rush = command(&mut state, 1, "M 1 RUSH_WAVE 1 1 5000", now);
+    assert!(rush.starts_with("RUSHED 1 "), "{rush}");
+
+    let s1 = command(&mut state, 1, "SYNC RESULTS ANIM 0", now);
+    assert!(s1.contains("RUSH_STATE 1 "), "{s1}");
+    let rev1 = parse_sync_rev(&s1).unwrap();
+
+    // 50ms later: capsule remaining_ms ticked down -> still short-circuits with compact `R <ms>`!
+    let t2 = now + Duration::from_millis(50);
+    let s2 = command(&mut state, 1, &format!("SYNC RESULTS ANIM {rev1}"), t2);
+    assert!(s2.starts_with(&format!("SYNC_OK {rev1} R ")), "expected compact R clock: {s2}");
+    assert!(s2.len() <= 40, "compact SYNC_OK too large: {s2}");
+
+    // Advance 16s in heartbeat-safe steps so the 15s rush capsule expires without disconnecting.
+    for sec in [4u64, 8, 12] {
+        let ts = now + Duration::from_secs(sec);
+        assert_eq!(command(&mut state, 1, "PING", ts), "PONG\n");
+        assert_eq!(command(&mut state, 2, "PING", ts), "PONG\n");
+    }
+    let t3 = now + Duration::from_secs(16);
+    assert_eq!(command(&mut state, 2, "PING", t3), "PONG\n");
+    let s3 = command(&mut state, 1, &format!("SYNC RESULTS ANIM {rev1}"), t3);
+    assert!(s3.contains("RUSH_STATE 1 100 0\n"), "expected full snapshot on capsule expiry: {s3}");
+}
+
+#[test]
+fn sync_bandwidth_four_scenarios_benchmark() {
+    #[derive(Default)]
+    struct BenchRow {
+        name: &'static str,
+        raw_before: usize,
+        raw_after: usize,
+        ws_before: usize,
+        ws_after: usize,
+        hits: usize,
+        ticks: usize,
+    }
+
+    fn ws_frame_len(text: &str) -> usize {
+        serde_json::json!({ "type": "command", "text": text }).to_string().len()
+    }
+
+    fn run_loop(
+        name: &'static str,
+        mut step_before: impl FnMut(usize, Instant) -> String,
+        mut step_after: impl FnMut(usize, Instant, u64) -> String,
+    ) -> BenchRow {
+        let base = Instant::now();
+        let mut row = BenchRow { name, ticks: 1200, ..Default::default() };
+        let mut rev = 0u64;
+        for i in 0..1200 {
+            let t = base + Duration::from_millis((i as u64) * 50);
+            let full = step_before(i, t);
+            row.raw_before += full.len();
+            row.ws_before += ws_frame_len(&full);
+
+            let opt = step_after(i, t, rev);
+            if opt.starts_with("SYNC_OK ") {
+                row.hits += 1;
+            } else if let Some(r) = parse_sync_rev(&opt) {
+                rev = r;
+            }
+            row.raw_after += opt.len();
+            row.ws_after += ws_frame_len(&opt);
+        }
+        row
+    }
+
+    let make_hosted_2p = |mode: u8, difficulty: u8, now: Instant| -> RoomState {
+        let cfg = crate::game_config::GameConfig::empty();
+        let mut settings = RoomSettings::hosted(2, difficulty, "42656e6368", "-").unwrap();
+        settings.game_mode = if mode == 1 { crate::stage::GameMode::Score } else { crate::stage::GameMode::Race };
+        let mut state = RoomState::with_game_config("benchroom00000000000000000000001".into(), settings, now, cfg);
+        state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+            extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "506c6179657231",
+        }), now).unwrap();
+        state.admit(2, super::RoomAdmission::Join {
+            profile: super::MemberProfile {
+                extensions: &[], key: "k2", identity: "id2", avatar: "1", name_hex: "506c6179657232",
+            },
+            password_hex: "-",
+        }, now).unwrap();
+        state
+    };
+
+    let enter_playing = |state: &mut RoomState, now: Instant, score_mode: bool| {
+        assert_eq!(command(state, 2, "READY 1", now), "OK\n");
+        assert_eq!(command(state, 1, "START", now), "OK\n");
+        for c in [1, 2] {
+            assert_eq!(command(state, c, "LOAD 1", now), "OK\n");
+        }
+        for c in [1, 2] {
+            let _ = command(state, c, "LOADOUT_PREVIEW 1 10 0,1,2,3,4,5,6,7,8,9 0,49,1,49,2,49,3,49,4,49,5,49,6,49,7,49,8,49,9,49", now);
+            for slot in &mut state.member_mut(c as usize).augments {
+                slot.draft.status = 3;
+            }
+            assert_eq!(command(state, c, "PICK 1", now), "OK\n");
+        }
+        if score_mode {
+            for c in [1, 2] {
+                assert_eq!(command(state, c, "PREP_READY 1", now), "OK\n");
+            }
+        }
+    };
+
+    let t0 = Instant::now();
+
+    // Scenario 1: Waiting room idle
+    let mut s1_before = make_hosted_2p(0, 1, t0);
+    let mut s1_after = make_hosted_2p(0, 1, t0);
+    let r1 = run_loop(
+        "1_waiting_idle",
+        |_, t| {
+            let _ = command(&mut s1_before, 2, "PING", t);
+            command(&mut s1_before, 1, "SYNC RESULTS ANIM", t)
+        },
+        |_, t, rev| {
+            let _ = command(&mut s1_after, 2, "PING", t);
+            command(&mut s1_after, 1, &format!("SYNC RESULTS ANIM {rev}"), t)
+        },
+    );
+
+    // Scenario 2: Race mode combat (routine progress/kill report every 3s = 60 ticks)
+    let mut s2_before = make_hosted_2p(0, 1, t0);
+    let mut s2_after = make_hosted_2p(0, 1, t0);
+    enter_playing(&mut s2_before, t0, false);
+    enter_playing(&mut s2_after, t0, false);
+    let mut k2_b = 0u64;
+    let mut k2_a = 0u64;
+    let r2 = run_loop(
+        "2_race_combat_3s",
+        |i, t| {
+            let _ = command(&mut s2_before, 2, "PING", t);
+            if i > 0 && i % 60 == 0 {
+                k2_b += 1;
+                let _ = command(&mut s2_before, 1, &format!("M 1 KILL {k2_b} 4"), t);
+            }
+            command(&mut s2_before, 1, "SYNC RESULTS ANIM", t)
+        },
+        |i, t, rev| {
+            let _ = command(&mut s2_after, 2, "PING", t);
+            if i > 0 && i % 60 == 0 {
+                k2_a += 1;
+                let _ = command(&mut s2_after, 1, &format!("M 1 KILL {k2_a} 4"), t);
+            }
+            command(&mut s2_after, 1, &format!("SYNC RESULTS ANIM {rev}"), t)
+        },
+    );
+
+    // Scenario 3: Score mode combat (15s rush timer active + kill score update every 2s = 40 ticks)
+    let mut s3_before = make_hosted_2p(1, 1, t0);
+    let mut s3_after = make_hosted_2p(1, 1, t0);
+    enter_playing(&mut s3_before, t0, true);
+    enter_playing(&mut s3_after, t0, true);
+    let mut rush3_b = 0u64;
+    let mut rush3_a = 0u64;
+    let mut sk3_b = 0u64;
+    let mut sk3_a = 0u64;
+    let r3 = run_loop(
+        "3_score_combat_rush_2s",
+        |i, t| {
+            let _ = command(&mut s3_before, 2, "PING", t);
+            if i % 300 == 0 {
+                rush3_b += 1;
+                let _ = command(&mut s3_before, 1, &format!("M 1 RUSH_WAVE {rush3_b} {rush3_b} 5000"), t);
+            }
+            if i > 0 && i % 40 == 0 {
+                sk3_b += 1;
+                let _ = command(&mut s3_before, 1, &format!("M 1 SCORE_KILL {sk3_b} 100"), t);
+            }
+            command(&mut s3_before, 1, "SYNC RESULTS ANIM", t)
+        },
+        |i, t, rev| {
+            let _ = command(&mut s3_after, 2, "PING", t);
+            if i % 300 == 0 {
+                rush3_a += 1;
+                let _ = command(&mut s3_after, 1, &format!("M 1 RUSH_WAVE {rush3_a} {rush3_a} 5000"), t);
+            }
+            if i > 0 && i % 40 == 0 {
+                sk3_a += 1;
+                let _ = command(&mut s3_after, 1, &format!("M 1 SCORE_KILL {sk3_a} 100"), t);
+            }
+            command(&mut s3_after, 1, &format!("SYNC RESULTS ANIM {rev}"), t)
+        },
+    );
+
+    // Scenario 4: Zomboss active boss fight (final stage, action_remaining_ms ticking continuously)
+    let enter_boss = |state: &mut RoomState, now: Instant| {
+        assert_eq!(command(state, 2, "READY 1", now), "OK\n");
+        assert_eq!(command(state, 1, "START", now), "OK\n");
+        let last_idx = state.run.as_ref().unwrap().stages.len() - 1;
+        while state.run.as_ref().unwrap().stage_index < last_idx {
+            state.advance_to_next_stage(now);
+        }
+        let mid = state.match_id;
+        for c in [1, 2] {
+            assert_eq!(command(state, c, &format!("LOAD {mid}"), now), "OK\n");
+        }
+        for c in [1, 2] {
+            let _ = command(state, c, &format!("LOADOUT_PREVIEW {mid} 10 0,1,2,3,4,5,6,7,8,9 0,49,1,49,2,49,3,49,4,49,5,49,6,49,7,49,8,49,9,49"), now);
+            for slot in &mut state.member_mut(c as usize).augments {
+                slot.draft.status = 3;
+            }
+        }
+        if state.enemy_hex_blocks_pick() {
+            for c in [1, 2] {
+                assert_eq!(command(state, c, &format!("ENEMY_HEX_READY {mid}"), now), "OK\n");
+            }
+            let cand = state.run.as_ref().unwrap().enemy_hex_vote.as_ref().unwrap().candidates[0];
+            for c in [1, 2] {
+                assert_eq!(command(state, c, &format!("ENEMY_HEX_VOTE_CAST {mid} {cand}"), now), "OK\n");
+            }
+        }
+        for c in [1, 2] {
+            assert_eq!(command(state, c, &format!("PICK {mid}"), now), "OK\n");
+        }
+        assert!(state.run.as_ref().unwrap().boss.is_some(), "boss must be active on final stage");
+        mid
+    };
+    let mut s4_before = make_hosted_2p(0, 0, t0);
+    let mut s4_after = make_hosted_2p(0, 0, t0);
+    let mid4_b = enter_boss(&mut s4_before, t0);
+    let mid4_a = enter_boss(&mut s4_after, t0);
+    let mut dmg4_b = 0u64;
+    let mut dmg4_a = 0u64;
+    let r4 = run_loop(
+        "4_boss_zomboss_active",
+        |i, t| {
+            let _ = command(&mut s4_before, 2, "PING", t);
+            if i > 0 && i % 40 == 0 {
+                dmg4_b += 1;
+                let _ = command(&mut s4_before, 1, &format!("M {mid4_b} BOSS_DMG {dmg4_b} 100 0"), t);
+            }
+            command(&mut s4_before, 1, "SYNC RESULTS ANIM", t)
+        },
+        |i, t, rev| {
+            let _ = command(&mut s4_after, 2, "PING", t);
+            if i > 0 && i % 40 == 0 {
+                dmg4_a += 1;
+                let _ = command(&mut s4_after, 1, &format!("M {mid4_a} BOSS_DMG {dmg4_a} 100 0"), t);
+            }
+            command(&mut s4_after, 1, &format!("SYNC RESULTS ANIM {rev}"), t)
+        },
+    );
+
+    println!("\n=== BATCH 4 /game SYNC BANDWIDTH BENCHMARK (60s @ 20Hz = 1200 SYNCs) ===");
+    for r in [&r1, &r2, &r3, &r4] {
+        let hit_pct = (r.hits as f64) * 100.0 / (r.ticks as f64);
+        let raw_bps_b = (r.raw_before as f64) / 60.0;
+        let raw_bps_a = (r.raw_after as f64) / 60.0;
+        let ws_bps_b = (r.ws_before as f64) / 60.0;
+        let ws_bps_a = (r.ws_after as f64) / 60.0;
+        let save_ws = (1.0 - ws_bps_a / ws_bps_b) * 100.0;
+        let mbps_120_b = ws_bps_b * 120.0 * 8.0 / 1_000_000.0;
+        let mbps_120_a = ws_bps_a * 120.0 * 8.0 / 1_000_000.0;
+        println!(
+            "BENCH {} | raw_total={}->{} | raw_Bps={:.1}->{:.1} | ws_total={}->{} | ws_Bps={:.1}->{:.1} | avg_ws={:.1}->{:.1} | hits={}/{} ({:.2}%) | save={:.2}% | 120p_Mbps={:.3}->{:.3}",
+            r.name,
+            r.raw_before, r.raw_after,
+            raw_bps_b, raw_bps_a,
+            r.ws_before, r.ws_after,
+            ws_bps_b, ws_bps_a,
+            (r.ws_before as f64) / (r.ticks as f64),
+            (r.ws_after as f64) / (r.ticks as f64),
+            r.hits, r.ticks, hit_pct, save_ws,
+            mbps_120_b, mbps_120_a
+        );
+        assert!(r.hits > 1000, "{} hit rate too low: {}/{}", r.name, r.hits, r.ticks);
+        assert!(r.ws_after * 4 < r.ws_before, "{} did not achieve >=75% reduction", r.name);
+    }
 }

@@ -1,0 +1,44 @@
+# 生产环境请将文件所有者设为服务账号 pvz-relay，权限设为 600。
+# 启用云服务前替换 CHANGE_ME 或通过环境变量注入密钥。请勿提交真实令牌。
+# 每项依次说明作用、类型或单位、代码默认值、生产建议、5 秒热重载、覆盖环境变量。
+# 环境变量优先，仅进程启动时从 systemd 获取。更改环境或切换文件路径请重启。
+# 热载时保持 coop_enabled 不变，否则整批更新会被拒绝。带宽单位均为字节/秒。
+
+# === 监听与房间 ===
+bind: "0.0.0.0:8765" # 监听 IP:端口，字符串，默认 127.0.0.1:8765，直连建议 0.0.0.0:8765，热载否，环境无
+max_rooms: 200 # 房间上限，整数 1～512，默认及建议 200，热载是（缩容不踢人），环境无
+empty_room_ttl_seconds: 30 # 空房保留秒数，整数 1～3600，默认及建议 30，热载否，环境无
+server_password: null # 入服口令，字符串 1～128 字节或 null，默认 null，公开服建议 null，热载否，环境无
+version_file: null # 更新清单绝对路径，字符串或 null，默认 null，提供更新时建议填写实际路径，热载否，环境无
+
+# === 观战与全局流控 ===
+spectate_enabled: true # 观战开关，布尔，默认 false，建议 true，热载否，环境无
+spectate_publish_max_fps: 30 # 推流帧率上限，整数 1～60 帧/秒，默认 60，建议 30，热载是，环境无
+spectate_publish_bytes_per_sec: 350000 # 单路推流上限，字节/秒，默认 0 不限，建议 350000，热载是，环境无
+spectate_per_viewer_bytes_per_sec: 350000 # 单观众下行上限，字节/秒，默认 0 不限，建议 350000，热载是，环境无
+spectate_global_bytes_per_sec: 10625000 # 观战与合作共享硬上限，字节/秒，默认 0 不限，建议 10625000，热载是，环境无
+spectate_soft_bytes_per_sec: 7500000 # 观战降帧软阈值，字节/秒，默认 0 跟随全局上限，建议 7500000，热载是，环境无
+
+# === 双人合作 ===
+coop_enabled: true # 合作开关，布尔，默认及建议 true，热载否，环境无
+coop_pair_bytes_per_sec: 500000 # 每对玩家流量上限，字节/秒，默认 0 不限，建议 500000，热载是，环境无
+coop_60hz_max_pairs: 12 # 60 Hz 档活跃对数上限，正整数，默认及建议 12，热载是，环境无
+coop_30hz_max_pairs: 30 # 30 Hz 档活跃对数上限，整数且大于上一项，默认及建议 30，热载是，环境无
+
+# === 云存档、跨端进度与速通榜 ===
+cloud_save_enabled: false # 云存档开关，布尔，默认 false，配置回源后建议 true，热载否，环境 PVZ_CLOUD_SAVE_ENABLED
+speedrun_leaderboard_enabled: null # 速通榜独立回源开关，布尔或 null，默认 null 跟随云存档，启用榜单建议 true，热载否，环境 PVZ_SPEEDRUN_ENABLED
+profile_sync_enabled: null # 跨端进度同步，布尔或 null，默认及建议 null 跟随云存档，需云服务可用，热载否，环境 PVZ_PROFILE_SYNC_ENABLED
+cloud_save_base_url: null # 云存档及榜单回源地址，字符串或 null，默认 null，建议使用实际 HTTPS 地址，热载否，环境 PVZ_CLOUD_SAVE_BASE_URL
+cloud_save_bearer_token: "CHANGE_ME" # 回源认证令牌，字符串或 null，默认 null，建议用环境变量注入，热载否，环境 PVZ_CLOUD_SAVE_BEARER_TOKEN
+cloud_save_timeout_ms: 3000 # 回源超时，整数毫秒（生效范围 1～60000），默认及建议 3000，热载否，环境 PVZ_CLOUD_SAVE_TIMEOUT_MS
+
+# === QQ 头像与 LRU 缓存 ===
+qq_avatar_enabled: false # 头像开关，布尔或 null，默认 null 跟随云存档，需要头像时建议 true，热载否，环境 PVZ_QQ_AVATAR_ENABLED
+avatar_cache_max_entries: 512 # 缓存条数上限，正整数，默认及建议 512，热载否，环境 PVZ_AVATAR_CACHE_MAX_ENTRIES
+avatar_cache_max_bytes: 16777216 # 缓存容量，正整数字节，默认及建议 16777216（16 MiB），热载否，环境 PVZ_AVATAR_CACHE_MAX_BYTES
+avatar_cache_ttl_sec: 86400 # 缓存有效期，正整数秒，默认及建议 86400，热载否，环境 PVZ_AVATAR_CACHE_TTL_SEC
+
+# === 聊天过滤 ===
+chat_words: null # 词库路径，字符串或 null，默认及建议 null 用内置词库，相对路径基于配置目录，热载是（新房间），环境无
+chat_threshold: 3 # 触发禁言 60 秒的违规次数，正整数，默认及建议 3，热载是（新房间），环境无

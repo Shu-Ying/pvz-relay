@@ -12,6 +12,230 @@ use super::{
     RoomSettings, RoomState, validate_hex,
 };
 
+#[derive(Default)]
+pub(super) struct SyncCacheEntry {
+    rev: u64,
+    discrete_key: Option<String>,
+}
+
+#[derive(Default)]
+struct SyncClocks {
+    boss: Option<(u64, u64)>,
+    endless_ms: Option<u64>,
+    rush_ms: Vec<u64>,
+    snow_ticks: Option<u64>,
+    finish_ms: Option<u64>,
+    vote_ms: Option<u64>,
+}
+
+fn parse_sync_known_rev(parts: &[&str]) -> Option<u64> {
+    match parts {
+        ["SYNC", rev] | ["SYNC", "RESULTS", rev] | ["SYNC", "RESULTS", "ANIM", rev] => {
+            rev.parse::<u64>().ok()
+        }
+        _ => None,
+    }
+}
+
+fn is_oneshot_sync_line(line: &str) -> bool {
+    line.starts_with("ZOMBIE ")
+        || line.starts_with("SUN ")
+        || line.starts_with("CARD ")
+        || line.starts_with("CARDHEX ")
+        || line.starts_with("REFUND ")
+        || line.starts_with("BURN_CREDIT ")
+        || line.starts_with("POISON_CREDIT ")
+        || line.starts_with("CHARMKILLXP ")
+        || line.starts_with("ICEFIELDS ")
+        || line.starts_with("SNOWSENT ")
+        || line.starts_with("SNOWSTACK ")
+        || line.starts_with("COOP_COINS_CREDIT ")
+        || line.starts_with("CHAT_MSG ")
+}
+
+fn normalize_sync_reply(reply: &str) -> (bool, String, SyncClocks) {
+    let mut discrete = String::with_capacity(reply.len());
+    let mut clocks = SyncClocks::default();
+    for line in reply.lines() {
+        if is_oneshot_sync_line(line) {
+            return (true, String::new(), clocks);
+        }
+        if line.starts_with("BOSS ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() == 23 {
+                if let (Ok(act_ms), Ok(hij_ms)) = (tokens[11].parse::<u64>(), tokens[13].parse::<u64>()) {
+                    if act_ms > 0 || hij_ms > 0 {
+                        clocks.boss = Some((act_ms, hij_ms));
+                    }
+                    for (idx, tok) in tokens.iter().enumerate() {
+                        if idx > 0 {
+                            discrete.push(' ');
+                        }
+                        if idx == 11 && act_ms > 0 {
+                            discrete.push('*');
+                        } else if idx == 13 && hij_ms > 0 {
+                            discrete.push('*');
+                        } else {
+                            discrete.push_str(tok);
+                        }
+                    }
+                    discrete.push('\n');
+                    continue;
+                }
+            }
+        } else if line.starts_with("ENDLESS ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() == 4 {
+                if let Ok(rem_ms) = tokens[3].parse::<u64>() {
+                    if rem_ms > 0 {
+                        clocks.endless_ms = Some(rem_ms);
+                        let _ = writeln!(discrete, "{} {} {} *", tokens[0], tokens[1], tokens[2]);
+                        continue;
+                    }
+                }
+            }
+        } else if line.starts_with("RUSH_STATE ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() >= 4 {
+                if let Ok(count) = tokens[3].parse::<usize>() {
+                    if count > 0 && tokens.len() == 4 + count {
+                        let mut parsed = Vec::with_capacity(count);
+                        let mut line_buf = format!("{} {} {} {}", tokens[0], tokens[1], tokens[2], tokens[3]);
+                        let mut ok = true;
+                        for tok in &tokens[4..] {
+                            if let Some((mult, rem)) = tok.split_once(':')
+                                && let Ok(rem_ms) = rem.parse::<u64>()
+                            {
+                                parsed.push(rem_ms);
+                                let _ = write!(line_buf, " {mult}:*");
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok {
+                            clocks.rush_ms = parsed;
+                            discrete.push_str(&line_buf);
+                            discrete.push('\n');
+                            continue;
+                        }
+                    }
+                }
+            }
+        } else if line.starts_with("STAGE ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() >= 22 {
+                if let Ok(snow_ticks) = tokens[20].parse::<u64>() {
+                    if snow_ticks > 0 {
+                        clocks.snow_ticks = Some(snow_ticks);
+                        for (idx, tok) in tokens.iter().enumerate() {
+                            if idx > 0 {
+                                discrete.push(' ');
+                            }
+                            if idx == 20 {
+                                discrete.push('*');
+                            } else {
+                                discrete.push_str(tok);
+                            }
+                        }
+                        discrete.push('\n');
+                        continue;
+                    }
+                }
+            }
+        } else if line.starts_with("RESULTS ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() == 3 {
+                if let Ok(rem_ms) = tokens[2].parse::<u64>() {
+                    if rem_ms > 0 {
+                        clocks.finish_ms = Some(rem_ms);
+                        let _ = writeln!(discrete, "{} {} *", tokens[0], tokens[1]);
+                        continue;
+                    }
+                }
+            }
+        } else if line.starts_with("ENEMY_HEX_VOTE_START ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() >= 8 {
+                if let Ok(rem_ms) = tokens[7].parse::<u64>() {
+                    if rem_ms > 0 {
+                        clocks.vote_ms = Some(rem_ms);
+                        for (idx, tok) in tokens.iter().enumerate() {
+                            if idx > 0 {
+                                discrete.push(' ');
+                            }
+                            if idx == 7 {
+                                discrete.push('*');
+                            } else {
+                                discrete.push_str(tok);
+                            }
+                        }
+                        discrete.push('\n');
+                        continue;
+                    }
+                }
+            }
+        }
+        discrete.push_str(line);
+        discrete.push('\n');
+    }
+    (false, discrete, clocks)
+}
+
+fn format_sync_ok(rev: u64, clocks: &SyncClocks) -> String {
+    let mut out = format!("SYNC_OK {rev}");
+    if let Some((act_ms, hij_ms)) = clocks.boss {
+        let _ = write!(out, " B {act_ms} {hij_ms}");
+    }
+    if let Some(rem_ms) = clocks.endless_ms {
+        let _ = write!(out, " E {rem_ms}");
+    }
+    if !clocks.rush_ms.is_empty() {
+        out.push_str(" R ");
+        for (i, rem_ms) in clocks.rush_ms.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{rem_ms}");
+        }
+    }
+    if let Some(snow_ticks) = clocks.snow_ticks {
+        let _ = write!(out, " S {snow_ticks}");
+    }
+    if let Some(rem_ms) = clocks.finish_ms {
+        let _ = write!(out, " F {rem_ms}");
+    }
+    if let Some(rem_ms) = clocks.vote_ms {
+        let _ = write!(out, " V {rem_ms}");
+    }
+    out.push('\n');
+    out
+}
+
+fn inject_sync_rev(reply: String, rev: u64) -> String {
+    let tag = format!("SYNC_REV {rev}\n");
+    let mut insert_at = None;
+    let mut offset = 0usize;
+    for line in reply.split_inclusive('\n') {
+        if line.starts_with("STATE ") || line == "OK\n" {
+            insert_at = Some(offset);
+        }
+        offset += line.len();
+    }
+    if let Some(pos) = insert_at {
+        let mut out = String::with_capacity(reply.len() + tag.len());
+        out.push_str(&reply[..pos]);
+        out.push_str(&tag);
+        out.push_str(&reply[pos..]);
+        out
+    } else {
+        let mut out = String::with_capacity(reply.len() + tag.len());
+        out.push_str(&tag);
+        out.push_str(&reply);
+        out
+    }
+}
+
 pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) -> Option<String> {
     fn seed_list(text: &str, limit: usize) -> Option<Vec<u8>> {
         if text == "-" {
@@ -158,8 +382,11 @@ impl<'a> RoomCommand<'a> {
             ["CLOUD_SAVE_RETRY"] => Self::CloudSaveRetry,
             ["PING"] => Self::Ping,
             ["SYNC"] => Self::Sync(false, false),
+            ["SYNC", rev] if rev.parse::<u64>().is_ok() => Self::Sync(false, false),
             ["SYNC", "RESULTS"] => Self::Sync(true, false),
+            ["SYNC", "RESULTS", rev] if rev.parse::<u64>().is_ok() => Self::Sync(true, false),
             ["SYNC", "RESULTS", "ANIM"] => Self::Sync(true, true),
+            ["SYNC", "RESULTS", "ANIM", rev] if rev.parse::<u64>().is_ok() => Self::Sync(true, true),
             ["ACKBC", match_id, from, sequence] => Self::AckElementCredit(match_id, from, sequence, None),
             ["ACKPC", match_id, from, sequence, child] => Self::AckElementCredit(match_id, from, sequence, Some(child)),
             ["CLOSE"] => Self::Close,
@@ -435,10 +662,36 @@ impl RoomState {
             return format!("ERR EXTENSIONS_MISSING {}\n", self.missing_details());
         }
         let mut reply = reply.unwrap_or_else(error_reply);
-        if parts.first() == Some(&"SYNC") && !reply.starts_with("ERR ") && self.chat_identity(connection).is_some() {
-            self.append_chat(connection, &mut reply);
+        if reply == "LEFT\n" || reply == "CLOSED\n" {
+            self.sync_cache.remove(&connection);
+        }
+        if parts.first() == Some(&"SYNC") && !reply.starts_with("ERR ") {
+            if self.chat_identity(connection).is_some() {
+                self.append_chat(connection, &mut reply);
+            }
+            let known_rev = parse_sync_known_rev(parts).unwrap_or(0);
+            reply = self.finalize_sync_reply(connection, known_rev, reply);
         }
         reply
+    }
+
+    fn finalize_sync_reply(&mut self, connection: u64, known_rev: u64, full_reply: String) -> String {
+        let (has_oneshot, discrete_key, clocks) = normalize_sync_reply(&full_reply);
+        let entry = self.sync_cache.entry(connection).or_default();
+        if has_oneshot {
+            entry.rev = entry.rev.saturating_add(1).max(1);
+            entry.discrete_key = None;
+            return inject_sync_rev(full_reply, entry.rev);
+        }
+        if known_rev != 0
+            && known_rev == entry.rev
+            && entry.discrete_key.as_deref() == Some(discrete_key.as_str())
+        {
+            return format_sync_ok(entry.rev, &clocks);
+        }
+        entry.rev = entry.rev.saturating_add(1).max(1);
+        entry.discrete_key = Some(discrete_key);
+        inject_sync_rev(full_reply, entry.rev)
     }
 
     pub(super) fn update_augment(&mut self, seat: SeatId, fields: &[&str], _now: Instant) -> Result<(), RoomError> {

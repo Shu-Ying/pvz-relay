@@ -16,10 +16,12 @@ use super::{config::Settings, protocol::VERSION, rooms::Rooms};
 #[test]
 fn hosted_room_default_and_deployment_capacity() {
     let config = Settings::parse(b"{}").unwrap();
-    assert_eq!(config.max_rooms, 30);
+    assert_eq!(config.max_rooms, 200);
     assert_eq!(Settings::parse(br#"{"max_rooms":32}"#).unwrap().max_rooms, 32);
+    assert_eq!(Settings::parse(br#"{"max_rooms":512}"#).unwrap().max_rooms, 512);
+    assert!(Settings::parse(br#"{"max_rooms":513}"#).is_err());
     let production = Settings::parse(include_bytes!("../../../deploy/pvz-relay-server.json")).unwrap();
-    assert_eq!(production.max_rooms, 64);
+    assert_eq!(production.max_rooms, 200);
     assert_eq!(Settings::parse(br#"{"max_rooms":2}"#).unwrap().max_rooms, 2);
 
     let now = Instant::now();
@@ -32,10 +34,22 @@ fn hosted_room_default_and_deployment_capacity() {
         avatar: "0",
         name_hex: "686f7374",
     };
-    let _members: Vec<_> = (1..=30)
+    let _members: Vec<_> = (1..=200)
         .map(|id| rooms.create(id, settings(), host, now).unwrap())
         .collect();
-    assert!(matches!(rooms.create(31, settings(), host, now), Err("SERVER_FULL")));
+    assert!(matches!(rooms.create(201, settings(), host, now), Err("SERVER_FULL")));
+    assert_eq!(rooms.list().len(), 200);
+
+    // Hot-reload scale up allows room #201 immediately.
+    assert_eq!(rooms.set_max_rooms(205), 200);
+    let extra = rooms.create(201, settings(), host, now).unwrap();
+    assert_eq!(rooms.list().len(), 201);
+
+    // Hot-reload scale down below active count blocks new rooms without evicting existing rooms.
+    assert_eq!(rooms.set_max_rooms(150), 205);
+    assert!(matches!(rooms.create(202, settings(), host, now), Err("SERVER_FULL")));
+    assert_eq!(rooms.list().len(), 201);
+    assert!(extra.1.command(&["SYNC", "0"], now).contains("ROOM W "));
 }
 
 #[test]
@@ -200,7 +214,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 40);
+    assert_eq!(VERSION, 42);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -781,7 +795,7 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
-    assert_eq!(VERSION, 40);
+    assert_eq!(VERSION, 42);
     let mut partner = Peer::authenticated(&url).await;
     let mut other = Peer::authenticated(&url).await;
     assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");
@@ -822,3 +836,55 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
 
     service.abort();
 }
+
+#[tokio::test]
+async fn online_sync_short_circuit_and_mismatch_self_heal() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let settings =
+        Settings::parse(br#"{"server_password":"server-secret","max_rooms":4}"#).unwrap();
+    let service = tokio::spawn(super::serve(listener, settings));
+    let url = format!("ws://{address}/game");
+    let mut host = Peer::authenticated(&url).await;
+    let created = host.request(create("sync-host")).await;
+    assert_eq!(created["type"], "joined");
+
+    let extract_rev = |reply: &str| -> u64 {
+        reply
+            .lines()
+            .find_map(|l| l.strip_prefix("SYNC_REV "))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap()
+    };
+
+    // SYNC 0 returns full snapshot + rev=1; next SYNC 1 short-circuits to SYNC_OK 1.
+    let first = host.command("SYNC RESULTS ANIM 0").await;
+    assert!(first.contains("ROOM W "));
+    let rev1 = extract_rev(&first);
+    assert_eq!(rev1, 1);
+    assert_eq!(host.command(&format!("SYNC RESULTS ANIM {rev1}")).await, format!("SYNC_OK {rev1}\n"));
+
+    // Discrete state change (AVATAR 2) invalidates baseline and advances rev.
+    assert_eq!(host.command("AVATAR 2").await, "OK\n");
+    let second = host.command(&format!("SYNC RESULTS ANIM {rev1}")).await;
+    assert!(second.contains("ROOM W "));
+    let rev2 = extract_rev(&second);
+    assert_eq!(rev2, 2);
+    assert_eq!(host.command(&format!("SYNC RESULTS ANIM {rev2}")).await, format!("SYNC_OK {rev2}\n"));
+
+    // Mismatched rev on server side returns full snapshot + fresh rev; client self-heal sends SYNC 0.
+    let mismatch = host.command("SYNC RESULTS ANIM 999").await;
+    assert!(mismatch.contains("ROOM W "));
+    let rev3 = extract_rev(&mismatch);
+    assert_eq!(rev3, 3);
+    let healed = host.command("SYNC RESULTS ANIM 0").await;
+    assert!(healed.contains("ROOM W "));
+    let rev4 = extract_rev(&healed);
+    assert_eq!(rev4, 4);
+    assert_eq!(host.command(&format!("SYNC RESULTS ANIM {rev4}")).await, format!("SYNC_OK {rev4}\n"));
+
+    service.abort();
+}
+
+#[path = "config_tests.rs"]
+mod config_tests;

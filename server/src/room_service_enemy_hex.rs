@@ -182,6 +182,8 @@ impl RoomState {
                 .collect::<Vec<_>>();
             if pool.len() < 2 {
                 run.enemy_hex_tier = None;
+                #[cfg(feature = "online-server")]
+                self.try_build_stage_checkpoint();
                 return;
             }
             pool.shuffle(&mut rand::rng());

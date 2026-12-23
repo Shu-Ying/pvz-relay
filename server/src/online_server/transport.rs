@@ -45,6 +45,7 @@ const MAX_REQUESTS_PER_SECOND: u16 = 128;
 const MAX_PROFILE_SYNC_BYTES: usize = 65_536;
 
 pub(super) struct Slots {
+    capacity_rooms: std::sync::atomic::AtomicUsize,
     game: Semaphore,
     spectate: Semaphore,
     coop_control: Semaphore,
@@ -57,6 +58,7 @@ pub(super) struct Slots {
 impl Slots {
     pub fn new(max_rooms: usize) -> Self {
         Self {
+            capacity_rooms: std::sync::atomic::AtomicUsize::new(max_rooms),
             game: Semaphore::new(max_rooms * (crate::room_service::VIEWER_SEATS + crate::room_service::PLAYER_SEATS) + 32),
             spectate: Semaphore::new(max_rooms * crate::room_service::VIEWER_SEATS + 16),
             coop_control: Semaphore::new(max_rooms * 12 + 16),
@@ -64,6 +66,31 @@ impl Slots {
             stats: Semaphore::new(64),
             profile_sync: Semaphore::new(24),
             avatar: Semaphore::new(32),
+        }
+    }
+
+    pub fn grow_for_rooms(&self, new_max_rooms: usize) {
+        use std::sync::atomic::Ordering;
+        let mut prev = self.capacity_rooms.load(Ordering::Relaxed);
+        while new_max_rooms > prev {
+            match self.capacity_rooms.compare_exchange_weak(
+                prev,
+                new_max_rooms,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    let delta = new_max_rooms - prev;
+                    self.game.add_permits(
+                        delta * (crate::room_service::VIEWER_SEATS + crate::room_service::PLAYER_SEATS),
+                    );
+                    self.spectate.add_permits(delta * crate::room_service::VIEWER_SEATS);
+                    self.coop_control.add_permits(delta * 12);
+                    self.coop_frame.add_permits(delta * 8);
+                    break;
+                }
+                Err(actual) => prev = actual,
+            }
         }
     }
 }
@@ -325,10 +352,10 @@ async fn accept<'a>(
     let (route, slots, limit) = match path {
         Some("/game") => (Route::Game, &slots.game, MESSAGE_LIMIT),
         Some("/spectate") if settings.spectate.is_some() => {
-            (Route::Spectate, &slots.spectate, spectate::MAX_PAYLOAD)
+            (Route::Spectate, &slots.spectate, spectate::MAX_WS_MESSAGE)
         }
         Some("/coop") if settings.coop_pair_rate.is_some() => (Route::CoopControl, &slots.coop_control, crate::coop::MAX_CONTROL),
-        Some("/coop/frame") if settings.coop_pair_rate.is_some() => (Route::CoopFrame, &slots.coop_frame, crate::coop::MAX_FRAME),
+        Some("/coop/frame") if settings.coop_pair_rate.is_some() => (Route::CoopFrame, &slots.coop_frame, spectate::MAX_WS_MESSAGE),
         _ => {
             write
                 .write_all(

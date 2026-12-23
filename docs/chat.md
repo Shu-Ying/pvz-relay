@@ -4,7 +4,7 @@
 
 先更新房间服务，再更新客户端。公网使用 /game 的 command，局域网使用 room_service 原有文本连接。聊天不进入 /coop 或 /coop/frame。房间生命周期由 RoomState 管理，关卡切换时重建的 Room 不持有历史。只保留最近 50 条，不写统计库。不要在代理或诊断工具中开启消息体记录。
 
-在可执行文件同目录的 pvz-relay-server.json 中加入以下字段。LAN 没有该文件时使用内置样例。相对路径以程序目录为基准。
+公网服务可在 [YAML 模板](../deploy/pvz-relay-server.yaml) 中设置 `chat_words` 和 `chat_threshold`。相对路径以配置文件所在目录为基准。重载后新房间使用新词库。旧版 JSON 和 LAN 沿用以下格式，LAN 仍从可执行文件旁读取 `pvz-relay-server.json`，缺省使用内置词库。
 
 ~~~json
 {

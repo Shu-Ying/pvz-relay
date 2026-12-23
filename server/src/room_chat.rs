@@ -15,7 +15,7 @@ pub(super) struct ChatMessage {
     content: String,
     timestamp_ms: u128,
 }
-struct Filter {
+pub(crate) struct Filter {
     ac: AhoCorasick,
     severe: Vec<bool>,
     threshold: u32,
@@ -101,17 +101,27 @@ pub(crate) fn configure(contents: &[u8], base: &std::path::Path) -> std::io::Res
     }
     let settings: Options =
         serde_json::from_slice(contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents))?;
-    let source = settings
-        .chat_words
+    install(prepare(
+        base,
+        settings.chat_words.as_deref(),
+        settings.chat_threshold.unwrap_or(3),
+    )?);
+    Ok(())
+}
+
+pub(crate) fn prepare(
+    base: &std::path::Path,
+    words: Option<&std::path::Path>,
+    threshold: u32,
+) -> std::io::Result<Filter> {
+    let source = words
         .map(|p| std::fs::read_to_string(base.join(p)))
         .transpose()?;
-    let filter = Filter::parse(
-        source.as_deref().unwrap_or(DEFAULT),
-        settings.chat_threshold.unwrap_or(3),
-    )
-    .map_err(std::io::Error::other)?;
+    Filter::parse(source.as_deref().unwrap_or(DEFAULT), threshold).map_err(std::io::Error::other)
+}
+
+pub(crate) fn install(filter: Filter) {
     *FILTER.write().unwrap() = Arc::new(filter);
-    Ok(())
 }
 
 #[derive(Default)]

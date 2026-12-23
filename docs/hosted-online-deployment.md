@@ -24,7 +24,11 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 
 ## 配置和启动
 
-将 UTF-8 配置保存为与可执行文件同目录的 `pvz-relay-server.json`。以下示例适合先用 `8766` 做试运行，切换主服时 Caddy 可继续使用同一后端端口。将示例口令换成自选值，限制配置文件只让服务账号和部署管理员读取。
+推荐使用 [带中文注释的 YAML 模板](../deploy/pvz-relay-server.yaml)。启动时按 `--config PATH`、环境变量 `PVZ_RELAY_SERVER_CONFIG`、可执行文件同目录自动发现的顺序选定路径。自动发现依次检查 `pvz-relay-server.yaml`、`.yml`、`.json`，选中后解析失败即报错。显式路径仅 `.json` 用 JSON，其余用 YAML。两者均支持 UTF-8 BOM。旧 JSON 无需转换，自动更新不覆盖这些文件。
+
+预检用 `pvz-relay-server --check-config PATH`，不监听、不打开统计库。未知键只告警，请检查 WARN。相对词库路径以配置目录为准。环境变量优先于同名功能的文件设置，具体变量见模板。仓库 systemd 单元读取可选的 `/etc/pvz-relay/stats.env`，不会自动加载 `/etc/pvz-admin.env`。需要覆盖密钥时请用服务专用的 EnvironmentFile。
+
+以下旧版 JSON 示例适合先用 `8766` 做试运行，切换主服时 Caddy 可继续使用同一后端端口。将示例口令换成自选值，限制配置文件只让服务账号和部署管理员读取。
 
 ```json
 {
@@ -45,7 +49,7 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 }
 ```
 
-省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`30` 和 `30` 秒。每个公网服务进程最多容纳 30 个房间，普通房和合作房共同计数。可用 `max_rooms` 调低上限，旧配置中的 31–256 按 30 执行。达到上限时，新建房间返回 `SERVER_FULL`，仍可加入或恢复已有房间。待回收的房间仍计入上限，回收后释放名额。空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例按 200 Mbps 峰值、150 Mbps 共享画面预算配置。自托管默认字节率仍为 0。
+省略 `bind`、`max_rooms` 和 `empty_room_ttl_seconds` 时分别采用 `127.0.0.1:8765`、`200` 和 `30` 秒。`max_rooms` 允许 1–512，普通房和合作房共同计数。达到上限时，新建房间返回 `SERVER_FULL`，仍可加入或恢复已有房间。待回收的房间仍计入上限，回收后释放名额。空房回收时间接受 1–3600 秒。开放服务器可省略 `server_password` 或设为 `null`。入服口令和房间口令分别检查。`spectate_enabled` 默认为 `false`。示例按 200 Mbps 峰值、150 Mbps 共享画面预算配置。自托管默认字节率仍为 0。
 
 | 配置项 | 含义 |
 | --- | --- |
@@ -59,7 +63,7 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 | `coop_enabled` | 开启合作邀请和两条合作侧链，默认为 `true`。健康响应包含 `coop_enabled`、`coop_version` 和 `coop_capabilities`。 |
 | `coop_pair_bytes_per_sec` | 每对合作的公网画面出站字节率，默认 0。非零时以滚动 1 秒计费。 |
 
-字节率为 0 时不限速。服务每 5 秒重读同目录配置，热应用全局画面额度、普通观战共享限额、单对合作额度及两个分档阈值。请原子替换文件，并保持 `coop_enabled` 不变。解析失败保留上一组额度。普通观战的发布 FPS、发布字节率和单观众上限同样热更新到已有连接。启用开关和房间数仍需重启。旧服务拒绝未知字段，先升级程序再部署新字段，回退程序前先移除三个新增字段。已有节点需手动合并配置，保留原监听地址、口令和版本清单路径。
+字节率为 0 时不限速。服务每 5 秒重读同目录配置，热应用全局画面额度、普通观战共享限额、单对合作额度及两个分档阈值。请原子替换文件，并保持 `coop_enabled` 不变。解析失败保留上一组额度。普通观战的发布 FPS、发布字节率和单观众上限同样热更新到已有连接。房间数可热调，扩容同步增加连接许可，缩容保留已有房间。启用开关需重启。已有节点需手动合并配置，保留原监听地址、口令和版本清单路径。
 
 普通观战每 100 ms 按最近 1000 ms 成功写出的应用字节计算利用率。分母优先用普通限额，再回退全局限额，两者皆零时提示 17 ms。达到 85% 和 95% 分别立即提示 22 和 33 ms。连续 10 秒不超过 80% 可由 33 回到 22 ms，再连续 10 秒不超过 70% 回到 17 ms。绑定、需求和配置变化会同步发布参数，巡检仅在档位变化时更新提示。客户端间隔为 `max(ceil(1e9 / max_fps), recommended_interval_ms × 1e6)` 纳秒，17 ms 理论约 58.82 FPS。合作优先，普通队列按上次获配时间排序，队首 80 ms 未重试即移出。
 
@@ -73,6 +77,29 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 
 切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=36`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
+## 已有 Debian 节点切换 YAML
+
+先升级二进制，保留原 JSON。请将模板路径替换为实际位置，适用于未显式指定路径且只有 JSON 的节点。先把实际监听、限速、词库、云服务、密钥和版本路径等逐项迁入候选文件。字符串口令和令牌请加引号。预检以服务账号执行，依赖环境覆盖时应提供与服务相同的变量。检查输出后再执行切换。
+
+```sh
+cd /opt/pvz-relay-server
+sudo install -o pvz-relay -g pvz-relay -m 0600 /path/to/deploy/pvz-relay-server.yaml .candidate.yaml
+sudoedit .candidate.yaml
+sudo -u pvz-relay ./pvz-relay-server --check-config .candidate.yaml
+```
+
+首次切换路径需在空闲时重启。原 JSON 留作回退。
+
+```sh
+sudo -u pvz-relay ./pvz-relay-server --check-config .candidate.yaml &&
+  sudo mv -T .candidate.yaml pvz-relay-server.yaml &&
+  sudo systemctl restart pvz-relay-server
+sudo journalctl -u pvz-relay-server -n 20 --no-pager
+curl -fsS http://127.0.0.1:8765/health
+```
+
+后续同路径更新只需预检和同目录原子替换，等待 5 秒。读取、解析、词库或数值校验失败时保留旧配置，查看 ERROR 并修正文件。回退到 JSON 时执行 `sudo mv pvz-relay-server.yaml .rollback.yaml && sudo systemctl restart pvz-relay-server`。
+
 ## Debian 12 systemd 部署
 
 在仓库根目录执行以下命令。以下示例使用本地构建产物和仓库内的服务单元。
@@ -81,7 +108,10 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 getent passwd pvz-relay >/dev/null || sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin pvz-relay
 sudo install -d -m 0755 /opt/pvz-relay-server
 sudo install -m 0755 server/target/x86_64-unknown-linux-gnu/release/pvz-relay-server /opt/pvz-relay-server/
-sudo install -o root -g pvz-relay -m 0640 deploy/pvz-relay-server.json /opt/pvz-relay-server/
+base=/opt/pvz-relay-server
+if [ ! -e "$base/pvz-relay-server.yaml" ] && [ ! -e "$base/pvz-relay-server.yml" ] && [ ! -e "$base/pvz-relay-server.json" ]; then
+  sudo install -o pvz-relay -g pvz-relay -m 0600 deploy/pvz-relay-server.yaml "$base/"
+fi
 sudo install -m 0644 server/game_config.json /opt/pvz-relay-server/
 sudo install -m 0644 deploy/pvz-relay-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -89,7 +119,7 @@ sudo systemctl enable --now pvz-relay-server
 curl -fsS http://127.0.0.1:8765/health
 ```
 
-[直连示例配置](../deploy/pvz-relay-server.json) 监听 `0.0.0.0:8765`。放行 TCP 8765 后，通过 [官方节点目录](relay-cutover.md) 切流。自定义服务器也可手动填入 `ws://服务器IP:8765`，并为该条目允许明文连接。明文连接的流量和口令可被链路观察者读取。日志可用 `journalctl -u pvz-relay-server -f` 查看。
+[直连示例配置](../deploy/pvz-relay-server.yaml) 监听 `0.0.0.0:8765`。放行 TCP 8765 后，通过 [官方节点目录](relay-cutover.md) 切流。自定义服务器也可手动填入 `ws://服务器IP:8765`，并为该条目允许明文连接。明文连接的流量和口令可被链路观察者读取。日志可用 `journalctl -u pvz-relay-server -f` 查看。
 
 ## 匿名对局统计
 

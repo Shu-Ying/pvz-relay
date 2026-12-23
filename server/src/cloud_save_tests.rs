@@ -557,3 +557,163 @@ fn legacy_held_augments_default_to_direct() {
     let direct: HeldAugment = serde_json::from_str(r#"{"tier":2,"id":"haste"}"#).unwrap();
     assert!(!direct.from_transmutation);
 }
+
+#[test]
+fn rollback_loading_timeout_and_choosing_leave_then_commit_at_playing() {
+    let now = Instant::now();
+    let cp = sample().checkpoint;
+    let mut r = restore(&cp, now);
+    let mut jobs = bind(&mut r);
+    assert_eq!(cmd(&mut r, 1, "START", now), "OK\n");
+    assert!(!cmd(&mut r, 1, "SYNC", now).contains("ROOM_STATE "));
+    let now = now + LOAD_TIMEOUT;
+    // Keep all sockets alive while withholding LOAD.
+    for member in r.members.iter_mut().flatten() {
+        member.last_traffic = now;
+        if let Some(p) = &mut member.partner {
+            p.last_traffic = now;
+        }
+    }
+    r.tick(now);
+    assert!(r.phase == Phase::Waiting);
+    assert_eq!(json!(r.cloud.pending_resume), json!(cp));
+    for round in 0..2 {
+        for id in [3, 4] {
+            assert_eq!(cmd(&mut r, id, "READY 1", now), "OK\n");
+        }
+        assert_eq!(cmd(&mut r, 1, "START", now), "OK\n");
+        assert_eq!(r.run.as_ref().unwrap().stage_index, cp.stage_index);
+        load(&mut r, now);
+        assert_eq!(json!(r.cloud.pending_resume), json!(cp));
+        if round == 0 {
+            assert_eq!(cmd(&mut r, 3, "LEAVE", now), "LEFT\n");
+            assert!(r.phase == Phase::Waiting);
+            assert!(cmd(&mut r, 1, "SYNC", now).contains("ROOM_STATE "));
+            join(&mut r, 3, uid(), "43", &EXT, now);
+        }
+    }
+    for id in [1, 3, 4] {
+        let pick = format!("PICK {}", r.match_id);
+        assert_eq!(cmd(&mut r, id, &pick, now), "OK\n");
+    }
+    assert!(r.phase == Phase::Playing && r.cloud.pending_resume.is_none());
+    assert!(r.cloud.binding.is_some() && jobs.try_recv().is_err());
+}
+
+#[test]
+fn fresh_start_never_reuses_resume_destination() {
+    let now = Instant::now();
+    for next_stage in [false, true] {
+        let mut r = restore(&sample().checkpoint, now);
+        let mut jobs = bind(&mut r);
+        r.cloud.pending_resume = None;
+        assert_eq!(cmd(&mut r, 1, "START", now), "OK\n");
+        assert!(r.cloud.binding.is_none());
+        assert!(r.run.as_ref().unwrap().cloud.run_id.is_empty());
+        if next_stage {
+            r.advance_to_next_stage(now);
+            load(&mut r, now);
+            r.try_build_stage_checkpoint();
+        } else {
+            defeat(&mut r);
+        }
+        assert!(jobs.try_recv().is_err());
+    }
+}
+
+#[test]
+fn partner_first_and_full_room_join_without_spectating() {
+    let now = Instant::now();
+    for first in [true, false] {
+        let mut cp = sample().checkpoint;
+        cp.capacity = 3;
+        cp.seats[2].seat_index = 1;
+        cp.results_rows.iter_mut().find(|r| r.seat_index == 3).unwrap().seat_index = 1;
+        let guest = cp.seats[0].coop_partner_uid.clone().unwrap();
+        let owner = cp.seats[0].last_client_uid.clone();
+        let mut r = RoomState::from_checkpoint(
+            "test".into(), empty(now).settings, now, GameConfig::empty(), cp, "AAAA-BBBB".into(),
+        ).unwrap();
+        r.settings.allow_spectate = false;
+        join(&mut r, 1, uid(), "43", &EXT, now);
+        join(&mut r, 4, uid(), "44", &EXT, now);
+        if first {
+            join(&mut r, 2, guest, "58", &EXT, now);
+            assert_eq!(r.connection_seat(2), Some(1));
+            join(&mut r, 3, owner, "59", &EXT, now);
+        } else {
+            join(&mut r, 3, owner, "59", &EXT, now);
+            assert_eq!(r.occupied_seats().count(), 3);
+            join(&mut r, 2, uid(), "42", &EXT, now);
+        }
+        for id in [2, 3] {
+            assert!(cmd(&mut r, id, "COOP_CAP 1 2", now).starts_with("COOP_CAPABLE"));
+        }
+        assert_eq!(r.connection_seat(3), Some(1));
+        assert_eq!(r.partner_connection_seat(2), Some(1));
+        assert!(r.observers.iter().all(Option::is_none));
+        assert_eq!(cmd(&mut r, 3, "LEAVE", now), "LEFT\n");
+        join(&mut r, 5, uid(), "41", &EXT, now);
+        assert_eq!(r.connection_seat(5), Some(1));
+        assert_eq!(r.partner_connection_seat(2), Some(1));
+    }
+}
+
+#[test]
+fn explicit_watch_never_pairs_a_returning_partner() {
+    let now = Instant::now();
+    let cp = sample().checkpoint;
+    let mut r = RoomState::from_checkpoint(
+        "test".into(), empty(now).settings, now, GameConfig::empty(), cp.clone(), "AAAA-BBBB".into(),
+    ).unwrap();
+    join(&mut r, 1, cp.seats[0].last_client_uid.clone(), "41", &EXT, now);
+    let profile = MemberProfile {
+        extensions: &EXT, key: "player-2", identity: "player-2", avatar: "1", name_hex: "42",
+    };
+    r.admit_online(2, RoomAdmission::Watch { profile, password_hex: "-" },
+        cp.seats[0].coop_partner_uid.clone(), now).unwrap();
+    for id in [1, 2] {
+        assert!(cmd(&mut r, id, "COOP_CAP 1 2", now).starts_with("COOP_CAPABLE"));
+    }
+    assert!(r.observer_connection(2).is_some() && r.member(1).partner.is_none());
+}
+
+#[test]
+fn skipped_ballot_unblocks_once_and_restores_without_vote() {
+    let now = Instant::now();
+    let (mut r, mut jobs) = stage_two(now);
+    take(&mut jobs);
+    r.run.as_mut().unwrap().stage_index = 2;
+    r.prepare_stage(now, false, 437);
+    load(&mut r, now);
+    // Exhaust the candidate pool through the same exclusion filter used by voting.
+    r.run.as_mut().unwrap().active_enemy_hexes = enemy_hex::POOLS[0].to_vec();
+    for m in r.members.iter_mut().flatten() {
+        for a in &mut m.augments {
+            a.draft.status = 3;
+        }
+        m.enemy_hex_ready = false;
+    }
+    for id in [1, 1, 3, 4] {
+        confirm(&mut r, id, now);
+    }
+    assert!(jobs.try_recv().is_err());
+    for m in r.members.iter_mut().flatten() {
+        m.enemy_hex_ready = true;
+    }
+    r.tick_enemy_hex(now);
+    confirm(&mut r, 4, now);
+    let p = take(&mut jobs);
+    assert!(p.checkpoint.enemy_hex_tier.is_none());
+    for id in [1, 3, 4] {
+        let pick = format!("PICK {}", r.match_id);
+        assert_eq!(cmd(&mut r, id, &pick, now), "OK\n");
+    }
+    assert!(r.phase == Phase::Playing);
+    confirm(&mut r, 4, now);
+    assert!(jobs.try_recv().is_err());
+    let mut rr = restore(&p.checkpoint, now);
+    rr.start_resumed_run(now).unwrap();
+    load(&mut rr, now);
+    assert!(!rr.enemy_hex_blocks_pick());
+}

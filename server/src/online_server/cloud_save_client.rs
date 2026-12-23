@@ -373,7 +373,9 @@ impl Client {
             429 => return Err("CLOUD_SAVE_RATE_LIMIT"),
             _ => return Err(DOWN),
         }
-        serde_json::from_slice(&resp.body).map_err(|_| DOWN)
+        serde_json::from_slice(&resp.body).map_err(|_| {
+            if method == "GET" { "INVALID_CHECKPOINT" } else { DOWN }
+        })
     }
     pub async fn auth(&self, key: String) -> Reply {
         let result: Result<Auth, _> = if key_ok(&key) {

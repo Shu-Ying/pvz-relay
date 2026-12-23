@@ -57,7 +57,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "42";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "44";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -519,6 +519,7 @@ pub(crate) struct HostedListing {
     started: bool,
     capacity: usize,
     occupied: usize,
+    resumed: bool,
     difficulty: u8,
     locked: bool,
     allow_spectate: bool,
@@ -562,6 +563,7 @@ pub struct RoomState {
     kicked_keys: BTreeMap<String, Option<Instant>>,
     kicked_connections: BTreeSet<u64>,
     pub(crate) spectate_disabled_connections: BTreeSet<u64>,
+    sync_cache: BTreeMap<u64, v4::SyncCacheEntry>,
 }
 
 fn generate_waves_for_seats(
@@ -864,6 +866,7 @@ impl RoomState {
             kicked_keys: BTreeMap::new(),
             kicked_connections: BTreeSet::new(),
             spectate_disabled_connections: BTreeSet::new(),
+            sync_cache: BTreeMap::new(),
         };
         for entry in &mut room.stage_mutator_registry {
             entry.enabled = room.game_config.boolean(&["stage_mutators", &entry.id, "enabled"], entry.enabled);
@@ -921,6 +924,7 @@ impl RoomState {
         }
         let result = self.attach_member(connection, admission, now);
         if result.is_ok() {
+            self.sync_cache.remove(&connection);
             // Rejoining in the lobby may change the next run's intersection.
             if let Some(seat) = self.connection_seat(connection) {
                 self.member_mut(seat).extensions = extensions.to_vec();
@@ -1008,8 +1012,7 @@ impl RoomState {
                 #[cfg(feature = "online-server")]
                 if self.cloud.pending_resume.is_some() {
                     let player = prepare_member(profile, false, connection, now)?;
-                    if let Some(index) = self.cloud.preferred(&player, &self.members) {
-                        self.members[index] = Some(player);
+                    if self.seat_saved_join(player) {
                         return Ok(());
                     }
                     if !self.settings.allow_spectate {
@@ -2255,6 +2258,11 @@ impl RoomState {
         }
         let mut rng = rand::rng();
         let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+        // A fresh run must never inherit the destination of a resumed run.
+        #[cfg(feature = "online-server")]
+        if self.cloud.resume_code.is_some() {
+            self.cloud = Default::default();
+        }
         let score_seed = (self.settings.game_mode == GameMode::Score).then(rand::random::<u64>);
         let (stages, score_plans) = if let Some(seed) = score_seed {
             // Reproduce the four plans from the opening wave seed without consuming wave RNG.
@@ -2875,7 +2883,10 @@ impl RoomState {
             }
             self.phase = Phase::Playing;
             #[cfg(feature = "online-server")]
-            if let Some(run) = &mut self.speedrun.active { run.begin_combat(now); }
+            {
+                self.cloud.pending_resume = None;
+                if let Some(run) = &mut self.speedrun.active { run.begin_combat(now); }
+            }
         } else if self.phase == Phase::Prep
             && self
                 .members
@@ -3543,6 +3554,7 @@ impl RoomState {
             started: self.phase != Phase::Waiting,
             capacity: self.settings.capacity,
             occupied: self.members.iter().flatten().count(),
+            resumed: self.cloud.pending_resume.is_some(),
             difficulty: self.settings.difficulty,
             locked: self.settings.locked() != 0,
             allow_spectate: self.settings.allow_spectate,
@@ -3574,6 +3586,7 @@ impl RoomState {
 
     pub fn disconnect(&mut self, connection: u64, now: Instant) {
         self.chat.detach(connection);
+        self.sync_cache.remove(&connection);
         self.kicked_connections.remove(&connection);
         self.spectate_disabled_connections.remove(&connection);
         if let Some(seat) = self.connection_seat(connection) {
@@ -3704,7 +3717,9 @@ impl RoomState {
             match parts {
                 ["COOP_CAP", "1", revision @ ("1" | "2")] => {
                     let version = if *revision == "2" { 2 } else { 1 };
-                    if self.member(seat).coop_revision != version {
+                    // A saved pair can form before either socket sends COOP_CAP.
+                    let primary_revision = self.member(seat).coop_revision;
+                    if primary_revision != 0 && primary_revision != version {
                         return Err("COOP_VERSION");
                     }
                     let partner = self.member_mut(seat).partner.as_mut().unwrap();
@@ -3716,7 +3731,13 @@ impl RoomState {
                     self.require_waiting()?;
                     self.split_coop_seat(seat)?;
                 }
-                ["SYNC", ..] => {
+                ["SYNC"] => {
+                    if !self.member(seat).partner.as_ref().unwrap().coop_capable {
+                        return Err("VERSION");
+                    }
+                    return Ok(self.sync(seat, connection, false, false, now));
+                }
+                ["SYNC", rev] if rev.parse::<u64>().is_ok() => {
                     if !self.member(seat).partner.as_ref().unwrap().coop_capable {
                         return Err("VERSION");
                     }
@@ -3754,13 +3775,11 @@ impl RoomState {
         if let ["COOP_CAP", "1", revision @ ("1" | "2")] = parts {
             let version = if *revision == "2" { 2 } else { 1 };
             let member = self.member_mut(seat);
-            if member.partner.as_ref().is_some_and(|partner| partner.coop_revision != version) {
+            if member.partner.as_ref().is_some_and(|partner| partner.coop_revision != 0 && partner.coop_revision != version) {
                 return Err("COOP_VERSION");
             }
             member.coop_capable = true;
             member.coop_revision = version;
-            #[cfg(feature = "online-server")]
-            self.match_saved_partners();
             return Ok(format!("COOP_CAPABLE 1 {version}\n"));
         }
         if !self.member(seat).coop_capable {

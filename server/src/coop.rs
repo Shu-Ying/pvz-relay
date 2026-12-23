@@ -555,6 +555,10 @@ impl Session {
         self.endpoint.role
     }
 
+    pub fn seat(&self) -> usize {
+        self.endpoint.seat
+    }
+
     pub fn is_current(&self) -> bool {
         self.hub
             .0

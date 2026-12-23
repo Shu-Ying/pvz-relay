@@ -15,6 +15,8 @@ use super::{
     spectate_budget::{GlobalBudget, ViewerBudget},
 };
 use crate::coop::{self, Channel, Role};
+use crate::sync_v2::{CursorSubV2, SyncNackV2, is_v2_control_magic, is_v2_frame_magic};
+use crate::sync_v2_cache::{CursorDispatch, ViewerSyncCursor, ViewerTier};
 
 const CONTROL_BURST: usize = 48;
 const CONTROL_WINDOW: Duration = Duration::from_millis(100);
@@ -35,11 +37,41 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let Some((room, ticket)) = read_bind(&bind) else {
         return;
     };
+    let spectate_hub = rooms.spectate_hub(room);
     let Some(session) = rooms
         .coop_hub(room)
         .and_then(|hub| hub.bind(ticket, channel, Instant::now()))
     else {
         return;
+    };
+    let coop_seat_idx = session.seat().saturating_sub(1);
+    let mut v2_cursor = (channel == Channel::Frame && session.role() == Role::P2).then(|| {
+        let mut c = ViewerSyncCursor::new(ViewerTier::CoopPartner);
+        if let Some(hub) = &spectate_hub {
+            let _ = hub.register_coop_v2_subscriber(coop_seat_idx, Instant::now());
+            hub.apply_coop_v2_cursor_sub(
+                CursorSubV2 { target_seat: (coop_seat_idx + 1) as u8, switch_gen: 1, have_epoch: 0, have_seq: 0, flags: 0 },
+                &mut c,
+            );
+        }
+        c
+    });
+    struct CoopV2Guard {
+        hub: Option<Arc<super::spectate::Hub>>,
+        seat: usize,
+        active: bool,
+    }
+    impl Drop for CoopV2Guard {
+        fn drop(&mut self) {
+            if self.active && let Some(hub) = &self.hub {
+                hub.unregister_coop_v2_subscriber(self.seat);
+            }
+        }
+    }
+    let _v2_guard = CoopV2Guard {
+        hub: spectate_hub.clone(),
+        seat: coop_seat_idx,
+        active: v2_cursor.is_some(),
     };
     let mut reply = vec![coop::VERSION];
     reply.extend(coop::CAPABILITIES.to_le_bytes());
@@ -101,6 +133,24 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                     match channel {
                         Channel::Control if !session.send_control(&bytes) => return,
+                        Channel::Frame if session.role() == Role::P1 && is_v2_frame_magic(&bytes) => {
+                            if let Some(hub) = &spectate_hub
+                                && let Some(req) = hub.ingest_v2_shared(coop_seat_idx, bytes, now)
+                            {
+                                if !write(&mut socket, Message::Binary(req.encode().to_vec().into())).await {
+                                    return;
+                                }
+                            }
+                        }
+                        Channel::Frame if session.role() == Role::P2 && is_v2_control_magic(&bytes) => {
+                            if let (Some(hub), Some(cursor)) = (&spectate_hub, &mut v2_cursor) {
+                                if let Ok(nack) = SyncNackV2::decode(&bytes) {
+                                    hub.apply_coop_v2_nack(coop_seat_idx, nack, cursor);
+                                } else if let Ok(sub) = CursorSubV2::decode(&bytes) {
+                                    hub.apply_coop_v2_cursor_sub(sub, cursor);
+                                }
+                            }
+                        }
                         Channel::Frame if session.role() == Role::P1 => { session.send_frame(&bytes); }
                         Channel::Frame => return,
                         _ => {}
@@ -138,6 +188,15 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         advertised = spacing;
                     }
                 } else if let Some(budget) = &mut budget {
+                    if let (Some(hub), Some(cursor)) = (&spectate_hub, &mut v2_cursor)
+                        && let CursorDispatch::Send { packets, .. } = hub.poll_coop_v2(coop_seat_idx, cursor)
+                    {
+                        for pkt in packets {
+                            if !write(&mut socket, Message::Binary(pkt)).await { return; }
+                        }
+                        budget.clear_wait();
+                        continue;
+                    }
                     let now = Instant::now();
                     let fresh = session.poll_frame();
                     let is_new = fresh.is_some();

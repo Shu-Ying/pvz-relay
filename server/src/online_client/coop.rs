@@ -96,7 +96,13 @@ impl Probe {
 
 fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
     if frame {
-        queue.clear();
+        if crate::sync_v2::is_v2_wire_packet(&data) {
+            if queue.len() >= 128 {
+                return false;
+            }
+        } else {
+            queue.clear();
+        }
     } else if !coop::prepare_control(queue, &data) {
         return true;
     } else if queue.len() >= coop::QUEUE_LIMIT {
@@ -108,7 +114,7 @@ fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
 
 async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Option<()> {
     let (path, limit) = if frame {
-        ("/coop/frame", coop::MAX_FRAME)
+        ("/coop/frame", 64 * 1024)
     } else {
         ("/coop", coop::MAX_CONTROL)
     };

@@ -565,10 +565,10 @@ async fn check_admission(want: bool) {
             .unwrap();
         let msg = socket.next().await.unwrap().unwrap();
         let hello: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        assert_eq!(hello["protocol_version"], 40);
+        assert_eq!(hello["protocol_version"], super::net::VERSION);
         socket
             .send(Message::Text(
-                serde_json::json!({"type":"hello","protocol_version":40,"join_resume_token":true})
+                serde_json::json!({"type":"hello","protocol_version":super::net::VERSION,"join_resume_token":true})
                     .to_string()
                     .into(),
             ))

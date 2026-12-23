@@ -33,12 +33,12 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 40;
+pub(super) const VERSION: u32 = 42;
 
 fn default_true() -> bool {
     true
 }
-const MAX_ROOM_COUNT: usize = 256;
+const MAX_ROOM_COUNT: usize = 512;
 const MAX_LIST_MESSAGE: usize = 512 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
 const MAX_HEALTH_BODY: usize = 4096;
@@ -169,6 +169,8 @@ pub(super) struct Listing {
     room_id: String,
     capacity: usize,
     occupied: usize,
+    #[serde(default)]
+    resumed: bool,
     difficulty: u8,
     locked: bool,
     name_hex: String,
@@ -715,7 +717,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
         }
         writeln!(
             result,
-            "{} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {}{}",
             room.room_id,
             room.capacity,
             room.occupied,
@@ -726,6 +728,7 @@ fn format_rooms(rooms: &[Listing]) -> Result<String, Code> {
             u8::from(room.started),
             u8::from(room.allow_spectate),
             room.game_mode,
+            if room.resumed { " RESUMED" } else { "" },
         )
         .expect("string writer");
     }

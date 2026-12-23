@@ -39,7 +39,39 @@ use config::Settings;
 use rooms::Rooms;
 
 pub async fn run() -> io::Result<()> {
-    let settings = Settings::load()?;
+    let mut args = std::env::args_os().skip(1);
+    let (config_path, check) = match (args.next(), args.next(), args.next()) {
+        (Some(flag), Some(path), None) if flag == "--config" || flag == "--check-config" => {
+            (std::path::PathBuf::from(path), flag == "--check-config")
+        }
+        (None, None, None) => {
+            let path = match std::env::var_os("PVZ_RELAY_SERVER_CONFIG").filter(|p| !p.is_empty()) {
+                Some(p) => p.into(),
+                None => config::discover(
+                    std::env::current_exe()?
+                        .parent()
+                        .ok_or_else(|| io::Error::other("missing executable directory"))?,
+                )?,
+            };
+            (path, false)
+        }
+        _ => {
+            return Err(io::Error::other(
+                "usage: pvz-relay-server [--config PATH | --check-config PATH]",
+            ));
+        }
+    };
+    let config::Candidate { settings, filter } = config::Candidate::read(&config_path)?;
+    if check {
+        println!(
+            "OK {} bind={} max_rooms={}",
+            config_path.display(),
+            settings.bind,
+            settings.max_rooms
+        );
+        return Ok(());
+    }
+    crate::room_service::chat::install(filter);
     let listener = TcpListener::bind(settings.bind).await.map_err(|error| {
         io::Error::new(error.kind(), format!("bind {}: {error}", settings.bind))
     })?;
@@ -60,7 +92,7 @@ pub async fn run() -> io::Result<()> {
         }
     };
     tokio::select! {
-        result = serve_with_stats(listener, settings, stats) => result,
+        result = serve_with_stats(listener, settings, stats, Some(config_path)) => result,
         result = terminate() => result,
         result = tokio::signal::ctrl_c() => result,
     }
@@ -78,10 +110,15 @@ async fn terminate() -> io::Result<()> {
 
 #[cfg(test)]
 async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
-    serve_with_stats(listener, settings, None).await
+    serve_with_stats(listener, settings, None, None).await
 }
 
-async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Option<crate::stats::Service>) -> io::Result<()> {
+async fn serve_with_stats(
+    listener: TcpListener,
+    settings: Settings,
+    stats: Option<crate::stats::Service>,
+    config_path: Option<std::path::PathBuf>,
+) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
     let avatar_cache = Arc::new(avatar_cache::AvatarCache::new(
@@ -117,10 +154,17 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
                 let hint = global.lock().unwrap().spectator_spacing(Instant::now());
                 if let Some(service) = &spectate { service.refresh(None, Some(hint)); }
             }
-            _ = reload.tick(), if !cfg!(test) => {
-                // Apply only pacing and frame budgets. Keep existing sockets and room settings.
-                match tokio::task::spawn_blocking(Settings::load).await {
-                    Ok(Ok(next)) if next.coop_pair_rate.is_some() == settings.coop_pair_rate.is_some() => {
+            _ = reload.tick(), if config_path.is_some() => {
+                // Apply pacing, frame budgets, and max_rooms without interrupting active sockets or rooms.
+                let Some(path) = config_path.clone() else { continue };
+                match tokio::task::spawn_blocking(move || config::Candidate::read(&path)).await {
+                    Ok(Ok(config::Candidate { settings: next, filter })) if next.coop_pair_rate.is_some() == settings.coop_pair_rate.is_some() => {
+                        crate::room_service::chat::install(filter);
+                        let prev_rooms = rooms.set_max_rooms(next.max_rooms);
+                        slots.grow_for_rooms(next.max_rooms);
+                        if prev_rooms != next.max_rooms {
+                            eprintln!("INFO hot-reloaded max_rooms {} -> {}", prev_rooms, next.max_rooms);
+                        }
                         let hint = {
                             let mut budget = global.lock().unwrap();
                             let now = Instant::now();
@@ -129,8 +173,9 @@ async fn serve_with_stats(listener: TcpListener, settings: Settings, stats: Opti
                         };
                         if let Some(service) = &spectate { service.refresh(next.spectate, Some(hint)); }
                     }
-                    Ok(Err(error)) => eprintln!("WARN keeping previous frame budgets: {error}"),
-                    _ => {}
+                    Ok(Ok(_)) => eprintln!("WARN coop_enabled change requires restart; keeping previous configuration"),
+                    Ok(Err(error)) => eprintln!("ERROR keeping previous configuration: {error}"),
+                    Err(error) => eprintln!("ERROR configuration worker failed: {error}"),
                 }
             }
             _ = sweep.tick() => {

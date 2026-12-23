@@ -189,7 +189,11 @@ impl RoomState {
         let observer = self.observers[index].as_mut().expect("attached observer");
         observer.last_traffic = now;
         match parts {
-            ["SYNC", ..] => {
+            ["SYNC"] => {
+                let host = self.host_seat().ok_or("CLOSED")?;
+                return Ok(self.sync(host, connection, false, false, now));
+            }
+            ["SYNC", rev] if rev.parse::<u64>().is_ok() => {
                 let host = self.host_seat().ok_or("CLOSED")?;
                 return Ok(self.sync(host, connection, false, false, now));
             }
@@ -216,8 +220,6 @@ impl RoomState {
             ["COOP_CAP", "1", revision @ ("1" | "2")] if coop_enabled => {
                 observer.coop_capable = true;
                 observer.coop_revision = if *revision == "2" { 2 } else { 1 };
-                #[cfg(feature = "online-server")]
-                self.match_saved_partners();
                 return Ok(format!("COOP_CAPABLE 1 {revision}\n"));
             }
             ["COOP_CAP", ..] | ["COOP_INVITE", ..] if !coop_enabled => {
@@ -318,6 +320,7 @@ impl RoomState {
             if let Some(conn) = observer.connection {
                 self.spectate_disabled_connections.insert(conn);
                 self.chat.detach(conn);
+                self.sync_cache.remove(&conn);
             }
         }
     }

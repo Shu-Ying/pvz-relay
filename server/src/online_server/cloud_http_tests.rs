@@ -393,3 +393,17 @@ async fn speedrun_timeout_and_repeated_5xx_stop_after_one_retry() {
         assert!(mock.calls.try_recv().is_err());
     }
 }
+
+#[tokio::test]
+async fn invalid_snapshot_is_distinct_from_upstream_failure() {
+    let mut checkpoint = json!(sample().checkpoint);
+    checkpoint.as_object_mut().unwrap().remove("active_enemy_hexes");
+    let saved = json!({"save_code": CODE, "snapshot_seq": 1, "checkpoint": checkpoint});
+    let mut mock = Mock::new(vec![(200, 0, saved), (200, 0, json!([])), (503, 0, json!({}))], 1500).await;
+    let config = crate::game_config::GameConfig::empty();
+    for expected in ["INVALID_CHECKPOINT", "INVALID_CHECKPOINT", "CLOUD_SAVE_UNAVAILABLE"] {
+        let result = mock.client.prepare(None, None, Some(CODE.into()), &config).await;
+        assert_eq!(result.err(), Some(expected));
+        mock.expect("GET", CODE).await;
+    }
+}

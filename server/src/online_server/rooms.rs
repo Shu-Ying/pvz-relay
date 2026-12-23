@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -25,7 +28,7 @@ pub(super) struct Rooms {
     pub online: std::sync::atomic::AtomicUsize,
     rooms: Mutex<BTreeMap<String, RoomHandle>>,
     pub config: super::game_config::Store,
-    max_rooms: usize,
+    max_rooms: AtomicUsize,
     coop_enabled: bool,
     empty_ttl: Duration,
 }
@@ -56,7 +59,7 @@ impl Rooms {
             online: Default::default(),
             rooms: Mutex::default(),
             config: Default::default(),
-            max_rooms,
+            max_rooms: AtomicUsize::new(max_rooms),
             coop_enabled: true,
             empty_ttl,
         }
@@ -78,6 +81,12 @@ impl Rooms {
         (!room.retired && room.state.effective_coop_enabled()).then(|| room.state.coop_hub.clone())
     }
 
+    pub fn spectate_hub(&self, id: &str) -> Option<Arc<Hub>> {
+        let room = self.rooms.lock().unwrap().get(id)?.clone();
+        let room = room.lock().unwrap();
+        (!room.retired).then(|| Arc::clone(&room.spectate))
+    }
+
     pub fn with_game_config(mut self, path: std::path::PathBuf) -> Self {
         self.config = super::game_config::Store::new(path);
         self
@@ -89,8 +98,16 @@ impl Rooms {
         (!room.retired).then(|| room.state.game_config.clone())
     }
 
+    pub fn max_rooms(&self) -> usize {
+        self.max_rooms.load(Ordering::Relaxed)
+    }
+
+    pub fn set_max_rooms(&self, max_rooms: usize) -> usize {
+        self.max_rooms.swap(max_rooms, Ordering::AcqRel)
+    }
+
     pub fn check_capacity(&self) -> Result<(), RoomError> {
-        if self.rooms.lock().unwrap().len() >= self.max_rooms {
+        if self.rooms.lock().unwrap().len() >= self.max_rooms() {
             Err("SERVER_FULL")
         } else {
             Ok(())
@@ -154,7 +171,7 @@ impl Rooms {
             retired: false,
         }));
         let mut rooms = self.rooms.lock().unwrap();
-        if rooms.len() >= self.max_rooms {
+        if rooms.len() >= self.max_rooms() {
             return Err("SERVER_FULL");
         }
         let Entry::Vacant(slot) = rooms.entry(room_id.clone()) else {
