@@ -40,6 +40,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEADER_LIMIT: u64 = 8192;
 const MESSAGE_LIMIT: usize = 4096;
+const GAME_MAX_WRITE_BUFFER: usize = 1024 * 1024;
+const DEFAULT_MAX_WRITE_BUFFER: usize = 256 * 1024;
 const ROOM_COMMAND_LIMIT: usize = 1024;
 const MAX_REQUESTS_PER_SECOND: u16 = 128;
 const MAX_PROFILE_SYNC_BYTES: usize = 65_536;
@@ -376,10 +378,15 @@ async fn accept<'a>(
         spectate::SocketWriter::Plain(write)
     };
     let stream = tokio::io::join(Cursor::new(headers).chain(reader), write);
+    let max_write_buffer = if matches!(route, Route::Game) {
+        GAME_MAX_WRITE_BUFFER
+    } else {
+        DEFAULT_MAX_WRITE_BUFFER
+    };
     let config = WebSocketConfig::default()
         .read_buffer_size(4096)
         .write_buffer_size(0)
-        .max_write_buffer_size(256 * 1024)
+        .max_write_buffer_size(max_write_buffer)
         .max_message_size(Some(limit))
         .max_frame_size(Some(limit));
     let mut updates = false;

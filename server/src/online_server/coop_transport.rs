@@ -16,7 +16,7 @@ use super::{
 };
 use crate::coop::{self, Channel, Role};
 use crate::sync_v2::{CursorSubV2, SyncNackV2, is_v2_control_magic, is_v2_frame_magic};
-use crate::sync_v2_cache::{CursorDispatch, ViewerSyncCursor, ViewerTier};
+use crate::sync_v2_cache::{CursorDispatch, SubToken, ViewerSyncCursor, ViewerTier};
 
 fn partner_subscription(session: &coop::Session) -> CursorSubV2 {
     CursorSubV2 {
@@ -55,10 +55,13 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     };
     let coop_seat_idx = session.seat();
+    let mut coop_sub_token: Option<SubToken> = None;
     let mut v2_cursor = (channel == Channel::Frame && session.role() == Role::P2).then(|| {
         let mut c = ViewerSyncCursor::new(ViewerTier::CoopPartner);
         if let Some(hub) = &spectate_hub {
-            let _ = hub.register_coop_v2_subscriber(coop_seat_idx, Instant::now());
+            if let Some((token, _wake)) = hub.register_coop_v2_subscriber(coop_seat_idx, Instant::now()) {
+                coop_sub_token = Some(token);
+            }
             hub.apply_coop_v2_cursor_sub(partner_subscription(&session), &mut c);
         }
         c
@@ -66,19 +69,26 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     struct CoopV2Guard {
         hub: Option<Arc<super::spectate::Hub>>,
         seat: usize,
-        active: bool,
+        role: Role,
+        sub_token: Option<SubToken>,
     }
     impl Drop for CoopV2Guard {
         fn drop(&mut self) {
-            if self.active && let Some(hub) = &self.hub {
-                hub.unregister_coop_v2_subscriber(self.seat);
+            if let Some(hub) = &self.hub {
+                if let Some(token) = self.sub_token.take() {
+                    hub.unregister_coop_v2_subscriber(self.seat, token, Instant::now());
+                }
+                if self.role == Role::P1 {
+                    hub.clear_coop_publish_state(self.seat);
+                }
             }
         }
     }
     let _v2_guard = CoopV2Guard {
         hub: spectate_hub.clone(),
         seat: coop_seat_idx,
-        active: v2_cursor.is_some(),
+        role: if channel == Channel::Frame { session.role() } else { Role::Spectator },
+        sub_token: coop_sub_token,
     };
     let mut reply = vec![coop::VERSION];
     reply.extend(coop::CAPABILITIES.to_le_bytes());
@@ -87,6 +97,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
     let mut advertised = 0;
+    let mut p1_uses_v2 = false;
     const TICK: Duration = Duration::from_millis(8);
     let mut pacer = coop::FramePacer::default();
     let mut wake = interval(TICK);
@@ -141,8 +152,9 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     match channel {
                         Channel::Control if !session.send_control(&bytes) => return,
                         Channel::Frame if session.role() == Role::P1 && is_v2_frame_magic(&bytes) => {
+                            p1_uses_v2 = true;
                             if let Some(hub) = &spectate_hub
-                                && let Some(req) = hub.ingest_v2_shared(coop_seat_idx, bytes, now)
+                                && let Some(req) = hub.ingest_v2_shared_demanded(coop_seat_idx, bytes, now)
                             {
                                 if !write(&mut socket, Message::Binary(req.encode().to_vec().into())).await {
                                     return;
@@ -189,6 +201,11 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         if !write(&mut socket, Message::Binary(data.into())).await { return; }
                     }
                 } else if session.role() == Role::P1 {
+                    if p1_uses_v2 && let Some(hub) = &spectate_hub {
+                        while let Some(ctrl) = hub.pop_coop_p1_v2_control(coop_seat_idx) {
+                            if !write(&mut socket, Message::Binary(ctrl)).await { return; }
+                        }
+                    }
                     let spacing = global.lock().unwrap().spacing();
                     if advertised != spacing {
                         let mut hint = coop::PACING_PREFIX.to_vec();
@@ -197,17 +214,57 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         advertised = spacing;
                     }
                 } else if let Some(budget) = &mut budget {
+                    let now = Instant::now();
                     if let (Some(hub), Some(cursor)) = (&spectate_hub, &mut v2_cursor)
                         && cursor.target_seat == Some(coop_seat_idx as u8)
-                        && let CursorDispatch::Send { packets, .. } = hub.poll_coop_v2(coop_seat_idx, cursor)
+                        && hub.has_coop_v2_pending(coop_seat_idx, cursor)
                     {
-                        for pkt in packets {
-                            if !write(&mut socket, Message::Binary(pkt)).await { return; }
+                        let (pair_rate, global_burst) = {
+                            let mut state = global.lock().unwrap();
+                            state.active_pair(connection, now);
+                            (state.pair_rate, state.max_packet_bytes(false))
+                        };
+                        if !pacer.ready(now, pair_rate) {
+                            budget.clear_wait();
+                            continue;
                         }
-                        budget.clear_wait();
+                        let max_wire = (coop::MAX_FRAME + 4)
+                            .min(if pair_rate > 0 { pair_rate as usize } else { usize::MAX })
+                            .min(global_burst)
+                            .saturating_sub(4);
+                        let mut consulted = false;
+                        let (dispatch, _) = hub.poll_coop_v2_bounded(
+                            coop_seat_idx,
+                            cursor,
+                            max_wire,
+                            |pkt_bytes| {
+                                let wire_bytes = pkt_bytes + 4;
+                                session.try_frame_egress(wire_bytes, now, pair_rate, || {
+                                    consulted = true;
+                                    budget.try_take(wire_bytes, now)
+                                })
+                            },
+                        );
+                        match dispatch {
+                            CursorDispatch::Send { packets, bytes, .. } => {
+                                let wire_bytes = bytes + 4;
+                                pacer.sent(now, wire_bytes, pair_rate, TICK);
+                                budget.clear_wait();
+                                for pkt in packets {
+                                    if !write(&mut socket, Message::Binary(pkt)).await { return; }
+                                }
+                            }
+                            CursorDispatch::BudgetDeferred => {
+                                if !consulted {
+                                    budget.clear_wait();
+                                }
+                            }
+                            CursorDispatch::Idle => {
+                                budget.clear_wait();
+                            }
+                        }
                         continue;
                     }
-                    let now = Instant::now();
                     let fresh = session.poll_frame();
                     let is_new = fresh.is_some();
                     frame = fresh.or(frame).filter(|f| session.frame_current(f));
@@ -295,4 +352,97 @@ fn coop_nonfirst_seats_publish_and_subscribe() {
         assert!(matches!(shared.poll_coop_v2(guest.seat(), &mut cursor),
             CursorDispatch::Send { packets, .. } if packets[0].as_ref() == wire));
     }
+}
+
+#[test]
+fn coop_v2_enforces_pair_and_global_hard_limits_exempts_soft_limit_and_keeps_causality() {
+    let t0 = Instant::now();
+    let settings = super::config::Settings::parse(
+        br#"{"spectate_max_bytes_per_sec":60000,"spectate_soft_bytes_per_sec":10000,"coop_pair_bytes_per_sec":33000,"spectate_global_bytes_per_sec":1200000}"#,
+    )
+    .unwrap();
+    let global = Arc::new(Mutex::new(GlobalBudget::new(1_200_000, 40_000, t0)));
+    global.lock().unwrap().configure(&settings, t0);
+
+    // Drain spectator soft bucket (burst = 32_960), then advance 30ms so global hard refills (~36 KiB)
+    // while spectator soft only refills ~300 B -> spectator 20 KiB frame is blocked by soft limit.
+    let mut spec_budget = ViewerBudget::new(1, 60_000, 40_000, Arc::clone(&global), t0);
+    assert!(spec_budget.try_take(32_960, t0));
+    let t_run = t0 + Duration::from_millis(30);
+    assert!(!spec_budget.try_take(20_000, t_run), "spectator soft bucket should still throttle 20 KiB frame");
+
+    // Set up coop seat 1 (index 0) and register 2P subscription on shared Hub.
+    let coop_hub = coop::Hub::default();
+    let mut seats = [coop::Seat::default(); 4];
+    seats[0] = coop::Seat { primary: Some(1), partner: Some(2), partner_id: Some(2) };
+    coop_hub.update(7, seats, t_run);
+    let ticket = coop_hub.issue(2, 1, Role::P2, Channel::Frame, 7, t_run).unwrap();
+    let guest = coop_hub.bind(&ticket, Channel::Frame, t_run).unwrap();
+
+    let shared = super::spectate::Hub::new();
+    let (_tok, _) = shared.register_coop_v2_subscriber(0, t_run).unwrap();
+    let mut cursor = ViewerSyncCursor::new(ViewerTier::CoopPartner);
+    shared.apply_coop_v2_cursor_sub(partner_subscription(&guest), &mut cursor);
+
+    // Push 3 causal ~20 KiB frames so frame 1 fits pair_rate (33 KiB), frame 2 exhausts pair_rate.
+    for (seq, base) in [(1u32, 0u32), (2, 1), (3, 2)] {
+        let hdr = crate::sync_v2::RelaySyncHeaderV2::new_single(
+            base == 0, false, crate::sync_v2::CODEC_RAW, 0, 0, 20_000, 1,
+            crate::sync_v2::SEC_ENV_HUD, seq, base, seq * 3,
+        );
+        let mut wire = Vec::with_capacity(crate::sync_v2::HEADER_SIZE + 20_000);
+        hdr.write_bytes(&mut wire);
+        wire.resize(crate::sync_v2::HEADER_SIZE + 20_000, 0x5A);
+        shared.ingest_v2_shared_demanded(0, wire.into(), t_run);
+    }
+
+    let mut coop_budget = ViewerBudget::coop(2, 0, 40_000, Arc::clone(&global), t_run);
+    let pair_rate = global.lock().unwrap().pair_rate;
+    assert_eq!(pair_rate, 33_000);
+
+    // 1) Frame 1 (I-frame) succeeds even though spectator soft bucket throttles spectators (exempts soft limit!).
+    let (d1, more1) = shared.poll_coop_v2_bounded(0, &mut cursor, 32_956, |pkt_bytes| {
+        let wire_bytes = pkt_bytes + 4;
+        guest.try_frame_egress(wire_bytes, t_run, pair_rate, || coop_budget.try_take(wire_bytes, t_run))
+    });
+    let CursorDispatch::Send { packets: p1, .. } = d1 else { panic!("expected coop frame 1 despite soft limit"); };
+    assert!(more1);
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&p1[0]).unwrap().frame_seq, 1);
+
+    // 2) Frame 2 immediately at t_run is deferred by pair_rate hard cap (33 KiB), cursor does NOT skip frame 2.
+    let (d2_blocked, _) = shared.poll_coop_v2_bounded(0, &mut cursor, 32_956, |pkt_bytes| {
+        let wire_bytes = pkt_bytes + 4;
+        guest.try_frame_egress(wire_bytes, t_run, pair_rate, || coop_budget.try_take(wire_bytes, t_run))
+    });
+    assert!(matches!(d2_blocked, CursorDispatch::BudgetDeferred));
+    assert_eq!(cursor.last_sent_seq, 1, "must NOT skip intermediate P-frame 2 when pair limit hits");
+
+    // 3) Advance 1s to refill per-pair bucket, but exhaust global hard budget first -> must defer too!
+    let t1 = t_run + Duration::from_secs(1);
+    let mut drain_other = ViewerBudget::coop(3, 0, 40_000, Arc::clone(&global), t1);
+    assert!(drain_other.try_take(35_000, t1));
+    let (d2_global_blocked, _) = shared.poll_coop_v2_bounded(0, &mut cursor, 32_956, |pkt_bytes| {
+        let wire_bytes = pkt_bytes + 4;
+        guest.try_frame_egress(wire_bytes, t1, pair_rate, || coop_budget.try_take(wire_bytes, t1))
+    });
+    assert!(matches!(d2_global_blocked, CursorDispatch::BudgetDeferred));
+    assert_eq!(cursor.last_sent_seq, 1, "must NOT skip intermediate P-frame 2 when global limit hits");
+
+    // 4) Advance to t2 (+1s) -> frame 2 and then (at t3) frame 3 arrive in strict causal order.
+    let t2 = t1 + Duration::from_secs(1);
+    let (d2, _) = shared.poll_coop_v2_bounded(0, &mut cursor, 32_956, |pkt_bytes| {
+        let wire_bytes = pkt_bytes + 4;
+        guest.try_frame_egress(wire_bytes, t2, pair_rate, || coop_budget.try_take(wire_bytes, t2))
+    });
+    let CursorDispatch::Send { packets: p2, .. } = d2 else { panic!("expected causal frame 2 after refill"); };
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&p2[0]).unwrap().frame_seq, 2);
+
+    let t3 = t2 + Duration::from_secs(1);
+    let (d3, _) = shared.poll_coop_v2_bounded(0, &mut cursor, 32_956, |pkt_bytes| {
+        let wire_bytes = pkt_bytes + 4;
+        guest.try_frame_egress(wire_bytes, t3, pair_rate, || coop_budget.try_take(wire_bytes, t3))
+    });
+    let CursorDispatch::Send { packets: p3, .. } = d3 else { panic!("expected causal frame 3 after refill"); };
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&p3[0]).unwrap().frame_seq, 3);
+    assert_eq!(cursor.last_sent_seq, 3);
 }

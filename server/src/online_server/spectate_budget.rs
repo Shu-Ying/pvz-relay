@@ -161,6 +161,17 @@ impl GlobalBudget {
         [17, 33, 50][self.pairs.tier]
     }
 
+    pub fn max_packet_bytes(&self, spectator: bool) -> usize {
+        let mut cap = usize::MAX;
+        if self.bucket.rate != 0 {
+            cap = cap.min((self.bucket.capacity / NANOS_PER_SECOND) as usize);
+        }
+        if spectator && self.spectators.rate != 0 {
+            cap = cap.min((self.spectators.capacity / NANOS_PER_SECOND) as usize);
+        }
+        cap
+    }
+
     // Account completed writes, not reservations or superseded frames.
     pub fn delivered(&mut self, bytes: usize, now: Instant) {
         self.usage.push_back((now, bytes));

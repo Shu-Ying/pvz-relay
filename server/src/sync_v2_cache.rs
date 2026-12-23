@@ -11,18 +11,78 @@
 //!    individually; if congestion spans a GOP boundary, the viewer atomically resyncs
 //!    to the new `[new_anchor_iframe + new_tail]` GOP.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::sync_v2::{
-    CursorSubV2, MAX_BUNDLE_BYTES, MAX_WIRE_FRAME_BYTES, RelaySyncHeaderV2, ReqIframeV2,
-    SyncNackV2, WireBytes, pack_sync_bundles,
+    CursorSubV2, HEADER_SIZE, MAX_BUNDLE_BYTES, MAX_WIRE_FRAME_BYTES, RelaySyncHeaderV2,
+    ReqIframeV2, SyncNackV2, WireBytes, pack_sync_bundles,
 };
 
 pub const MAX_GOP_TAIL: usize = 64;
 pub const REQ_IFRAME_COOLDOWN: Duration = Duration::from_millis(500);
 pub const STALE_WAKE_THRESHOLD: Duration = Duration::from_millis(2_500);
 pub const ROOM_SEATS: usize = 4;
+
+/// Next valid non-zero 32-bit `frame_seq` (wraps `u32::MAX -> 1`, skipping `0`).
+#[inline]
+pub const fn next_frame_seq(seq: u32) -> u32 {
+    if seq == u32::MAX { 1 } else { seq + 1 }
+}
+
+/// Signed modular distance `a - b` in the non-zero ring `1..=u32::MAX`.
+/// Positive means `a` is ahead of `b`; negative means `a` is behind `b`.
+#[inline]
+pub const fn frame_seq_diff(a: u32, b: u32) -> i32 {
+    if a == b {
+        return 0;
+    }
+    let fwd = if a > b { a - b } else { (u32::MAX - b) + a };
+    if fwd < 0x8000_0000 {
+        fwd as i32
+    } else {
+        -((u32::MAX - fwd) as i32)
+    }
+}
+
+#[inline]
+pub const fn frame_seq_after(a: u32, b: u32) -> bool {
+    frame_seq_diff(a, b) > 0
+}
+
+#[inline]
+pub const fn frame_seq_in_range(seq: u32, lo: u32, hi: u32) -> bool {
+    frame_seq_diff(seq, lo) >= 0 && frame_seq_diff(hi, seq) >= 0
+}
+
+/// Signed modular distance `a - b` in the non-zero 16-bit `epoch_id` ring `1..=u16::MAX`.
+#[inline]
+pub const fn epoch_id_diff(a: u16, b: u16) -> i32 {
+    if a == b {
+        return 0;
+    }
+    let fwd = if a > b { a - b } else { (u16::MAX - b) + a };
+    if fwd < 0x8000 {
+        fwd as i32
+    } else {
+        -((u16::MAX - fwd) as i32)
+    }
+}
+
+/// Wrapping u8 comparison for `switch_gen` (0 = unset/legacy).
+/// Returns `true` iff `incoming` is strictly older (retrograde) than `current`.
+#[inline]
+pub const fn is_retrograde_switch_gen(current: u8, incoming: u8) -> bool {
+    if current == 0 || incoming == 0 || incoming == current {
+        return false;
+    }
+    let backward = current.wrapping_sub(incoming);
+    backward > 0 && backward < 128
+}
+
+/// Unique one-shot subscription token returned by `SeatSyncCache::subscribe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SubToken(u64);
 
 #[derive(Clone)]
 pub struct CachedSyncFrame {
@@ -35,6 +95,7 @@ pub enum IngestResult {
     AcceptedIFrame,
     AcceptedPFrame,
     RejectedInvalid,
+    RejectedNoDemand,
     BrokenChain { req_iframe: Option<ReqIframeV2> },
 }
 
@@ -70,7 +131,10 @@ pub struct SeatSyncCache {
     chain_broken: bool,
     last_req_iframe_at: Option<Instant>,
     last_ingest_at: Option<Instant>,
-    subscriber_count: usize,
+    idle_since: Option<Instant>,
+    subscribers: BTreeSet<u64>,
+    anon_subscribers: usize,
+    next_sub_id: u64,
     gop_generation: u64,
 }
 
@@ -84,7 +148,10 @@ impl SeatSyncCache {
             chain_broken: false,
             last_req_iframe_at: None,
             last_ingest_at: None,
-            subscriber_count: 0,
+            idle_since: None,
+            subscribers: BTreeSet::new(),
+            anon_subscribers: 0,
+            next_sub_id: 1,
             gop_generation: 0,
         }
     }
@@ -98,7 +165,19 @@ impl SeatSyncCache {
     }
 
     pub fn subscriber_count(&self) -> usize {
-        self.subscriber_count
+        self.subscribers.len().saturating_add(self.anon_subscribers)
+    }
+
+    pub fn has_subscribers(&self) -> bool {
+        self.subscriber_count() > 0
+    }
+
+    pub fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
+    }
+
+    pub fn gop_generation(&self) -> u64 {
+        self.gop_generation
     }
 
     pub fn anchor_seq(&self) -> Option<u32> {
@@ -130,19 +209,40 @@ impl SeatSyncCache {
         anchor_b + tail_b
     }
 
+    /// Reclaim GOP frame payloads without erasing stream liveness (`last_ingest_at`),
+    /// idle timestamp (`idle_since`), broken-chain state, or active subscriptions.
     pub fn clear_frames(&mut self) {
         self.anchor_iframe = None;
         self.delta_tail.clear();
-        self.chain_broken = false;
-        self.last_ingest_at = None;
         self.gop_generation = self.gop_generation.wrapping_add(1);
     }
 
-    pub fn reset_seat(&mut self) {
+    /// Clear publisher-owned stream state when a publisher disconnects, WITHOUT
+    /// clearing live 2P or spectator subscription references.
+    pub fn clear_publish_state(&mut self) {
         self.clear_frames();
+        self.chain_broken = false;
+        self.last_ingest_at = None;
+        self.idle_since = None;
         self.epoch_id = 0;
         self.last_req_iframe_at = None;
-        self.subscriber_count = 0;
+    }
+
+    /// Full seat reset (match boundary / room teardown): clears both publish state
+    /// and all subscription references.
+    pub fn reset_seat(&mut self) {
+        self.clear_publish_state();
+        self.subscribers.clear();
+        self.anon_subscribers = 0;
+    }
+
+    /// Ingest a V2 wire frame only when at least one subscriber (viewer or Coop 2P)
+    /// currently demands this seat. Rejects late/in-flight `RS` packets at zero demand.
+    pub fn ingest_if_demanded(&mut self, wire: WireBytes, now: Instant) -> IngestResult {
+        if !self.has_subscribers() {
+            return IngestResult::RejectedNoDemand;
+        }
+        self.ingest(wire, now)
     }
 
     /// Ingest a single V2 wire frame from 1P without decompressing its payload.
@@ -173,7 +273,7 @@ impl SeatSyncCache {
             && self.anchor_iframe.is_some()
             && header.epoch_id == self.epoch_id
             && self.head_seq().is_some_and(|head| {
-                header.base_seq == head && header.frame_seq == head.wrapping_add(1)
+                header.base_seq == head && header.frame_seq == next_frame_seq(head)
             })
             && self.delta_tail.len() < MAX_GOP_TAIL;
 
@@ -207,35 +307,79 @@ impl SeatSyncCache {
         })
     }
 
-    /// Register a new subscriber (Coop 2P or Spectator).
+    fn handle_zero_to_one_wake(&mut self, now: Instant) -> Option<ReqIframeV2> {
+        let was_short_idle = self
+            .idle_since
+            .take()
+            .is_some_and(|idle_at| now.saturating_duration_since(idle_at) < STALE_WAKE_THRESHOLD);
+        let recent_ingest = self
+            .last_ingest_at
+            .is_some_and(|ingest_at| now.saturating_duration_since(ingest_at) < STALE_WAKE_THRESHOLD);
+        if !self.chain_broken && recent_ingest && (self.anchor_iframe.is_some() || was_short_idle) {
+            return None;
+        }
+        let expected_epoch = self.epoch_id;
+        self.clear_frames();
+        self.try_issue_req_iframe(expected_epoch, now)
+    }
+
+    /// Register a subscriber with a unique idempotent one-shot `SubToken`.
+    pub fn subscribe(&mut self, now: Instant) -> (SubToken, Option<ReqIframeV2>) {
+        let prev = self.subscriber_count();
+        let id = self.next_sub_id;
+        self.next_sub_id = self.next_sub_id.wrapping_add(1).max(1);
+        self.subscribers.insert(id);
+        let wake = if prev == 0 {
+            self.handle_zero_to_one_wake(now)
+        } else {
+            None
+        };
+        (SubToken(id), wake)
+    }
+
+    /// Release a previously issued `SubToken`. Idempotent: releasing an already-released
+    /// token is a safe no-op returning `false`.
+    pub fn unsubscribe(&mut self, token: SubToken, now: Instant) -> bool {
+        if !self.subscribers.remove(&token.0) {
+            return false;
+        }
+        if !self.has_subscribers() {
+            self.idle_since = Some(now);
+            self.clear_frames();
+        }
+        true
+    }
+
+    /// Register an anonymous subscriber (Coop 2P or Spectator).
     /// ONLY the `0 -> 1` wake transition may emit a cooldown-protected `REQ_IFRAME`
-    /// if the cache is empty or stale (`> 2,500 ms`). All `N >= 1` joins are strictly
+    /// if the stream is unestablished, broken, or genuinely idle (`>= 2,500 ms`).
+    /// Short leave/re-entry (`< 2,500 ms`) and all `N >= 1` joins are strictly
     /// isolated from 1P.
     pub fn on_subscriber_added(&mut self, now: Instant) -> Option<ReqIframeV2> {
-        let prev = self.subscriber_count;
-        self.subscriber_count = prev.saturating_add(1);
+        let prev = self.subscriber_count();
+        self.anon_subscribers = self.anon_subscribers.saturating_add(1);
         if prev != 0 {
             return None;
         }
-        let stale = self.anchor_iframe.is_none()
-            || self
-                .last_ingest_at
-                .is_none_or(|t| now.saturating_duration_since(t) > STALE_WAKE_THRESHOLD);
-        if stale {
-            let expected_epoch = self.epoch_id;
-            self.clear_frames();
-            return self.try_issue_req_iframe(expected_epoch, now);
-        }
-        None
+        self.handle_zero_to_one_wake(now)
     }
 
-    /// Unregister a subscriber. When count drops to 0, clear the GOP ring immediately
-    /// to reclaim memory and prevent flashing stale snapshots on a later re-entry.
-    pub fn on_subscriber_removed(&mut self) {
-        self.subscriber_count = self.subscriber_count.saturating_sub(1);
-        if self.subscriber_count == 0 {
+    /// Unregister an anonymous subscriber at an explicit timestamp.
+    pub fn on_subscriber_removed_at(&mut self, now: Instant) {
+        if self.anon_subscribers == 0 {
+            return;
+        }
+        self.anon_subscribers -= 1;
+        if !self.has_subscribers() {
+            self.idle_since = Some(now);
             self.clear_frames();
         }
+    }
+
+    /// Unregister an anonymous subscriber. When count drops to 0, record `idle_since`
+    /// and reclaim GOP frame memory while keeping stream liveness for short re-entry.
+    pub fn on_subscriber_removed(&mut self) {
+        self.on_subscriber_removed_at(Instant::now());
     }
 
     /// Compute resume frames for `(have_epoch, have_seq)` without ever disturbing 1P.
@@ -247,13 +391,12 @@ impl SeatSyncCache {
         let head_seq = self.head_seq().unwrap_or(anchor_seq);
         if have_epoch != 0
             && have_epoch == self.epoch_id
-            && have_seq >= anchor_seq
-            && have_seq <= head_seq
+            && frame_seq_in_range(have_seq, anchor_seq, head_seq)
         {
             let frames: Vec<WireBytes> = self
                 .delta_tail
                 .iter()
-                .filter(|f| f.header.frame_seq > have_seq)
+                .filter(|f| frame_seq_after(f.header.frame_seq, have_seq))
                 .map(|f| f.wire.clone())
                 .collect();
             return ResumePlan::HotDeltaResume(frames);
@@ -265,30 +408,29 @@ impl SeatSyncCache {
     }
 
     /// Collect all cached frames strictly after `after_seq` inside the current GOP.
-    fn frames_after(&self, after_seq: u32) -> Option<Vec<WireBytes>> {
+    fn cached_frames_after(&self, after_seq: u32) -> Option<Vec<&CachedSyncFrame>> {
         let anchor = self.anchor_iframe.as_ref()?;
         let anchor_seq = anchor.header.frame_seq;
         let head_seq = self.head_seq().unwrap_or(anchor_seq);
-        if after_seq < anchor_seq || after_seq > head_seq {
+        if !frame_seq_in_range(after_seq, anchor_seq, head_seq) {
             return None;
         }
         let mut out = Vec::new();
         for f in &self.delta_tail {
-            if f.header.frame_seq > after_seq {
-                out.push(f.wire.clone());
+            if frame_seq_after(f.header.frame_seq, after_seq) {
+                out.push(f);
             }
         }
         Some(out)
     }
 
     /// Collect the full active GOP `[anchor_iframe, delta_tail...]`.
-    fn full_gop_frames(&self) -> Option<(u32, Vec<WireBytes>)> {
+    fn cached_full_gop_frames(&self) -> Option<Vec<&CachedSyncFrame>> {
         let anchor = self.anchor_iframe.as_ref()?;
-        let head_seq = self.head_seq().unwrap_or(anchor.header.frame_seq);
         let mut out = Vec::with_capacity(1 + self.delta_tail.len());
-        out.push(anchor.wire.clone());
-        out.extend(self.delta_tail.iter().map(|f| f.wire.clone()));
-        Some((head_seq, out))
+        out.push(anchor);
+        out.extend(self.delta_tail.iter());
+        Some(out)
     }
 }
 
@@ -300,6 +442,7 @@ pub struct ViewerSyncCursor {
     pub last_epoch: u16,
     pub last_sent_seq: u32,
     pub needs_resync: bool,
+    skipped_oversized_gop: Option<u64>,
 }
 
 impl ViewerSyncCursor {
@@ -311,18 +454,26 @@ impl ViewerSyncCursor {
             last_epoch: 0,
             last_sent_seq: 0,
             needs_resync: true,
+            skipped_oversized_gop: None,
         }
     }
 
     /// Apply a `CURSOR_SUB` or `WATCH_SEAT` switch using cached GOP state only.
-    pub fn apply_cursor_sub(&mut self, sub: CursorSubV2, cache: Option<&SeatSyncCache>) {
-        self.switch_gen = sub.switch_gen;
+    /// Rejects strictly retrograde `switch_gen` values (returning `false`).
+    pub fn try_apply_cursor_sub(&mut self, sub: CursorSubV2, cache: Option<&SeatSyncCache>) -> bool {
+        if is_retrograde_switch_gen(self.switch_gen, sub.switch_gen) {
+            return false;
+        }
+        if sub.switch_gen != 0 {
+            self.switch_gen = sub.switch_gen;
+        }
+        self.skipped_oversized_gop = None;
         if sub.target_seat == 0 {
             self.target_seat = None;
             self.last_epoch = 0;
             self.last_sent_seq = 0;
             self.needs_resync = true;
-            return;
+            return true;
         }
         let seat_idx = sub.target_seat - 1;
         self.target_seat = Some(seat_idx);
@@ -330,8 +481,7 @@ impl ViewerSyncCursor {
             && let (Some(anchor_seq), Some(head_seq)) = (cache.anchor_seq(), cache.head_seq())
             && sub.have_epoch != 0
             && sub.have_epoch == cache.epoch_id()
-            && sub.have_seq >= anchor_seq
-            && sub.have_seq <= head_seq
+            && frame_seq_in_range(sub.have_seq, anchor_seq, head_seq)
         {
             // HotDeltaResume: anchor already held by viewer; only send tail > have_seq.
             self.last_epoch = sub.have_epoch;
@@ -342,6 +492,12 @@ impl ViewerSyncCursor {
             self.last_sent_seq = 0;
             self.needs_resync = true;
         }
+        true
+    }
+
+    /// Apply a `CURSOR_SUB` or `WATCH_SEAT` switch using cached GOP state only.
+    pub fn apply_cursor_sub(&mut self, sub: CursorSubV2, cache: Option<&SeatSyncCache>) {
+        let _ = self.try_apply_cursor_sub(sub, cache);
     }
 
     /// Apply a viewer `SYNC_NACK` purely against the server's cache (zero upstream impact).
@@ -349,11 +505,11 @@ impl ViewerSyncCursor {
         if self.target_seat != Some(nack.seat_index) {
             return;
         }
+        self.skipped_oversized_gop = None;
         if let (Some(anchor_seq), Some(head_seq)) = (cache.anchor_seq(), cache.head_seq())
             && nack.epoch_id != 0
             && nack.epoch_id == cache.epoch_id()
-            && nack.last_good_seq >= anchor_seq
-            && nack.last_good_seq <= head_seq
+            && frame_seq_in_range(nack.last_good_seq, anchor_seq, head_seq)
         {
             self.last_epoch = nack.epoch_id;
             self.last_sent_seq = nack.last_good_seq;
@@ -363,119 +519,268 @@ impl ViewerSyncCursor {
         }
     }
 
+    pub fn is_in_current_gop(&self, cache: &SeatSyncCache) -> bool {
+        let (Some(anchor_seq), Some(head_seq)) = (cache.anchor_seq(), cache.head_seq()) else {
+            return false;
+        };
+        !self.needs_resync
+            && self.last_epoch == cache.epoch_id()
+            && frame_seq_in_range(self.last_sent_seq, anchor_seq, head_seq)
+    }
+
+    pub fn has_pending_frames(&self, cache: &SeatSyncCache) -> bool {
+        let Some(head_seq) = cache.head_seq() else {
+            return false;
+        };
+        if self.skipped_oversized_gop == Some(cache.gop_generation()) {
+            return false;
+        }
+        !self.is_in_current_gop(cache) || self.last_sent_seq != head_seq
+    }
+
+    /// Dispatch up to `max_frames` individual frames in strict causal order (for LAN UDP queues).
+    /// Advances `last_sent_seq` ONLY to the last frame actually returned.
+    pub fn next_dispatch_frames(&mut self, cache: &SeatSyncCache, max_frames: usize) -> CursorDispatch {
+        let Some(head_seq) = cache.head_seq() else {
+            return CursorDispatch::Idle;
+        };
+        let in_current_gop = self.is_in_current_gop(cache);
+        if in_current_gop && self.last_sent_seq == head_seq {
+            return CursorDispatch::Idle;
+        }
+        if max_frames == 0 {
+            self.needs_resync = true;
+            return CursorDispatch::BudgetDeferred;
+        }
+        let frames = if !in_current_gop {
+            let Some(gop) = cache.cached_full_gop_frames() else {
+                return CursorDispatch::Idle;
+            };
+            gop
+        } else {
+            let Some(pending) = cache.cached_frames_after(self.last_sent_seq) else {
+                self.needs_resync = true;
+                return CursorDispatch::Idle;
+            };
+            if pending.is_empty() {
+                return CursorDispatch::Idle;
+            }
+            pending
+        };
+        let take = frames.len().min(max_frames);
+        let slice = &frames[..take];
+        let packets: Vec<WireBytes> = slice.iter().map(|f| f.wire.clone()).collect();
+        let total_bytes: usize = packets.iter().map(|p| p.len()).sum();
+        self.last_epoch = cache.epoch_id();
+        self.last_sent_seq = slice[take - 1].header.frame_seq;
+        self.needs_resync = false;
+        self.skipped_oversized_gop = None;
+        CursorDispatch::Send {
+            packets,
+            bytes: total_bytes,
+            is_full_gop: !in_current_gop,
+        }
+    }
+
+    /// Compute the next causally valid bounded dispatch, enforcing `allow_bytes` for
+    /// BOTH `CoopPartner` and `Spectator` and capping each emitted packet to
+    /// `max_packet_bytes` so GOP catchup never exceeds single-frame token-bucket burst.
+    ///
+    /// Returns `(dispatch, has_more_in_gop)`.
+    pub fn next_dispatch_enforced(
+        &mut self,
+        cache: &SeatSyncCache,
+        use_bundles: bool,
+        max_bundle_bytes: usize,
+        max_packet_bytes: usize,
+        allow_bytes: impl FnMut(usize) -> bool,
+    ) -> (CursorDispatch, bool) {
+        self.next_dispatch_core(cache, use_bundles, max_bundle_bytes, max_packet_bytes, true, allow_bytes)
+    }
+
     /// Compute the next causally valid dispatch for this viewer.
     ///
-    /// - `ViewerTier::CoopPartner`: ignores spectator soft throttling (caller passes
-    ///   unlimited or partner-only check).
-    /// - `ViewerTier::Spectator`: respects `allow_bytes`. If budget is denied for an
-    ///   intermediate P-frame, `last_sent_seq` is NOT advanced. If congestion lasts
-    ///   until a new 2-second I-frame replaces the GOP (`last_sent_seq < anchor_seq`),
-    ///   the cursor automatically switches to a whole-GOP jump (`FullGopCatchup`).
+    /// - `ViewerTier::CoopPartner`: bypasses spectator soft throttling when called via
+    ///   this helper (online `/coop/frame` uses `next_dispatch_enforced` to enforce
+    ///   per-pair and global hard egress limits while still exempting spectator soft limits).
+    /// - `ViewerTier::Spectator`: respects `allow_bytes` per bounded packet. If budget is
+    ///   denied, `last_sent_seq` is NOT advanced. If congestion lasts until a new 2-second
+    ///   I-frame replaces the GOP, the cursor atomically jumps to the new anchor I-frame.
     pub fn next_dispatch(
         &mut self,
         cache: &SeatSyncCache,
         use_bundles: bool,
         max_bundle_bytes: usize,
-        mut allow_bytes: impl FnMut(usize) -> bool,
+        allow_bytes: impl FnMut(usize) -> bool,
     ) -> CursorDispatch {
-        let Some(anchor_seq) = cache.anchor_seq() else {
-            return CursorDispatch::Idle;
-        };
-        let Some(head_seq) = cache.head_seq() else {
-            return CursorDispatch::Idle;
-        };
-
-        // Determine if cursor is still causally anchored inside the active GOP.
-        let in_current_gop = !self.needs_resync
-            && self.last_epoch == cache.epoch_id()
-            && self.last_sent_seq >= anchor_seq
-            && self.last_sent_seq <= head_seq;
-
-        if !in_current_gop {
-            // Whole-GOP Catchup (initial join, epoch change, or slow viewer skipped old GOP).
-            let Some((target_head, frames)) = cache.full_gop_frames() else {
-                return CursorDispatch::Idle;
-            };
-            let packets = if use_bundles && frames.len() > 1 {
-                match pack_sync_bundles(&frames, max_bundle_bytes.min(MAX_BUNDLE_BYTES)) {
-                    Ok(b) => b,
-                    Err(_) => frames,
-                }
-            } else {
-                frames
-            };
-            let total_bytes: usize = packets.iter().map(|p| p.len()).sum();
-            let permitted = match self.tier {
-                ViewerTier::CoopPartner => true,
-                ViewerTier::Spectator => allow_bytes(total_bytes),
-            };
-            if !permitted {
-                self.needs_resync = true;
-                return CursorDispatch::BudgetDeferred;
-            }
-            self.last_epoch = cache.epoch_id();
-            self.last_sent_seq = target_head;
-            self.needs_resync = false;
-            return CursorDispatch::Send {
-                packets,
-                bytes: total_bytes,
-                is_full_gop: true,
-            };
-        }
-
-        if self.last_sent_seq == head_seq {
-            return CursorDispatch::Idle;
-        }
-
-        let Some(pending) = cache.frames_after(self.last_sent_seq) else {
-            self.needs_resync = true;
-            return CursorDispatch::Idle;
-        };
-        if pending.is_empty() {
-            return CursorDispatch::Idle;
-        }
-
-        if pending.len() == 1 {
-            let wire = pending[0].clone();
-            let len = wire.len();
-            let permitted = match self.tier {
-                ViewerTier::CoopPartner => true,
-                ViewerTier::Spectator => allow_bytes(len),
-            };
-            if !permitted {
-                return CursorDispatch::BudgetDeferred;
-            }
-            self.last_sent_seq = head_seq;
-            return CursorDispatch::Send {
-                packets: vec![wire],
-                bytes: len,
-                is_full_gop: false,
-            };
-        }
-
-        // Multiple pending delta frames (e.g. HotDeltaResume or burst).
-        let packets = if use_bundles {
-            match pack_sync_bundles(&pending, max_bundle_bytes.min(MAX_BUNDLE_BYTES)) {
-                Ok(b) => b,
-                Err(_) => pending,
-            }
+        let cap = if use_bundles {
+            max_bundle_bytes.min(MAX_BUNDLE_BYTES)
         } else {
+            usize::MAX
+        };
+        let (dispatch, _) = self.next_dispatch_core(
+            cache,
+            use_bundles,
+            max_bundle_bytes,
+            cap,
+            false,
+            allow_bytes,
+        );
+        dispatch
+    }
+
+    fn next_dispatch_core(
+        &mut self,
+        cache: &SeatSyncCache,
+        use_bundles: bool,
+        max_bundle_bytes: usize,
+        max_packet_bytes: usize,
+        enforce_for_coop: bool,
+        allow_bytes: impl FnMut(usize) -> bool,
+    ) -> (CursorDispatch, bool) {
+        let Some(head_seq) = cache.head_seq() else {
+            return (CursorDispatch::Idle, false);
+        };
+        if self.skipped_oversized_gop == Some(cache.gop_generation()) {
+            return (CursorDispatch::Idle, false);
+        }
+
+        let in_current_gop = self.is_in_current_gop(cache);
+        if in_current_gop && self.last_sent_seq == head_seq {
+            return (CursorDispatch::Idle, false);
+        }
+
+        let frames = if !in_current_gop {
+            let Some(gop) = cache.cached_full_gop_frames() else {
+                return (CursorDispatch::Idle, false);
+            };
+            gop
+        } else {
+            let Some(pending) = cache.cached_frames_after(self.last_sent_seq) else {
+                self.needs_resync = true;
+                return (CursorDispatch::Idle, false);
+            };
+            if pending.is_empty() {
+                return (CursorDispatch::Idle, false);
+            }
             pending
         };
-        let total_bytes: usize = packets.iter().map(|p| p.len()).sum();
+
+        if max_packet_bytes < usize::MAX && frames[0].wire.len() > max_packet_bytes {
+            // Single frame exceeds hard bucket capacity; wait for next anchor instead of spinning.
+            self.skipped_oversized_gop = Some(cache.gop_generation());
+            self.needs_resync = true;
+            return (CursorDispatch::Idle, false);
+        }
+
+        let (packets, consumed, total_bytes) = if !use_bundles {
+            if max_packet_bytes < usize::MAX {
+                let wire = frames[0].wire.clone();
+                let len = wire.len();
+                (vec![wire], 1usize, len)
+            } else {
+                let packets: Vec<WireBytes> = frames.iter().map(|f| f.wire.clone()).collect();
+                let total: usize = packets.iter().map(|p| p.len()).sum();
+                (packets, frames.len(), total)
+            }
+        } else {
+            let bundle_limit = max_bundle_bytes.min(MAX_BUNDLE_BYTES).min(max_packet_bytes);
+            if frames.len() == 1 || bundle_limit < HEADER_SIZE + 2 + frames[0].wire.len() {
+                let wire = frames[0].wire.clone();
+                let len = wire.len();
+                (vec![wire], 1usize, len)
+            } else {
+                let mut end = 0usize;
+                let mut size = HEADER_SIZE;
+                while end < frames.len() {
+                    let entry_len = 2 + frames[end].wire.len();
+                    if end > 0 && size + entry_len > bundle_limit {
+                        break;
+                    }
+                    size += entry_len;
+                    end += 1;
+                    if end >= usize::from(u16::MAX) {
+                        break;
+                    }
+                }
+                if end == 1 {
+                    let wire = frames[0].wire.clone();
+                    let len = wire.len();
+                    (vec![wire], 1usize, len)
+                } else {
+                    let raw_wires: Vec<WireBytes> =
+                        frames[..end].iter().map(|f| f.wire.clone()).collect();
+                    let packed = match pack_sync_bundles(&raw_wires, bundle_limit) {
+                        Ok(b) => b,
+                        Err(_) => {
+                            let wire = frames[0].wire.clone();
+                            let len = wire.len();
+                            return self.finish_dispatch(
+                                cache,
+                                in_current_gop,
+                                vec![wire],
+                                len,
+                                frames[0].header.frame_seq,
+                                frames.len() > 1,
+                                enforce_for_coop,
+                                allow_bytes,
+                            );
+                        }
+                    };
+                    let total: usize = packed.iter().map(|p| p.len()).sum();
+                    (packed, end, total)
+                }
+            }
+        };
+
+        let last_seq = frames[consumed - 1].header.frame_seq;
+        let has_more = consumed < frames.len();
+        self.finish_dispatch(
+            cache,
+            in_current_gop,
+            packets,
+            total_bytes,
+            last_seq,
+            has_more,
+            enforce_for_coop,
+            allow_bytes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_dispatch(
+        &mut self,
+        cache: &SeatSyncCache,
+        in_current_gop: bool,
+        packets: Vec<WireBytes>,
+        total_bytes: usize,
+        last_seq: u32,
+        has_more: bool,
+        enforce_for_coop: bool,
+        mut allow_bytes: impl FnMut(usize) -> bool,
+    ) -> (CursorDispatch, bool) {
         let permitted = match self.tier {
-            ViewerTier::CoopPartner => true,
-            ViewerTier::Spectator => allow_bytes(total_bytes),
+            ViewerTier::CoopPartner if !enforce_for_coop => true,
+            ViewerTier::CoopPartner | ViewerTier::Spectator => allow_bytes(total_bytes),
         };
         if !permitted {
-            return CursorDispatch::BudgetDeferred;
+            if !in_current_gop {
+                self.needs_resync = true;
+            }
+            return (CursorDispatch::BudgetDeferred, true);
         }
-        self.last_sent_seq = head_seq;
-        CursorDispatch::Send {
-            packets,
-            bytes: total_bytes,
-            is_full_gop: false,
-        }
+        self.last_epoch = cache.epoch_id();
+        self.last_sent_seq = last_seq;
+        self.needs_resync = false;
+        self.skipped_oversized_gop = None;
+        (
+            CursorDispatch::Send {
+                packets,
+                bytes: total_bytes,
+                is_full_gop: !in_current_gop,
+            },
+            has_more,
+        )
     }
 }
 
@@ -926,5 +1231,182 @@ mod tests {
             "VERIFY_5B_RUST_INGEST frames={total} iframes={iframes} pframes={pframes} rejected={rejected} peak_gop_bytes={max_gop_bytes} ({:.2} KiB)",
             (max_gop_bytes as f64) / 1024.0
         );
+    }
+
+    #[test]
+    fn short_idle_reentry_emits_no_ri_and_long_idle_wakes_with_ri() {
+        let t0 = Instant::now();
+        let mut cache = SeatSyncCache::new(0);
+        let (tok1, wake1) = cache.subscribe(t0);
+        assert!(wake1.is_some(), "initial 0->1 on empty seat should request I-frame");
+        assert_eq!(cache.ingest_if_demanded(make_frame(0, 1, 1, 0, true, 100), t0 + Duration::from_millis(50)), IngestResult::AcceptedIFrame);
+        assert_eq!(cache.ingest_if_demanded(make_frame(0, 1, 2, 1, false, 103), t0 + Duration::from_millis(100)), IngestResult::AcceptedPFrame);
+
+        // Last subscriber leaves at t0 + 150ms, then returns 1.0s later (< 2.5s STALE_WAKE_THRESHOLD, > 500ms RI cooldown).
+        let t_leave = t0 + Duration::from_millis(150);
+        assert!(cache.unsubscribe(tok1, t_leave));
+        assert_eq!(cache.subscriber_count(), 0);
+        assert!(!cache.has_anchor());
+
+        let t_short = t_leave + Duration::from_millis(1_000);
+        let (tok2, wake_short) = cache.subscribe(t_short);
+        assert!(wake_short.is_none(), "short idle (< 2.5s) must NOT trigger upstream RI");
+
+        // Leave again and stay idle >= 2.5s -> must emit RI on 0->1 wake.
+        let t_leave2 = t_short + Duration::from_millis(50);
+        assert!(cache.unsubscribe(tok2, t_leave2));
+        let t_long = t_leave2 + Duration::from_millis(2_600);
+        let (_tok3, wake_long) = cache.subscribe(t_long);
+        let ri = wake_long.expect("long idle (>= 2.5s) must emit upstream RI");
+        assert_eq!(ri.seat_index, 0);
+        assert_eq!(ri.expected_epoch, 1);
+    }
+
+    #[test]
+    fn spectator_catchup_exceeding_single_frame_bucket_recovers_sequentially() {
+        let t0 = Instant::now();
+        let mut cache = SeatSyncCache::new(0);
+        let (_tok, _) = cache.subscribe(t0);
+
+        // Build a 12-frame GOP whose total size (~3.6 KiB) far exceeds a 600B single-frame token bucket.
+        let mut big_payload = crate::sync_v2::SyncFramePayloadV2::default();
+        big_payload.coop_ext = Some(crate::sync_v2::CoopExtSection {
+            hotspots: vec![(1, 0x11223344, 10, 20, 30); 12],
+            ..Default::default()
+        });
+        let mk_sized = |seq: u32, base: u32| -> WireBytes {
+            wire_bytes_from_vec(
+                crate::sync_v2::encode_single_frame_raw(base == 0, 0, 0, 1, seq, base, seq * 3, &big_payload).unwrap(),
+            )
+        };
+        let anchor_wire = mk_sized(1, 0);
+        let single_len = anchor_wire.len();
+        assert!(single_len > 150 && single_len < 500, "unexpected frame len {single_len}");
+        assert_eq!(cache.ingest_if_demanded(anchor_wire, t0), IngestResult::AcceptedIFrame);
+        for seq in 2..=12u32 {
+            assert_eq!(
+                cache.ingest_if_demanded(mk_sized(seq, seq - 1), t0 + Duration::from_millis(u64::from(seq) * 30)),
+                IngestResult::AcceptedPFrame
+            );
+        }
+        assert!(cache.cached_wire_bytes() > 1_500);
+
+        // Token bucket capacity = single_len + 120 (smaller than full GOP, large enough for 1-2 frames at a time).
+        let bucket_cap = single_len + 120;
+        let mut viewer = ViewerSyncCursor::new(ViewerTier::Spectator);
+        viewer.apply_cursor_sub(
+            CursorSubV2 { target_seat: 1, switch_gen: 1, have_epoch: 0, have_seq: 0, flags: 0 },
+            Some(&cache),
+        );
+
+        let mut received_seqs = Vec::new();
+        let mut steps = 0usize;
+        while received_seqs.len() < 12 {
+            steps += 1;
+            assert!(steps <= 30, "must converge without spinning forever");
+            let mut tokens = bucket_cap;
+            let (dispatch, has_more) = viewer.next_dispatch_enforced(&cache, true, MAX_BUNDLE_BYTES, bucket_cap, |bytes| {
+                if bytes <= tokens {
+                    tokens -= bytes;
+                    true
+                } else {
+                    false
+                }
+            });
+            match dispatch {
+                CursorDispatch::Send { packets, .. } => {
+                    assert_eq!(packets.len(), 1);
+                    assert!(packets[0].len() <= bucket_cap);
+                    for sub in crate::sync_v2::unpack_sync_bundle(&packets[0]).unwrap() {
+                        let hdr = RelaySyncHeaderV2::parse(sub).unwrap();
+                        received_seqs.push(hdr.frame_seq);
+                    }
+                    if received_seqs.len() < 12 {
+                        assert!(has_more);
+                    }
+                }
+                other => panic!("expected sequential progress, got {other:?}"),
+            }
+        }
+        assert_eq!(received_seqs, (1..=12u32).collect::<Vec<_>>());
+        assert_eq!(viewer.last_sent_seq, 12);
+        assert!(!viewer.needs_resync);
+
+        // Oversized single frame (> hard cap) marks skipped_oversized_gop without infinite spin,
+        // and automatically recovers on the next smaller I-frame anchor.
+        let mut tiny_viewer = ViewerSyncCursor::new(ViewerTier::Spectator);
+        tiny_viewer.apply_cursor_sub(
+            CursorSubV2 { target_seat: 1, switch_gen: 2, have_epoch: 0, have_seq: 0, flags: 0 },
+            Some(&cache),
+        );
+        let (d_over, more_over) = tiny_viewer.next_dispatch_enforced(&cache, false, 64, 64, |_| true);
+        assert!(matches!(d_over, CursorDispatch::Idle));
+        assert!(!more_over);
+        assert_eq!(tiny_viewer.skipped_oversized_gop, Some(cache.gop_generation()));
+
+        // New small I-frame arrives -> tiny_viewer recovers cleanly.
+        let small_anchor = make_frame(0, 1, 13, 0, true, 16);
+        assert!(small_anchor.len() <= 64);
+        assert_eq!(cache.ingest_if_demanded(small_anchor, t0 + Duration::from_secs(2)), IngestResult::AcceptedIFrame);
+        let (d_rec, _) = tiny_viewer.next_dispatch_enforced(&cache, false, 64, 64, |_| true);
+        assert!(matches!(d_rec, CursorDispatch::Send { is_full_gop: true, .. }));
+        assert_eq!(tiny_viewer.last_sent_seq, 13);
+        assert_eq!(tiny_viewer.skipped_oversized_gop, None);
+    }
+
+    #[test]
+    fn frame_seq_wraparound_and_epoch_priority_consistency() {
+        assert_eq!(next_frame_seq(0), 1);
+        assert_eq!(next_frame_seq(41), 42);
+        assert_eq!(next_frame_seq(u32::MAX), 1);
+        assert_eq!(frame_seq_diff(1, u32::MAX), 1);
+        assert_eq!(frame_seq_diff(2, u32::MAX), 2);
+        assert_eq!(frame_seq_diff(u32::MAX, 1), -1);
+        assert!(frame_seq_after(1, u32::MAX));
+        assert!(!frame_seq_after(u32::MAX, 1));
+        assert!(frame_seq_in_range(u32::MAX, u32::MAX - 1, 2));
+        assert!(frame_seq_in_range(1, u32::MAX - 1, 2));
+        assert!(!frame_seq_in_range(3, u32::MAX - 1, 2));
+        assert_eq!(epoch_id_diff(1, u16::MAX), 1);
+        assert_eq!(epoch_id_diff(u16::MAX, 1), -1);
+
+        // Cache + cursor seamlessly bridge u32::MAX -> 1 within an epoch, then cleanly cut over to epoch_id 1.
+        let make_wrap_frame = |epoch: u16, seq: u32, base: u32, iframe: bool| -> WireBytes {
+            let hdr = RelaySyncHeaderV2::new_single(
+                iframe, false, CODEC_RAW, 0, 0, 16, epoch, SEC_ENV_HUD, seq, base, seq.wrapping_mul(3),
+            );
+            let mut buf = Vec::with_capacity(HEADER_SIZE + 16);
+            hdr.write_bytes(&mut buf);
+            buf.resize(HEADER_SIZE + 16, 0x5A);
+            wire_bytes_from_vec(buf)
+        };
+        let t0 = Instant::now();
+        let mut cache = SeatSyncCache::new(0);
+        let (_tok, _) = cache.subscribe(t0);
+        assert_eq!(cache.ingest_if_demanded(make_wrap_frame(u16::MAX, u32::MAX - 1, 0, true), t0), IngestResult::AcceptedIFrame);
+        assert_eq!(cache.ingest_if_demanded(make_wrap_frame(u16::MAX, u32::MAX, u32::MAX - 1, false), t0 + Duration::from_millis(30)), IngestResult::AcceptedPFrame);
+        assert_eq!(cache.ingest_if_demanded(make_wrap_frame(u16::MAX, 1, u32::MAX, false), t0 + Duration::from_millis(60)), IngestResult::AcceptedPFrame);
+        assert!(!cache.is_chain_broken());
+
+        let mut viewer = ViewerSyncCursor::new(ViewerTier::Spectator);
+        viewer.apply_cursor_sub(
+            CursorSubV2 { target_seat: 1, switch_gen: 1, have_epoch: u16::MAX, have_seq: u32::MAX - 1, flags: 0 },
+            Some(&cache),
+        );
+        let (dispatch, _) = viewer.next_dispatch_enforced(&cache, false, MAX_BUNDLE_BYTES, MAX_BUNDLE_BYTES, |_| true);
+        let CursorDispatch::Send { packets, is_full_gop, .. } = dispatch else { panic!("expected hot delta across wrap"); };
+        assert!(!is_full_gop);
+        assert_eq!(RelaySyncHeaderV2::parse(&packets[0]).unwrap().frame_seq, u32::MAX);
+        let (dispatch2, _) = viewer.next_dispatch_enforced(&cache, false, MAX_BUNDLE_BYTES, MAX_BUNDLE_BYTES, |_| true);
+        let CursorDispatch::Send { packets: p2, .. } = dispatch2 else { panic!("expected seq=1 after u32::MAX"); };
+        assert_eq!(RelaySyncHeaderV2::parse(&p2[0]).unwrap().frame_seq, 1);
+
+        // Proactive encoder epoch rollover (0xFFFF -> 1, frame_seq = 1, I-frame) supersedes old epoch.
+        assert_eq!(cache.ingest_if_demanded(make_wrap_frame(1, 1, 0, true), t0 + Duration::from_millis(90)), IngestResult::AcceptedIFrame);
+        let (dispatch3, _) = viewer.next_dispatch_enforced(&cache, false, MAX_BUNDLE_BYTES, MAX_BUNDLE_BYTES, |_| true);
+        let CursorDispatch::Send { packets: p3, is_full_gop: fg3, .. } = dispatch3 else { panic!("expected new epoch anchor"); };
+        assert!(fg3);
+        let hdr3 = RelaySyncHeaderV2::parse(&p3[0]).unwrap();
+        assert_eq!((hdr3.epoch_id, hdr3.frame_seq), (1, 1));
     }
 }

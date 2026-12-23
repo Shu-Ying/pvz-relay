@@ -14,6 +14,9 @@ use super::net::{Endpoint, EndpointInput, endpoint_from_c, open_websocket, runti
 use crate::coop;
 
 const MAX_QUEUED_INPUTS: usize = 4;
+const MAX_V2_OUTGOING_FRAMES: usize = 16;
+const MAX_V2_OUTGOING_CONTROL: usize = 16;
+const MAX_V2_OUTGOING_AGE: Duration = Duration::from_millis(750);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -24,6 +27,8 @@ struct Buffer {
     generation: u64,
     closed: bool,
     outgoing: VecDeque<Vec<u8>>,
+    outgoing_v2_control: VecDeque<Vec<u8>>,
+    outgoing_frame_times: VecDeque<Instant>,
     input_deadlines: VecDeque<(u64, Instant)>,
     incoming: VecDeque<Vec<u8>>,
 }
@@ -44,6 +49,19 @@ impl Buffer {
             self.input_deadlines.pop_front();
             self.outgoing.retain(|data| input_sequence(data) != Some(seq));
         }
+    }
+
+    fn expire_v2_frames(&mut self, now: Instant) -> bool {
+        if self
+            .outgoing_frame_times
+            .front()
+            .is_some_and(|sent| now.saturating_duration_since(*sent) > MAX_V2_OUTGOING_AGE)
+        {
+            self.outgoing.clear();
+            self.outgoing_frame_times.clear();
+            return true;
+        }
+        false
     }
 }
 
@@ -164,7 +182,7 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
         }
         let spacing = pacing.spacing(server_ms);
         let next_frame = last_frame.map_or(now, |last: Instant| last + Duration::from_millis(spacing.into()));
-        let next = {
+        let (next, is_control_pkt) = {
             let mut buffer = link.buffer.lock().unwrap();
             if frame && (previous_spacing != spacing || buffer.server_ms != server_ms) {
                 buffer.effective_ms = spacing;
@@ -174,13 +192,22 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
             if buffer.closed {
                 return None;
             }
-            if frame && now < next_frame {
-                None
-            } else {
-                if !frame {
-                    buffer.expire_inputs(now);
+            if frame {
+                if let Some(ctrl) = buffer.outgoing_v2_control.pop_front() {
+                    (Some(ctrl), true)
+                } else if now < next_frame {
+                    (None, false)
+                } else {
+                    buffer.expire_v2_frames(now);
+                    let pkt = buffer.outgoing.pop_front();
+                    if pkt.is_some() {
+                        buffer.outgoing_frame_times.pop_front();
+                    }
+                    (pkt, false)
                 }
-                buffer.outgoing.pop_front()
+            } else {
+                buffer.expire_inputs(now);
+                (buffer.outgoing.pop_front(), false)
             }
         };
         if let Some(data) = next {
@@ -188,7 +215,7 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
                 .await
                 .ok()?
                 .ok()?;
-            if frame {
+            if frame && !is_control_pkt {
                 let now = Instant::now();
                 last_frame = Some(now);
                 if probe.is_none() && now >= next_probe {
@@ -199,7 +226,10 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
                 }
             }
         }
-        let has_outgoing = link.buffer.lock().unwrap().outgoing.front().is_some();
+        let (has_outgoing, has_control) = {
+            let buffer = link.buffer.lock().unwrap();
+            (buffer.outgoing.front().is_some(), buffer.outgoing_v2_control.front().is_some())
+        };
         let now = Instant::now();
         let wake_ms = match pending_step { 0 => 320, 4 => 500, _ => 5000 };
         let probe_deadline = probe.map_or(now, |sent| sent + Duration::from_millis(wake_ms));
@@ -223,7 +253,7 @@ async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Opti
                 _ => return None,
             },
             _ = link.outgoing.notified() => {}
-            _ = std::future::ready(()), if has_outgoing && (!frame || now >= next_frame) => {}
+            _ = std::future::ready(()), if has_control || (has_outgoing && (!frame || now >= next_frame)) => {}
             _ = sleep_until(next_frame), if frame && has_outgoing && now < next_frame => {}
             _ = sleep_until(probe_deadline), if probe.is_some() => {}
         }
@@ -262,6 +292,8 @@ pub unsafe extern "C" fn pvz_coop_open(
             let mut buffer = worker.buffer.lock().unwrap();
             buffer.closed = true;
             buffer.outgoing.clear();
+            buffer.outgoing_v2_control.clear();
+            buffer.outgoing_frame_times.clear();
             buffer.incoming.clear();
         });
         Some(Box::into_raw(Box::new(Peer { link, task, frame })))
@@ -348,7 +380,31 @@ pub unsafe extern "C" fn pvz_coop_send(peer: *const Peer, data: *const u8, len: 
             return false;
         }
     }
-    let accepted = enqueue(&mut buffer.outgoing, peer.frame, data.to_vec());
+    let accepted = if peer.frame && crate::sync_v2::is_v2_control_magic(data) {
+        if buffer.outgoing_v2_control.len() >= MAX_V2_OUTGOING_CONTROL {
+            false
+        } else {
+            buffer.outgoing_v2_control.push_back(data.to_vec());
+            true
+        }
+    } else if peer.frame && crate::sync_v2::is_v2_frame_magic(data) {
+        if buffer.expire_v2_frames(now) || buffer.outgoing.len() >= MAX_V2_OUTGOING_FRAMES {
+            buffer.outgoing.clear();
+            buffer.outgoing_frame_times.clear();
+            false
+        } else {
+            buffer.outgoing.push_back(data.to_vec());
+            buffer.outgoing_frame_times.push_back(now);
+            true
+        }
+    } else {
+        let ok = enqueue(&mut buffer.outgoing, peer.frame, data.to_vec());
+        if peer.frame && ok {
+            buffer.outgoing_frame_times.clear();
+            buffer.outgoing_frame_times.push_back(now);
+        }
+        ok
+    };
     if let Some(seq) = seq {
         if accepted && !buffer.input_deadlines.iter().any(|&(id, _)| id == seq) {
             buffer.input_deadlines.push_back((seq, now + Duration::from_secs(1)));

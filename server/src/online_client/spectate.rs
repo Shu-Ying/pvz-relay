@@ -29,6 +29,9 @@ const PAYLOAD_LIMIT: usize = 32_956;
 const WS_MESSAGE_LIMIT: usize = 64 * 1024;
 const HEADER_BYTES: usize = 18;
 const MAX_V2_QUEUE: usize = 128;
+const MAX_V2_UPLOAD_QUEUE: usize = 16;
+const MAX_V2_CONTROL_QUEUE: usize = 16;
+const MAX_V2_UPLOAD_AGE: Duration = Duration::from_millis(750);
 const TICKET_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -226,7 +229,8 @@ struct Buffers {
     limits: Limits,
     upload: Option<Bytes>,
     download: Option<Download>,
-    v2_upload: VecDeque<Bytes>,
+    v2_control_upload: VecDeque<Bytes>,
+    v2_upload: VecDeque<(Instant, Bytes)>,
     v2_download: VecDeque<Bytes>,
 }
 
@@ -238,8 +242,33 @@ impl Buffers {
         self.limits = Limits::default();
         self.upload = None;
         self.download = None;
+        self.v2_control_upload.clear();
         self.v2_upload.clear();
         self.v2_download.clear();
+    }
+
+    fn retain_v2_download_seat(&mut self, seat_1based: u8) {
+        if seat_1based == 0 {
+            self.v2_download.clear();
+            return;
+        }
+        let expected = seat_1based - 1;
+        self.v2_download.retain(|pkt| {
+            crate::sync_v2::RelaySyncHeaderV2::parse(pkt)
+                .is_ok_and(|hdr| hdr.seat_index() == expected)
+        });
+    }
+
+    fn expire_v2_uploads(&mut self, now: Instant) -> bool {
+        if self
+            .v2_upload
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > MAX_V2_UPLOAD_AGE)
+        {
+            self.v2_upload.clear();
+            return true;
+        }
+        false
     }
 }
 
@@ -289,6 +318,9 @@ impl Spectate {
         };
         if next != previous {
             buffers.download = None;
+            if next.target.seat != previous.target.seat {
+                buffers.retain_v2_download_seat(next.target.seat);
+            }
             self.desire.send_replace(next);
         }
     }
@@ -353,12 +385,13 @@ impl Spectate {
             {
                 let mut buffers = self.buffers.lock().unwrap();
                 if buffers.connected && self.desire.borrow().session == session {
-                    if let Some(bytes) = buffers.v2_upload.pop_front() {
-                        let interval = if crate::sync_v2::is_v2_control_magic(&bytes) {
-                            Duration::ZERO
-                        } else {
-                            buffers.limits.interval(bytes.len())
-                        };
+                    if let Some(bytes) = buffers.v2_control_upload.pop_front() {
+                        return (bytes, Duration::ZERO);
+                    }
+                    let now = Instant::now();
+                    buffers.expire_v2_uploads(now);
+                    if let Some((_, bytes)) = buffers.v2_upload.pop_front() {
+                        let interval = buffers.limits.interval(bytes.len());
                         return (bytes, interval);
                     }
                     if let Some(bytes) = buffers.upload.take() {
@@ -691,10 +724,25 @@ pub unsafe extern "C" fn pvz_online_sync_v2_send(
     let spectate = peer.spectate();
     {
         let mut buffers = spectate.buffers.lock().unwrap();
-        if !buffers.connected || buffers.v2_upload.len() >= MAX_V2_QUEUE {
+        if !buffers.connected {
             return false;
         }
-        buffers.v2_upload.push_back(Bytes::copy_from_slice(slice));
+        if crate::sync_v2::is_v2_control_magic(slice) {
+            if let Ok(sub) = crate::sync_v2::CursorSubV2::decode(slice) {
+                buffers.retain_v2_download_seat(sub.target_seat);
+            }
+            if buffers.v2_control_upload.len() >= MAX_V2_CONTROL_QUEUE {
+                return false;
+            }
+            buffers.v2_control_upload.push_back(Bytes::copy_from_slice(slice));
+        } else {
+            let now = Instant::now();
+            if buffers.expire_v2_uploads(now) || buffers.v2_upload.len() >= MAX_V2_UPLOAD_QUEUE {
+                buffers.v2_upload.clear();
+                return false;
+            }
+            buffers.v2_upload.push_back((now, Bytes::copy_from_slice(slice)));
+        }
     }
     spectate.upload_available.notify_one();
     true

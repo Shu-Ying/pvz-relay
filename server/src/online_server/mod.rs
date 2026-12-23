@@ -113,11 +113,30 @@ async fn serve(listener: TcpListener, settings: Settings) -> io::Result<()> {
     serve_with_stats(listener, settings, None, None).await
 }
 
+#[cfg(test)]
+async fn serve_with_rooms(
+    listener: TcpListener,
+    settings: Settings,
+    rooms: Arc<Rooms>,
+) -> io::Result<()> {
+    serve_inner(listener, settings, None, None, Some(rooms)).await
+}
+
 async fn serve_with_stats(
     listener: TcpListener,
     settings: Settings,
     stats: Option<crate::stats::Service>,
     config_path: Option<std::path::PathBuf>,
+) -> io::Result<()> {
+    serve_inner(listener, settings, stats, config_path, None).await
+}
+
+async fn serve_inner(
+    listener: TcpListener,
+    settings: Settings,
+    stats: Option<crate::stats::Service>,
+    config_path: Option<std::path::PathBuf>,
+    rooms_override: Option<Arc<Rooms>>,
 ) -> io::Result<()> {
     let header_slots = Arc::new(Semaphore::new(64));
     let slots = Arc::new(transport::Slots::new(settings.max_rooms));
@@ -126,14 +145,17 @@ async fn serve_with_stats(
         settings.avatar_cache_max_bytes,
         settings.avatar_cache_ttl,
     ));
-    let rooms = Arc::new(
-        Rooms::new(settings.max_rooms, settings.empty_room_ttl)
-            .with_cloud(settings.cloud.clone())
-            .with_speedrun(settings.speedrun.clone())
-            .with_stats(stats)
-            .with_coop(settings.coop_pair_rate.is_some())
-            .with_game_config(crate::game_config::config_path()?),
-    );
+    let rooms = match rooms_override {
+        Some(existing) => existing,
+        None => Arc::new(
+            Rooms::new(settings.max_rooms, settings.empty_room_ttl)
+                .with_cloud(settings.cloud.clone())
+                .with_speedrun(settings.speedrun.clone())
+                .with_stats(stats)
+                .with_coop(settings.coop_pair_rate.is_some())
+                .with_game_config(crate::game_config::config_path()?),
+        ),
+    };
     rooms.config.latest();
     let burst = settings.spectate.map_or(0, |limits| limits.max_frame_bytes() + spectate::FRAME_HEADER)
         .max(if settings.coop_pair_rate.is_some() { crate::coop::MAX_FRAME + 4 } else { 0 });

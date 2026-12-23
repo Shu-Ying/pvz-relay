@@ -886,5 +886,107 @@ async fn online_sync_short_circuit_and_mismatch_self_heal() {
     service.abort();
 }
 
+#[tokio::test]
+async fn list_512_max_length_rooms_roundtrip_without_write_buffer_full() {
+    let now = Instant::now();
+    let settings =
+        Settings::parse(br#"{"server_password":"server-secret","max_rooms":512}"#).unwrap();
+    let rooms = std::sync::Arc::new(Rooms::new(settings.max_rooms, settings.empty_room_ttl));
+
+    // Max allowed name length: 192 raw bytes = 384 hex characters for both room name and host name.
+    let max_room_name_hex = "41".repeat(192);
+    let max_host_name_hex = "42".repeat(192);
+    assert_eq!(max_room_name_hex.len(), 384);
+    assert_eq!(max_host_name_hex.len(), 384);
+
+    let mut _holders = Vec::with_capacity(512);
+    for idx in 1..=512u64 {
+        let room_settings = RoomSettings::hosted(4, 2, &max_room_name_hex, "31323334").unwrap();
+        let key = format!("host-key-{idx}");
+        let identity = format!("host-id-{idx}");
+        let profile = MemberProfile {
+            extensions: &[],
+            key: &key,
+            identity: &identity,
+            avatar: "1",
+            name_hex: &max_host_name_hex,
+        };
+        let (_room_id, member) = rooms.create(idx, room_settings, profile, now).unwrap();
+        _holders.push(member);
+    }
+    assert_eq!(rooms.list().len(), 512);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = tokio::spawn(super::serve_with_rooms(listener, settings, rooms));
+
+    // 1) Direct WebSocket /game List roundtrip must exceed old 256 KiB default and return all 512 rooms cleanly.
+    let url = format!("ws://{address}/game");
+    let mut client = Peer::authenticated(&url).await;
+    client
+        .0
+        .send(Message::Text(json!({ "type": "list" }).to_string().into()))
+        .await
+        .unwrap();
+    let raw_msg = timeout(Duration::from_secs(5), client.0.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = raw_msg.to_text().unwrap();
+    assert!(
+        text.len() > 400_000 && text.len() < 1024 * 1024,
+        "unexpected 512-room JSON payload length: {}",
+        text.len()
+    );
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed["type"], "rooms");
+    let listed = parsed["rooms"].as_array().unwrap();
+    assert_eq!(listed.len(), 512);
+    assert_eq!(listed[0]["name_hex"].as_str().unwrap().len(), 384);
+    assert_eq!(listed[511]["host_name_hex"].as_str().unwrap().len(), 384);
+
+    // 2) Exercise online_client FFI room-list query path with 1 MiB buffer (matching RelayOnline.cpp).
+    #[cfg(feature = "online-client")]
+    {
+        use std::ffi::CString;
+        let endpoint = CString::new(format!("http://{address}")).unwrap();
+        let input = crate::online_client::EndpointInput::test_local(endpoint.as_ptr());
+        let password = CString::new("server-secret").unwrap();
+        let query = unsafe {
+            crate::online_client::pvz_online_query_open(
+                &input,
+                password.as_ptr(),
+                true,
+                1, // Operation::Rooms
+            )
+        };
+        assert!(!query.is_null());
+        let mut out = vec![0u8; 1024 * 1024];
+        let mut written = 0isize;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            written = unsafe {
+                crate::online_client::pvz_online_query_poll(query, out.as_mut_ptr(), out.len())
+            };
+            if written != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        unsafe { crate::online_client::pvz_online_query_free(query) };
+        assert!(written > 400_000, "online_client FFI Rooms poll failed or truncated: written={written}");
+        let formatted = std::str::from_utf8(&out[..written as usize]).unwrap();
+        let mut lines = formatted.lines();
+        assert_eq!(lines.next(), Some("OK"));
+        let room_lines: Vec<&str> = lines.collect();
+        assert_eq!(room_lines.len(), 512);
+        assert!(room_lines[0].contains(&max_room_name_hex));
+        assert!(room_lines[511].contains(&max_host_name_hex));
+    }
+
+    service.abort();
+}
+
 #[path = "config_tests.rs"]
 mod config_tests;

@@ -39,7 +39,7 @@ fn default_true() -> bool {
     true
 }
 const MAX_ROOM_COUNT: usize = 512;
-const MAX_LIST_MESSAGE: usize = 512 * 1024;
+const MAX_LIST_MESSAGE: usize = 1024 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
 const MAX_HEALTH_BODY: usize = 4096;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
