@@ -94,6 +94,8 @@ impl Probe {
     }
 }
 
+const MAX_FRAME_MESSAGE: usize = 64 * 1024;
+
 fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
     if frame {
         if crate::sync_v2::is_v2_wire_packet(&data) {
@@ -114,7 +116,7 @@ fn enqueue(queue: &mut VecDeque<Vec<u8>>, frame: bool, data: Vec<u8>) -> bool {
 
 async fn run(link: &Link, address: Endpoint, frame: bool, bind: Vec<u8>) -> Option<()> {
     let (path, limit) = if frame {
-        ("/coop/frame", 64 * 1024)
+        ("/coop/frame", MAX_FRAME_MESSAGE)
     } else {
         ("/coop", coop::MAX_CONTROL)
     };
@@ -321,7 +323,7 @@ pub unsafe extern "C" fn pvz_coop_send(peer: *const Peer, data: *const u8, len: 
         return false;
     };
     let max = if peer.frame {
-        coop::MAX_FRAME
+        MAX_FRAME_MESSAGE
     } else {
         coop::MAX_CONTROL
     };
@@ -360,7 +362,7 @@ pub unsafe extern "C" fn pvz_coop_send(peer: *const Peer, data: *const u8, len: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pvz_coop_poll(peer: *const Peer, out: *mut u8, len: usize) -> usize {
+pub unsafe extern "C" fn pvz_coop_poll(peer: *const Peer, out: *mut u8, len: usize) -> isize {
     let Some(peer) = (unsafe { peer.as_ref() }) else {
         return 0;
     };
@@ -368,20 +370,56 @@ pub unsafe extern "C" fn pvz_coop_poll(peer: *const Peer, out: *mut u8, len: usi
         return 0;
     }
     let mut buffer = peer.link.buffer.lock().unwrap();
-    let Some(message) = buffer.incoming.front() else {
+    let Some(message) = buffer.incoming.pop_front() else {
         return 0;
     };
-    if message.len() > len {
-        return 0;
+    // Never leave a poisoned head blocking later catch-up frames.
+    if message.is_empty() || message.len() > MAX_FRAME_MESSAGE {
+        return -2;
     }
-    let message = buffer.incoming.pop_front().unwrap();
+    if message.len() > len {
+        return -1;
+    }
     unsafe { std::ptr::copy_nonoverlapping(message.as_ptr(), out, message.len()) };
-    message.len()
+    message.len() as isize
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn coop_poll_bundle_and_bad_heads() {
+        use crate::sync_v2::{self, CoopExtSection, SyncFramePayloadV2, MAX_BUNDLE_BYTES};
+        // Four valid frames, sized to fill exactly one 48 KiB bundle.
+        let frames: Vec<_> = (1..=4).map(|seq| {
+            let mut ext = CoopExtSection {
+                hotspots: vec![(3, 0x10001, 50, 90, 30); if seq <= 2 { 816 } else { 815 }],
+                ..Default::default()
+            };
+            if seq == 1 {
+                ext.p2_slots = vec![Default::default(); 2];
+                ext.tracks = Some([(60, 1), (120, 0)]);
+            }
+            let payload = SyncFramePayloadV2 { coop_ext: Some(ext), ..Default::default() };
+            sync_v2::encode_single_frame_raw(seq == 1, 0, 2, 1, seq, seq - 1, seq * 3, &payload).unwrap().into()
+        }).collect();
+        let bundles = sync_v2::pack_sync_bundles(&frames, MAX_BUNDLE_BYTES).unwrap();
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].len(), MAX_BUNDLE_BYTES);
+        let peer = Peer { link: Arc::default(), frame: true, task: tokio::spawn(async {}) };
+        let mut out = vec![0; MAX_FRAME_MESSAGE];
+        let mut poll = |len| unsafe { pvz_coop_poll(&peer, out.as_mut_ptr(), len) };
+        assert_eq!(poll(MAX_FRAME_MESSAGE), 0);
+        peer.link.buffer.lock().unwrap().incoming.extend([
+            vec![1; MAX_FRAME_MESSAGE + 1], vec![2; 4097], bundles[0].to_vec(),
+        ]);
+        assert_eq!(poll(MAX_FRAME_MESSAGE), -2);
+        assert_eq!(poll(4096), -1);
+        assert_eq!(poll(MAX_FRAME_MESSAGE), 48 * 1024);
+        assert_eq!(poll(MAX_FRAME_MESSAGE), 0);
+        assert_eq!(&out[..MAX_BUNDLE_BYTES], bundles[0].as_ref());
+    }
 
     #[test]
     fn blocked_writer_discards_only_expired_inputs() {

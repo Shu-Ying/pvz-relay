@@ -382,7 +382,7 @@ impl SyncNackV2 {
 /// Control frame: Viewer/2P -> Server cursor subscription / seat switch (12 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorSubV2 {
-    pub target_seat: u8, // 0 = unsubscribe, 1..=4 = seat 1..4 (or 0..=3 when using 0-based flag)
+    pub target_seat: u8, // 0 = unsubscribe, 1..=4 = room seat
     pub switch_gen: u8,
     pub have_epoch: u16,
     pub have_seq: u32,
@@ -427,6 +427,9 @@ impl CursorSubV2 {
             return Err(SyncDecodeError::UnsupportedVersion(ver));
         }
         let target_seat = (bytes[2] >> 4) & 0x0F;
+        if target_seat > 4 {
+            return Err(SyncDecodeError::InvalidHeader);
+        }
         Ok(Self {
             target_seat,
             switch_gen: bytes[3],
@@ -854,6 +857,9 @@ pub struct CoopExtSection {
     pub p1_cursor: CoopCursorState,
     pub p2_cursor: CoopCursorState,
     pub p2_slots: Vec<SeedSlotDelta>,
+    // action, full stable id, center x/y, radius
+    pub hotspots: Vec<(u8, u64, i16, i16, u16)>,
+    pub tracks: Option<[(u8, u8); 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1317,9 +1323,25 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&cur.x_q4.to_le_bytes());
             out.extend_from_slice(&cur.y_q4.to_le_bytes());
         }
-        out.push(ce.p2_slots.len() as u8);
+        let interactive = !ce.hotspots.is_empty() || ce.tracks.is_some();
+        out.push(ce.p2_slots.len() as u8 | if interactive { 0x80 } else { 0 });
         for s in &ce.p2_slots {
             write_slot(&mut out, s);
+        }
+        if interactive {
+            if ce.hotspots.len() > 1024 { return Err(SyncDecodeError::CountOutOfBounds); }
+            out.extend_from_slice(&(ce.hotspots.len() as u16).to_le_bytes());
+            for &(action, id, x, y, radius) in &ce.hotspots {
+                out.push(action);
+                out.extend_from_slice(&id.to_le_bytes());
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+                out.extend_from_slice(&radius.to_le_bytes());
+            }
+            out.push(u8::from(ce.tracks.is_some()));
+            if let Some(tracks) = ce.tracks {
+                for (position, owner) in tracks { out.extend([position, owner]); }
+            }
         }
     }
 
@@ -1701,7 +1723,8 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
         };
         let p1_cursor = read_cur(&mut r)?;
         let p2_cursor = read_cur(&mut r)?;
-        let n = usize::from(r.u8()?);
+        let flags = r.u8()?;
+        let n = usize::from(flags & 0x7f);
         if n > 12 {
             return Err(SyncDecodeError::CountOutOfBounds);
         }
@@ -1709,7 +1732,25 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
         for _ in 0..n {
             p2_slots.push(read_slot(&mut r)?);
         }
-        out.coop_ext = Some(CoopExtSection { butter_cd_ms, p1_cursor, p2_cursor, p2_slots });
+        let mut hotspots = Vec::new();
+        let mut tracks = None;
+        if flags & 0x80 != 0 {
+            let count = r.u16()?;
+            if count > 1024 { return Err(SyncDecodeError::CountOutOfBounds); }
+            for _ in 0..count {
+                hotspots.push((r.u8()?, r.i64()? as u64, r.i16()?, r.i16()?, r.u16()?));
+            }
+            match r.u8()? {
+                0 => {}
+                1 => {
+                    let pair = [(r.u8()?, r.u8()?), (r.u8()?, r.u8()?)];
+                    if pair.iter().any(|&(p, o)| p > 240 || o > 2) { return Err(SyncDecodeError::InvalidHeader); }
+                    tracks = Some(pair);
+                }
+                _ => return Err(SyncDecodeError::InvalidHeader),
+            }
+        }
+        out.coop_ext = Some(CoopExtSection { butter_cd_ms, p1_cursor, p2_cursor, p2_slots, hotspots, tracks });
     }
 
     if (section_mask & SEC_CUSTOM_SPRITES) != 0 {
@@ -2024,6 +2065,8 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
             sounds: vec![12, 34],
         }),
         coop_ext: Some(CoopExtSection {
+            hotspots: vec![],
+            tracks: None,
             butter_cd_ms: 8500,
             p1_cursor: CoopCursorState { tool_kind: 1, seed_type: 79, x_q4: 4400, y_q4: 3600 },
             p2_cursor: CoopCursorState { tool_kind: 3, seed_type: 255, x_q4: 7200, y_q4: 2400 },
@@ -2165,5 +2208,13 @@ mod tests {
         assert_eq!(ReqIframeV2::decode(&[b'R', b'I', 2, 4, 1, 0]).unwrap_err(), SyncDecodeError::InvalidHeader);
         assert_eq!(SyncNackV2::decode(&[b'R', b'N', 2, 0, 1]).unwrap_err(), SyncDecodeError::Truncated);
         assert_eq!(CursorSubV2::decode(&[b'R', b'C', 0x23, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap_err(), SyncDecodeError::UnsupportedVersion(3));
+    }
+}
+
+#[test]
+fn cursor_sub_target_domain() {
+    for target_seat in 0..=15 {
+        let sub = CursorSubV2 { target_seat, switch_gen: 3, have_epoch: 1, have_seq: 9, flags: 0 };
+        assert_eq!(CursorSubV2::decode(&sub.encode()).is_ok(), target_seat <= 4);
     }
 }

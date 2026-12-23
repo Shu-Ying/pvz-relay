@@ -178,7 +178,32 @@ struct CoopUdp {
     seen: Instant,
     upload: Upload,
     ingress: Bandwidth,
-    sending: Option<(crate::coop::Frame, usize)>,
+    cursor: ViewerSyncCursor,
+    pending: VecDeque<crate::sync_v2::WireBytes>,
+    download_seq: u32,
+    sending: Option<(CoopDownload, usize)>,
+}
+
+enum CoopDownload {
+    Legacy(crate::coop::Frame),
+    Sync(crate::sync_v2::WireBytes),
+}
+
+impl CoopUdp {
+    fn next_download(&mut self, cache: &RoomSyncV2Cache) -> Option<CoopDownload> {
+        if let Some(frame) = self.session.poll_frame() {
+            return Some(CoopDownload::Legacy(frame));
+        }
+        // Pull at most one bounded GOP, only when the previous group has drained.
+        let seat = self.session.seat();
+        if self.pending.is_empty() && self.cursor.target_seat == Some(seat as u8)
+            && let CursorDispatch::Send { packets, .. } = self.cursor.next_dispatch(
+                cache.seat(seat)?, false, MAX_BUNDLE_BYTES, |_| true)
+        {
+            self.pending.extend(packets);
+        }
+        self.pending.pop_front().map(CoopDownload::Sync)
+    }
 }
 
 pub(super) struct SpectateHub {
@@ -438,7 +463,15 @@ impl SpectateHub {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     let Some(session) = state.coop_hub.bind(&crate::game_config::hex(&token), Channel::Frame, now) else { return };
                     if session.role() == Role::Spectator { return; }
+                    let mut cursor = ViewerSyncCursor::new(ViewerTier::CoopPartner);
+                    if session.role() == Role::P2 {
+                        cursor.apply_cursor_sub(CursorSubV2 {
+                            target_seat: (session.seat() + 1) as u8, switch_gen: 1,
+                            have_epoch: 0, have_seq: 0, flags: 0,
+                        }, None);
+                    }
                     entry.insert(CoopUdp {
+                        cursor, pending: VecDeque::new(), download_seq: 0,
                         session, address, seen: now, upload: Upload::default(),
                         ingress: Bandwidth::new(now, INGRESS_BURST, INGRESS_RATE), sending: None,
                     })
@@ -453,11 +486,36 @@ impl SpectateHub {
                 }
             }
         } else if let Some(client) = self.coop.get_mut(&token)
-            && client.address == address && client.session.role() == Role::P1 && client.session.is_current()
+            && packet[0] == crate::spectate_wire::COOP_UPLOAD && client.address == address && client.session.is_current()
             && let Some(fragment) = fragment(packet, UPLOAD_FRAGMENT_OFFSET)
             && let Some(parts) = client.upload.receive(fragment, &mut client.ingress, now)
         {
-            client.session.send_frame(&parts.concat());
+            let bytes = parts.concat();
+            let seat = client.session.seat();
+            if is_v2_frame_magic(&bytes) {
+                if client.session.role() == Role::P1 {
+                    self.publish_v2(seat, bytes, now);
+                }
+            } else if is_v2_control_magic(&bytes) {
+                if client.session.role() != Role::P2 { return; }
+                let Some(cache) = self.sync_v2.seat(seat) else { return };
+                if let Ok(nack) = SyncNackV2::decode(&bytes) {
+                    if usize::from(nack.seat_index) != seat { return; }
+                    client.cursor.apply_nack(nack, cache);
+                } else if let Ok(sub) = CursorSubV2::decode(&bytes) {
+                    if sub.target_seat != 0 && usize::from(sub.target_seat) != seat + 1 { return; }
+                    client.cursor.apply_cursor_sub(sub, Some(cache));
+                } else if let Ok(req) = crate::sync_v2::ReqIframeV2::decode(&bytes) {
+                    if usize::from(req.seat_index) == seat {
+                        self.send_lan_v2_control(seat, &bytes, now);
+                    }
+                    return;
+                } else { return; }
+                client.pending.clear();
+                client.sending = None;
+            } else {
+                client.session.send_frame(&bytes);
+            }
         }
     }
 
@@ -467,19 +525,26 @@ impl SpectateHub {
         let count = self.coop.len();
         if count == 0 { return; }
         for (index, (token, client)) in self.coop.iter_mut().enumerate() {
-            if index == self.coop_cursor && client.sending.is_none() {
-                client.sending = client.session.poll_frame().map(|frame| (frame, 0));
+            if !client.session.is_current() { continue; }
+            if index == self.coop_cursor && client.sending.is_none()
+                && let Some(frame) = client.next_download(&self.sync_v2)
+            {
+                client.download_seq = client.download_seq.wrapping_add(1).max(1);
+                client.sending = Some((frame, 0));
             }
-            if client.sending.as_ref().is_some_and(|(frame, _)| !client.session.frame_current(frame)) {
+            if matches!(&client.sending, Some((CoopDownload::Legacy(frame), _)) if !client.session.frame_current(frame)) {
                 client.sending = None;
             }
             if let Some((frame, offset)) = &mut client.sending {
-                let frame = &frame.payload;
+                let frame: &[u8] = match frame {
+                    CoopDownload::Legacy(v) => &v.payload,
+                    CoopDownload::Sync(v) => v,
+                };
                 let length = (frame.len() - *offset).min(MAX_FRAGMENT);
                 let mut packet = Vec::with_capacity(UPLOAD_FRAGMENT_OFFSET + 6 + length);
                 packet.push(COOP_DOWNLOAD);
                 packet.extend(token);
-                packet.extend(&frame[16..20]);
+                packet.extend(client.download_seq.to_le_bytes());
                 packet.extend([(*offset / MAX_FRAGMENT) as u8, frame.len().div_ceil(MAX_FRAGMENT) as u8]);
                 packet.extend(&frame[*offset..*offset + length]);
                 *offset += length;
@@ -599,6 +664,13 @@ impl SpectateHub {
     }
 
     fn send_lan_v2_control(&mut self, seat_index: usize, bytes: &[u8], now: Instant) {
+        if let Some(host) = self.coop.values_mut().find(|peer|
+            peer.session.role() == crate::coop::Role::P1 && peer.session.seat() == seat_index && peer.session.is_current())
+        {
+            // RI must reach the active publisher even without a spectator socket.
+            host.pending.clear();
+            host.pending.push_back(wire_bytes_from_vec(bytes.to_vec()));
+        }
         let Some(target) = self.members.get(seat_index).and_then(Option::as_ref) else {
             return;
         };
@@ -627,7 +699,7 @@ impl SpectateHub {
                 self.enqueue_lan_v2_for_viewer(viewer_index, now);
             }
         } else if let Ok(sub) = CursorSubV2::decode(bytes) {
-            let new_seat = (sub.target_seat >= 1).then_some(sub.target_seat - 1);
+            let new_seat = sub.target_seat.checked_sub(1);
             let cache = new_seat.and_then(|s| self.sync_v2.seat(usize::from(s)));
             if let Some(viewer) = self.members[viewer_index].as_mut() {
                 viewer.v2_cursor.apply_cursor_sub(sub, cache);
@@ -844,4 +916,92 @@ fn partner_udp_watch_uses_other_primary_and_cancels_on_own_seat() {
     hub.command(&mut state, 2, ip, &["SPECTATE", "4", "1", "1", "2"], now).unwrap();
     assert!(!hub.demanded(2, now));
     assert!(hub.members[PARTNER_VIEWER_OFFSET].as_ref().unwrap().target.is_none());
+}
+
+#[test]
+fn lan_coop_intro_fragmented_anchor_and_nack_share_cache() {
+    use crate::coop::{Channel, Header, Kind, Phase as CoopPhase, Role};
+    use crate::spectate_wire::{COOP_HEARTBEAT, COOP_UPLOAD};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    state.update_coop(now);
+    let mut hub = SpectateHub::new();
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let socket = UdpSocket::bind((ip, 0)).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let addr = socket.local_addr().unwrap();
+    hub.command(&mut state, 3, ip, &["SPECTATE", "4", "1", "0", "1"], now).unwrap();
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", "1", "3", "1"], now).unwrap();
+    let mut heartbeat = vec![HEARTBEAT];
+    heartbeat.extend(hub.members[0].as_ref().unwrap().token);
+    hub.lan_sender(&heartbeat, addr, now);
+    let ticket = |actor, role, channel| state.coop_hub.issue(actor, 3, role, channel, state.match_id, now).unwrap();
+    let control = state.coop_hub.bind(&ticket(3, Role::P1, Channel::Control), Channel::Control, now).unwrap();
+    for (i, phase) in [CoopPhase::Loading, CoopPhase::Choosing, CoopPhase::Intro, CoopPhase::Playing].into_iter().enumerate() {
+        assert!(control.send_control(&Header {
+            kind: Kind::PhaseSync, phase, match_id: state.match_id, board_epoch: state.match_id,
+            round_revision: i as u32 + 1, conn_gen: control.generation, cmd_seq: 0,
+        }.write(&[])));
+    }
+    let mut bind = |actor, role| {
+        let key = u128::from_str_radix(&ticket(actor, role, Channel::Frame), 16).unwrap().to_be_bytes();
+        let mut beat = vec![COOP_HEARTBEAT];
+        beat.extend(key);
+        hub.receive_coop(&state, &beat, addr, now);
+        key
+    };
+    let host = bind(3, Role::P1);
+    let guest = bind(4, Role::P2);
+    let upload = |hub: &mut SpectateHub, token: [u8; 16], seq: u32, bytes: &[u8]| {
+        for (i, part) in bytes.chunks(MAX_FRAGMENT).enumerate().rev() {
+            let mut packet = vec![COOP_UPLOAD];
+            packet.extend(token);
+            packet.extend(seq.to_le_bytes());
+            packet.extend([i as u8, bytes.len().div_ceil(MAX_FRAGMENT) as u8]);
+            packet.extend(part);
+            hub.receive_coop(&state, &packet, addr, now);
+        }
+    };
+    let mut intro = state.match_id.to_le_bytes().repeat(2);
+    intro.extend(1u32.to_le_bytes());
+    intro.push(10);
+    upload(&mut hub, host, 1, &intro);
+    assert_eq!(&*hub.coop[&guest].session.poll_frame().unwrap().payload, intro);
+    let mut payload = crate::sync_v2::SyncFramePayloadV2::default();
+    payload.coop_ext = Some(crate::sync_v2::CoopExtSection {
+        hotspots: vec![(1, 0x12345678, 50, 30, 24); 96], tracks: Some([(60, 1), (120, 0)]), ..Default::default()
+    });
+    let wire = crate::sync_v2::encode_single_frame_raw(true, 0, 2, 1, 7, 0, 15, &payload).unwrap();
+    assert_eq!(crate::sync_v2::decode_single_frame(&wire).unwrap().1, payload);
+    assert!(wire.len() > MAX_FRAGMENT);
+    upload(&mut hub, host, 2, &wire);
+    assert_eq!(hub.members[0].as_ref().unwrap().v2_queue.front().unwrap().fragments.concat(), wire);
+    let guest_client = hub.coop.get_mut(&guest).unwrap();
+    assert!(matches!(guest_client.next_download(&hub.sync_v2), Some(CoopDownload::Sync(v)) if v.as_ref() == wire));
+    let nack = SyncNackV2 { seat_index: 2, epoch_id: 1, last_good_seq: 0 }.encode();
+    assert_eq!(nack.len(), 10);
+    upload(&mut hub, guest, 1, &nack);
+    assert!(hub.coop[&guest].cursor.needs_resync);
+    // Exercise download fragmentation too. The I-frame base_seq is zero in both directions.
+    for _ in 0..4 { hub.send_coop_fragments(); }
+    let mut buf = [0; MAX_DATAGRAM];
+    let mut received = Vec::new();
+    for _ in 0..4 {
+        let n = socket.recv(&mut buf).unwrap();
+        if buf[0] != crate::spectate_wire::COOP_DOWNLOAD { continue; }
+        assert_eq!(buf[1..UPLOAD_FRAGMENT_OFFSET], guest);
+        let part = fragment(&buf[..n], UPLOAD_FRAGMENT_OFFSET).unwrap();
+        assert_eq!(part.index, received.len() / MAX_FRAGMENT);
+        assert_ne!(part.sequence, 0);
+        received.extend_from_slice(part.payload);
+        if received.len() == wire.len() { break; }
+    }
+    assert_eq!(received, wire);
+    let sub = |target_seat| CursorSubV2 { target_seat, switch_gen: 2, have_epoch: 0, have_seq: 0, flags: 0 }.encode();
+    upload(&mut hub, guest, 2, &sub(1));
+    assert_eq!(hub.coop[&guest].cursor.target_seat, Some(2));
+    upload(&mut hub, guest, 3, &sub(0));
+    assert_eq!(hub.coop[&guest].cursor.target_seat, None);
+    let req = crate::sync_v2::ReqIframeV2 { seat_index: 2, expected_epoch: 1 }.encode();
+    upload(&mut hub, guest, 4, &req);
+    assert_eq!(hub.coop[&host].pending.front().unwrap().as_ref(), req);
 }

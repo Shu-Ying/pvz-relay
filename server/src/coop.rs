@@ -555,6 +555,7 @@ impl Session {
         self.endpoint.role
     }
 
+    /// Zero-based cache index. Hub::issue already converted the room seat.
     pub fn seat(&self) -> usize {
         self.endpoint.seat
     }

@@ -18,6 +18,16 @@ use crate::coop::{self, Channel, Role};
 use crate::sync_v2::{CursorSubV2, SyncNackV2, is_v2_control_magic, is_v2_frame_magic};
 use crate::sync_v2_cache::{CursorDispatch, ViewerSyncCursor, ViewerTier};
 
+fn partner_subscription(session: &coop::Session) -> CursorSubV2 {
+    CursorSubV2 {
+        target_seat: (session.seat() + 1) as u8,
+        switch_gen: 1,
+        have_epoch: 0,
+        have_seq: 0,
+        flags: 0,
+    }
+}
+
 const CONTROL_BURST: usize = 48;
 const CONTROL_WINDOW: Duration = Duration::from_millis(100);
 const MESSAGES_PER_SECOND: usize = 256;
@@ -44,15 +54,12 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     else {
         return;
     };
-    let coop_seat_idx = session.seat().saturating_sub(1);
+    let coop_seat_idx = session.seat();
     let mut v2_cursor = (channel == Channel::Frame && session.role() == Role::P2).then(|| {
         let mut c = ViewerSyncCursor::new(ViewerTier::CoopPartner);
         if let Some(hub) = &spectate_hub {
             let _ = hub.register_coop_v2_subscriber(coop_seat_idx, Instant::now());
-            hub.apply_coop_v2_cursor_sub(
-                CursorSubV2 { target_seat: (coop_seat_idx + 1) as u8, switch_gen: 1, have_epoch: 0, have_seq: 0, flags: 0 },
-                &mut c,
-            );
+            hub.apply_coop_v2_cursor_sub(partner_subscription(&session), &mut c);
         }
         c
     });
@@ -146,7 +153,9 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             if let (Some(hub), Some(cursor)) = (&spectate_hub, &mut v2_cursor) {
                                 if let Ok(nack) = SyncNackV2::decode(&bytes) {
                                     hub.apply_coop_v2_nack(coop_seat_idx, nack, cursor);
-                                } else if let Ok(sub) = CursorSubV2::decode(&bytes) {
+                                } else if let Ok(sub) = CursorSubV2::decode(&bytes)
+                                    && (sub.target_seat == 0 || usize::from(sub.target_seat) == coop_seat_idx + 1)
+                                {
                                     hub.apply_coop_v2_cursor_sub(sub, cursor);
                                 }
                             }
@@ -189,6 +198,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 } else if let Some(budget) = &mut budget {
                     if let (Some(hub), Some(cursor)) = (&spectate_hub, &mut v2_cursor)
+                        && cursor.target_seat == Some(coop_seat_idx as u8)
                         && let CursorDispatch::Send { packets, .. } = hub.poll_coop_v2(coop_seat_idx, cursor)
                     {
                         for pkt in packets {
@@ -259,4 +269,30 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     timeout(WRITE_TIMEOUT, socket.send(frame))
         .await
         .is_ok_and(|result| result.is_ok())
+}
+
+#[test]
+fn coop_nonfirst_seats_publish_and_subscribe() {
+    let now = Instant::now();
+    for seat in 2..=4 {
+        let hub = coop::Hub::default();
+        let mut seats = [coop::Seat::default(); 4];
+        seats[seat - 1] = coop::Seat { primary: Some(1), partner: Some(2), partner_id: Some(2) };
+        hub.update(7, seats, now);
+        let bind = |actor, role| {
+            let ticket = hub.issue(actor, seat, role, Channel::Frame, 7, now).unwrap();
+            hub.bind(&ticket, Channel::Frame, now).unwrap()
+        };
+        let host = bind(1, Role::P1);
+        let guest = bind(2, Role::P2);
+        let shared = super::spectate::Hub::new();
+        let wire = crate::sync_v2::encode_single_frame_raw(true, 0, (seat - 1) as u8, 1, 1, 0, 3, &Default::default()).unwrap();
+        shared.ingest_v2_shared(host.seat(), wire.clone().into(), now);
+        let mut cursor = ViewerSyncCursor::new(ViewerTier::CoopPartner);
+        shared.apply_coop_v2_cursor_sub(partner_subscription(&guest), &mut cursor);
+        assert_eq!(cursor.target_seat, Some((seat - 1) as u8));
+        assert!(matches!(shared.poll_coop_v2(0, &mut cursor), CursorDispatch::Idle));
+        assert!(matches!(shared.poll_coop_v2(guest.seat(), &mut cursor),
+            CursorDispatch::Send { packets, .. } if packets[0].as_ref() == wire));
+    }
 }
