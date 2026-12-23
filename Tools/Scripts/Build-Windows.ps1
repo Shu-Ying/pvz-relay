@@ -68,9 +68,14 @@ $vcpkgManifestInfo = Join-Path $vcpkgInstalledDir 'vcpkg\manifest-info.json'
 $vcpkgTripletDir = Join-Path $vcpkgInstalledDir $triplet
 $manifestInstall = 'ON'
 if (-not $ForceVcpkgInstall -and (Test-Path -LiteralPath $vcpkgManifestInfo -PathType Leaf) -and (Test-Path -LiteralPath $vcpkgTripletDir -PathType Container)) {
-    $vcpkgJsonTime = (Get-Item -LiteralPath (Join-Path $source 'vcpkg.json')).LastWriteTimeUtc
+    $vcpkgManifestTime = (Get-Item -LiteralPath (Join-Path $source 'vcpkg.json')).LastWriteTimeUtc
+    $vcpkgConfigPath = Join-Path $source 'vcpkg-configuration.json'
+    if (Test-Path -LiteralPath $vcpkgConfigPath -PathType Leaf) {
+        $vcpkgConfigTime = (Get-Item -LiteralPath $vcpkgConfigPath).LastWriteTimeUtc
+        if ($vcpkgConfigTime -gt $vcpkgManifestTime) { $vcpkgManifestTime = $vcpkgConfigTime }
+    }
     $installedTime = (Get-Item -LiteralPath $vcpkgManifestInfo).LastWriteTimeUtc
-    if ($installedTime -ge $vcpkgJsonTime) {
+    if ($installedTime -ge $vcpkgManifestTime) {
         $manifestInstall = 'OFF'
         Write-Host "Using existing vcpkg dependencies in $vcpkgInstalledDir (pass -ForceVcpkgInstall to reinstall)."
     }

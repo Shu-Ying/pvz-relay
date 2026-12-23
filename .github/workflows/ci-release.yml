@@ -42,7 +42,8 @@ jobs:
       - name: Build and verify Linux x64
         shell: bash
         run: |
-          cargo +stable build --manifest-path server/Cargo.toml --locked --release \
+          version=$(tr -d '\r' < VERSION)
+          PVZ_RELAY_RELEASE_VERSION="$version" cargo +stable build --manifest-path server/Cargo.toml --locked --release \
             --target x86_64-unknown-linux-gnu --features online-server --bin pvz-relay-server
           binary=server/target/x86_64-unknown-linux-gnu/release/pvz-relay-server
           export LC_ALL=C
@@ -99,12 +100,70 @@ jobs:
     name: Build Windows client
     needs: release-source
     runs-on: windows-2022
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      VCPKG_MAX_CONCURRENCY: '2'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.release-source.outputs.sha }}
           submodules: recursive
           persist-credentials: false
+      - name: Resolve MSVC toolset ID
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $tc = 'vs2022'
+          if ($vs) {
+            $verFile = Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+            if (Test-Path -LiteralPath $verFile -PathType Leaf) {
+              $tc = 'msvc-' + (Get-Content -LiteralPath $verFile -Raw).Trim()
+            }
+          }
+          "VCPKG_TC=$tc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-windows-x64-${{ env.VCPKG_TC }}-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-windows-x64-${{ env.VCPKG_TC }}-
+      - name: Install pinned vcpkg dependencies
+        shell: pwsh
+        run: |
+          $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg'
+          $vcpkgCache = Join-Path $env:RUNNER_TEMP 'vcpkg-cache'
+          New-Item -ItemType Directory -Path $vcpkgCache -Force | Out-Null
+          $baseline = (Get-Content -LiteralPath 'client/vcpkg-configuration.json' -Raw -Encoding UTF8 | ConvertFrom-Json).'default-registry'.baseline
+          git clone https://github.com/microsoft/vcpkg.git $vcpkgRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $vcpkgRoot checkout --detach $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binarySources = "clear;files,$vcpkgCache,readwrite"
+          $env:VCPKG_ROOT = $vcpkgRoot
+          $env:VCPKG_BINARY_SOURCES = $binarySources
+          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_BINARY_SOURCES=$binarySources" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $vcpkgExe = Join-Path $vcpkgRoot 'vcpkg.exe'
+          $manifestRoot = (Resolve-Path -LiteralPath 'client').Path
+          $installRoot = [IO.Path]::GetFullPath('build/windows/vcpkg_installed')
+          $maxAttempts = 3
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            Write-Host "Installing vcpkg dependencies (attempt $attempt/$maxAttempts)..."
+            & $vcpkgExe install --triplet x64-windows-static --vcpkg-root $vcpkgRoot --x-wait-for-lock `
+              "--x-manifest-root=$manifestRoot" "--x-install-root=$installRoot"
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq $maxAttempts) {
+              throw "vcpkg install failed after $maxAttempts attempts with exit code $LASTEXITCODE"
+            }
+            Write-Warning "vcpkg install attempt $attempt failed (exit code $LASTEXITCODE); retrying in 15s..."
+            Start-Sleep -Seconds 15
+          }
       - name: Build and stage
         shell: pwsh
         run: |
@@ -117,6 +176,12 @@ jobs:
           $stage = New-Item -ItemType Directory 'build/release-client'
           foreach ($name in @('pvz-portable.exe', 'pvz-relay-prototype.exe', 'game_config.json', 'mod_assets', 'assets')) {
             Copy-Item -LiteralPath "$output/$name" -Destination $stage.FullName -Recurse
+          }
+          foreach ($modImage in @('driftwood.png', 'driftwood_splinters.png')) {
+            $modPath = Join-Path $stage.FullName "mod_assets/images/$modImage"
+            if (-not (Test-Path -LiteralPath $modPath -PathType Leaf) -or (Get-Item -LiteralPath $modPath).Length -eq 0) {
+              throw "The Windows bare package is missing mod asset: mod_assets/images/$modImage"
+            }
           }
           $requiredBushAssets = @(
             'bush_cover.png', 'bush_cover_night.png',
@@ -131,7 +196,30 @@ jobs:
               throw "The Windows bare package is missing widescreen bush asset: assets/widescreen_bush/$bush"
             }
           }
-          foreach ($uiAsset in @('main_menu_relay_grave.png')) {
+          $requiredUiAssets = @(
+            'main_menu_relay_grave.png',
+            'draft_panel_frame.png',
+            'draft_stat_panel_ally.png',
+            'draft_stat_panel_zombie.png',
+            'plant_card_bg.png',
+            'hex_card_silver.png',
+            'hex_card_gold.png',
+            'hex_card_prismatic.png',
+            'hex_card_amplified.png',
+            'hex_card_pact.png',
+            'hex_pollution_tray.png',
+            'btn_refresh_normal.png',
+            'btn_refresh_amplified.png',
+            'btn_refresh_pact.png',
+            'hud_stage_clear_tomb.png', 'hud_tomb_tab.png',
+            'hud_tomb_dock.png',
+            'hud_tomb_capsule.png',
+            'hud_tomb_crest.png',
+            'hud_tomb_panel.png',
+            'hud_rush_medallion.png',
+            'fx_star_sparkle.png'
+          )
+          foreach ($uiAsset in $requiredUiAssets) {
             $uiPath = Join-Path $stage.FullName "assets/ui/$uiAsset"
             if (-not (Test-Path -LiteralPath $uiPath -PathType Leaf) -or (Get-Item -LiteralPath $uiPath).Length -eq 0) {
               throw "The Windows bare package is missing UI asset: assets/ui/$uiAsset"
@@ -153,6 +241,26 @@ jobs:
           }
           python -c "import shutil, sys; shutil.make_archive('dist/pvz-relay-windows-x64-bare', 'zip', sys.argv[1])" $stage.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Dump vcpkg failure logs
+        if: failure()
+        shell: pwsh
+        run: |
+          $manifestLog = 'build/windows/vcpkg-manifest-install.log'
+          if (Test-Path -LiteralPath $manifestLog -PathType Leaf) {
+            Write-Host "=== $manifestLog ==="
+            Get-Content -LiteralPath $manifestLog -Tail 200
+          }
+          if ($env:VCPKG_ROOT) {
+            $buildtrees = Join-Path $env:VCPKG_ROOT 'buildtrees'
+            if (Test-Path -LiteralPath $buildtrees -PathType Container) {
+              Get-ChildItem -LiteralPath $buildtrees -Filter '*.log' -Recurse -File |
+                Sort-Object LastWriteTimeUtc -Descending |
+                Select-Object -First 8 | ForEach-Object {
+                  Write-Host "=== $($_.FullName) ==="
+                  Get-Content -LiteralPath $_.FullName -Tail 120
+                }
+            }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: windows-release
@@ -182,6 +290,13 @@ jobs:
         with:
           packages: ''
       - uses: gradle/actions/setup-gradle@v6
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-android-arm64-ndk-30.0.16248370-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json', 'client/CMake/triplets/arm64-android.cmake') }}
+          restore-keys: |
+            vcpkg-android-arm64-ndk-30.0.16248370-
       - name: Install native build dependencies
         shell: bash
         run: |
@@ -189,6 +304,8 @@ jobs:
           rustup default stable
           sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;4.1.2'
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$RUNNER_TEMP/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
           git clone https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
           baseline=$(jq -er '."default-registry".baseline' client/vcpkg-configuration.json)
           git -C "$RUNNER_TEMP/vcpkg" checkout --detach "$baseline"
@@ -203,10 +320,19 @@ jobs:
           keytool -genkeypair -keystore "$PVZP_KEYSTORE_FILE" -storetype PKCS12 \
             -storepass "$PVZP_KEYSTORE_PASSWORD" -keypass "$PVZP_KEY_PASSWORD" \
             -alias "$PVZP_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=PVZ CI Bare APK'
-          (cd client/android && bash ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache \
-            --max-workers=2 -I ../../Tools/Scripts/Release-BareAndroid.init.gradle \
-            '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz' \
-            -PusePrebuiltLibs=false)
+          for attempt in 1 2; do
+            if (cd client/android && bash ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache \
+              --max-workers=2 -I ../../Tools/Scripts/Release-BareAndroid.init.gradle \
+              '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz' \
+              -PusePrebuiltLibs=false); then
+              break
+            fi
+            if [[ "$attempt" -eq 2 ]] || ! find client/android/app/.cxx -name 'vcpkg-manifest-install.log' -type f 2>/dev/null | grep -q .; then
+              exit 1
+            fi
+            echo "Android Gradle build failed during vcpkg install (attempt $attempt); retrying in 15s..." >&2
+            sleep 15
+          done
           mkdir dist
           apk=client/android/app/build/outputs/apk/release/app-release.apk
           entries=$(zipinfo -1 "$apk")
@@ -214,6 +340,12 @@ jobs:
             echo 'The Android bare APK contains game resources.' >&2
             exit 1
           fi
+          for mod_img in driftwood.png driftwood_splinters.png; do
+            if ! grep -Fxq "assets/mod_assets/images/$mod_img" <<< "$entries"; then
+              echo "The Android bare APK is missing mod asset: assets/mod_assets/images/$mod_img" >&2
+              exit 1
+            fi
+          done
           for bush in \
             bush_cover.png bush_cover_night.png \
             bush_base.png b3_1.png b3_2.png b3_3.png b3_4.png b3_5.png b3_6.png b3_7.png \
@@ -225,11 +357,48 @@ jobs:
               exit 1
             fi
           done
-          if ! grep -Fxq "assets/ui/main_menu_relay_grave.png" <<< "$entries"; then
-            echo "The Android bare APK is missing UI asset: assets/ui/main_menu_relay_grave.png" >&2
-            exit 1
-          fi
+          for ui_asset in \
+            main_menu_relay_grave.png \
+            draft_panel_frame.png \
+            draft_stat_panel_ally.png \
+            draft_stat_panel_zombie.png \
+            plant_card_bg.png \
+            hex_card_silver.png \
+            hex_card_gold.png \
+            hex_card_prismatic.png \
+            hex_card_amplified.png \
+            hex_card_pact.png \
+            hex_pollution_tray.png \
+            btn_refresh_normal.png \
+            btn_refresh_amplified.png \
+            btn_refresh_pact.png \
+            hud_stage_clear_tomb.png hud_tomb_tab.png \
+            hud_tomb_dock.png \
+            hud_tomb_capsule.png \
+            hud_tomb_crest.png \
+            hud_tomb_panel.png \
+            hud_rush_medallion.png \
+            fx_star_sparkle.png; do
+            if ! grep -Fxq "assets/ui/$ui_asset" <<< "$entries"; then
+              echo "The Android bare APK is missing UI asset: assets/ui/$ui_asset" >&2
+              exit 1
+            fi
+          done
           cp "$apk" dist/pvz-relay-android-arm64-v8a-bare.apk
+      - name: Dump vcpkg failure logs
+        if: failure()
+        shell: bash
+        run: |
+          while IFS= read -r log; do
+            echo "=== $log ==="
+            tail -n 200 "$log"
+          done < <(find client/android/app/.cxx -name 'vcpkg-manifest-install.log' -type f 2>/dev/null)
+          if [[ -n "${VCPKG_ROOT:-}" && -d "$VCPKG_ROOT/buildtrees" ]]; then
+            while IFS= read -r log; do
+              echo "=== $log ==="
+              tail -n 120 "$log"
+            done < <(find "$VCPKG_ROOT/buildtrees" -name '*.log' -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 8 | cut -d' ' -f2-)
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: android-release

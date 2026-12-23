@@ -162,7 +162,9 @@ def main() -> None:
     body = os.environ.get("ISSUE_BODY", "")
     author = os.environ.get("ISSUE_AUTHOR", "community").strip() or "community"
     upload_url = os.environ["EMOJI_UPLOAD_URL"].strip()
-    token = os.environ["EMOJI_UPLOAD_TOKEN"].strip()
+    token = os.environ.get("EMOJI_UPLOAD_TOKEN", "").strip()
+    if not token:
+        raise ValueError("未配置 EMOJI_UPLOAD_TOKEN")
 
     fields = parse_issue_form(body)
     emoji_id = fields.get("表情英文 ID", "").strip()
