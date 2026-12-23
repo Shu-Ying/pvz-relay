@@ -64,6 +64,41 @@ pub const PLANT_DIRTY_HEALTH: u8 = 1 << 1;
 pub const PLANT_DIRTY_ELEMENT: u8 = 1 << 2;
 pub const PLANT_DIRTY_ROLLING: u8 = 1 << 3;
 
+// Bit assignments shared with RelaySyncV2.h.
+pub const ZOMBIE_CHARMED: u16 = 1 << 0;
+pub const ZOMBIE_BLIND_BOX: u16 = 1 << 1;
+pub const ZOMBIE_IN_POOL: u16 = 1 << 2;
+pub const ZOMBIE_ENRAGED: u16 = 1 << 3;
+pub const ZOMBIE_CHILLED: u16 = 1 << 4;
+pub const ZOMBIE_BUTTERED: u16 = 1 << 5;
+pub const ZOMBIE_FROZEN: u16 = 1 << 6;
+pub const ZOMBIE_EATING: u16 = 1 << 7;
+pub const ZOMBIE_HEADLESS: u16 = 1 << 8;
+pub const ZOMBIE_ARMLESS: u16 = 1 << 9;
+pub const ZOMBIE_HAS_OBJECT: u16 = 1 << 10;
+pub const ZOMBIE_BLOWING_AWAY: u16 = 1 << 11;
+pub const ZOMBIE_SHOCKED: u16 = 1 << 12;
+pub const ZOMBIE_BARRIER: u16 = 1 << 13;
+pub const ZOMBIE_KNOCKBACK: u16 = 1 << 14;
+pub const ZOMBIE_SPECIAL_MOTION: u16 = 1 << 15;
+pub const PROJ_BIG: u16 = 1 << 0;
+pub const PROJ_FIRE: u16 = 1 << 1;
+pub const PROJ_BLUE_FIRE: u16 = 1 << 2;
+pub const PROJ_RICOCHET: u16 = 1 << 3;
+pub const PROJ_VARIANT: u16 = 1 << 4;
+pub const PROJ_RETURNING: u16 = 1 << 5;
+pub const PROJ_PORTAL: u16 = 1 << 6;
+pub const PROJ_GROUND: u16 = 1 << 7;
+pub const PROJ_TIDAL: u16 = 1 << 8;
+pub const PROJ_ALLOW_HOLD: u16 = 1 << 9;
+pub const WEATHER_NONE: u8 = 0;
+pub const WEATHER_SNOW: u8 = 1;
+pub const WEATHER_LIGHTNING: u8 = 2;
+pub const WEATHER_FOG: u8 = 4;
+pub const SPRITE_BOSS_POSE: u8 = 1;
+pub const SPRITE_GROUND: u8 = 2;
+pub const SPRITE_ABSOLUTE_FRAME: u8 = 4;
+
 pub const ZOMBIE_DIRTY_POS: u8 = 1 << 0;
 pub const ZOMBIE_DIRTY_HEALTH: u8 = 1 << 1;
 pub const ZOMBIE_DIRTY_ELEMENTS: u8 = 1 << 2;
@@ -586,7 +621,10 @@ pub struct EnvScoreData {
 pub struct EnvTerrainData {
     pub bg_type: u8,
     pub weather_kind: u8,
-    pub lightning_phase: u8,
+    pub dark_alpha: u8,
+    pub fog_left: u8,
+    pub fog_offset_q4: i16,
+    pub fog_alpha: [[u8; 7]; 9],
     pub ice_lanes: Vec<IceLaneEntry>,
 }
 
@@ -1039,11 +1077,18 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             }
             out.push(t.bg_type);
             out.push(t.weather_kind);
-            out.push(t.lightning_phase);
+            out.push(t.dark_alpha);
             out.push(t.ice_lanes.len() as u8);
             for lane in &t.ice_lanes {
                 out.push(lane.row);
                 out.extend_from_slice(&lane.min_x_q4.to_le_bytes());
+            }
+            if t.weather_kind & WEATHER_FOG != 0 {
+                out.push(t.fog_left);
+                out.extend_from_slice(&t.fog_offset_q4.to_le_bytes());
+                for column in &t.fog_alpha {
+                    out.extend_from_slice(column);
+                }
             }
         }
         if let Some(sl) = &env.slots {
@@ -1407,7 +1452,7 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
         if (sub_mask & ENV_SUB_TERRAIN) != 0 {
             let bg_type = r.u8()?;
             let weather_kind = r.u8()?;
-            let lightning_phase = r.u8()?;
+            let dark_alpha = r.u8()?;
             let count = usize::from(r.u8()?);
             if count > 6 {
                 return Err(SyncDecodeError::CountOutOfBounds);
@@ -1416,7 +1461,17 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             for _ in 0..count {
                 ice_lanes.push(IceLaneEntry { row: r.u8()?, min_x_q4: r.i16()? });
             }
-            env.terrain = Some(EnvTerrainData { bg_type, weather_kind, lightning_phase, ice_lanes });
+            let mut terrain = EnvTerrainData { bg_type, weather_kind, dark_alpha, ice_lanes, ..Default::default() };
+            if weather_kind & WEATHER_FOG != 0 {
+                terrain.fog_left = r.u8()?;
+                terrain.fog_offset_q4 = r.i16()?;
+                for column in &mut terrain.fog_alpha {
+                    for alpha in column {
+                        *alpha = r.u8()?;
+                    }
+                }
+            }
+            env.terrain = Some(terrain);
         }
         if (sub_mask & ENV_SUB_SLOTS) != 0 {
             let glove_cd_ms = r.u16()?;
@@ -1872,9 +1927,10 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
             }),
             terrain: Some(EnvTerrainData {
                 bg_type: 1,
-                weather_kind: 2,
-                lightning_phase: 1,
+                weather_kind: WEATHER_LIGHTNING,
+                dark_alpha: 1,
                 ice_lanes: vec![IceLaneEntry { row: 2, min_x_q4: 4800 }],
+                ..Default::default()
             }),
             slots: Some(EnvSlotsData {
                 glove_cd_ms: 4500,
@@ -1938,7 +1994,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 y_q4: 4_000,
                 vx_q8: -120,
                 altitude_q4: 0,
-                state_flags: 0x0041,
+                state_flags: ZOMBIE_CHARMED | ZOMBIE_FROZEN,
                 charm_owner_seat: 1,
                 helm_type: 2,
                 extra_helm_type: 1,
@@ -1970,7 +2026,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 slot1_type: 4,
                 slot1_bp: 5000,
                 death_mark_stacks: 3,
-                state_flags: 0x0045,
+                state_flags: ZOMBIE_CHARMED | ZOMBIE_FROZEN | ZOMBIE_IN_POOL,
                 track_changes: vec![TrackGroupChange { track_idx: 48, render_group: -1 }],
             }],
             removes: vec![ZombieRemove { zombie_id: 499, death_mode: 2 }],
@@ -2107,6 +2163,23 @@ mod tests {
             let _ = write!(s, "{b:02x}");
         }
         s
+    }
+
+    #[test]
+    fn weather_and_motion_wire_contract() {
+        let mut payload = golden_iframe_payload();
+        let terrain = payload.env_hud.as_mut().unwrap().terrain.as_mut().unwrap();
+        terrain.weather_kind = WEATHER_FOG | WEATHER_SNOW | WEATHER_LIGHTNING;
+        terrain.dark_alpha = 255;
+        terrain.fog_left = 4;
+        terrain.fog_offset_q4 = 123;
+        terrain.fog_alpha[8][6] = 231;
+        payload.zombies.as_mut().unwrap().spawns[0].state_flags =
+            ZOMBIE_SHOCKED | ZOMBIE_KNOCKBACK | ZOMBIE_SPECIAL_MOTION;
+        payload.proj_events.as_mut().unwrap().snapshots[0].visual_flags = PROJ_ALLOW_HOLD;
+        let raw = encode_payload(&payload).unwrap();
+        assert_eq!(decode_payload(payload.section_mask(), &raw).unwrap(), payload);
+        assert!(raw.windows(10).any(|s| s == [1, 7, 255, 1, 2, 192, 18, 4, 123, 0]));
     }
 
     #[test]
