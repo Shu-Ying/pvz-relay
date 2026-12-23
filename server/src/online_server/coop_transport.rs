@@ -34,6 +34,28 @@ const MESSAGES_PER_SECOND: usize = 256;
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 
+struct CoopV2Guard<'a> {
+    hub: Option<Arc<super::spectate::Hub>>,
+    session: &'a coop::Session,
+    seat: usize,
+    role: Role,
+    sub_token: Option<SubToken>,
+}
+
+impl Drop for CoopV2Guard<'_> {
+    fn drop(&mut self) {
+        if let Some(hub) = &self.hub {
+            if let Some(token) = self.sub_token.take() {
+                hub.unregister_coop_v2_subscriber(self.seat, token, Instant::now());
+            }
+            // Only clear publish state if this P1 session is still current (not superseded by a newer P1).
+            if self.role == Role::P1 && self.session.is_current() {
+                hub.clear_coop_publish_state(self.seat);
+            }
+        }
+    }
+}
+
 pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut socket: WebSocketStream<S>,
     rooms: &Rooms,
@@ -66,26 +88,9 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         }
         c
     });
-    struct CoopV2Guard {
-        hub: Option<Arc<super::spectate::Hub>>,
-        seat: usize,
-        role: Role,
-        sub_token: Option<SubToken>,
-    }
-    impl Drop for CoopV2Guard {
-        fn drop(&mut self) {
-            if let Some(hub) = &self.hub {
-                if let Some(token) = self.sub_token.take() {
-                    hub.unregister_coop_v2_subscriber(self.seat, token, Instant::now());
-                }
-                if self.role == Role::P1 {
-                    hub.clear_coop_publish_state(self.seat);
-                }
-            }
-        }
-    }
     let _v2_guard = CoopV2Guard {
         hub: spectate_hub.clone(),
+        session: &session,
         seat: coop_seat_idx,
         role: if channel == Channel::Frame { session.role() } else { Role::Spectator },
         sub_token: coop_sub_token,
@@ -445,4 +450,56 @@ fn coop_v2_enforces_pair_and_global_hard_limits_exempts_soft_limit_and_keeps_cau
     let CursorDispatch::Send { packets: p3, .. } = d3 else { panic!("expected causal frame 3 after refill"); };
     assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&p3[0]).unwrap().frame_seq, 3);
     assert_eq!(cursor.last_sent_seq, 3);
+}
+
+#[test]
+fn superseded_p1_coop_guard_drop_preserves_new_p1_anchor() {
+    let t0 = Instant::now();
+    let coop_hub = coop::Hub::default();
+    let mut seats = [coop::Seat::default(); 4];
+    seats[0] = coop::Seat { primary: Some(1), partner: Some(2), partner_id: Some(2) };
+    coop_hub.update(7, seats, t0);
+
+    let shared = Arc::new(super::spectate::Hub::new());
+    let (p2_tok, _) = shared.register_coop_v2_subscriber(0, t0).unwrap();
+
+    // P1 binds old connection G1, then reconnects with new connection G2 superseding G1.
+    let t_g1 = coop_hub.issue(1, 1, Role::P1, Channel::Frame, 7, t0).unwrap();
+    let g1 = coop_hub.bind(&t_g1, Channel::Frame, t0).unwrap();
+    let guard_g1 = CoopV2Guard {
+        hub: Some(Arc::clone(&shared)),
+        session: &g1,
+        seat: 0,
+        role: Role::P1,
+        sub_token: None,
+    };
+
+    let t_g2 = coop_hub.issue(1, 1, Role::P1, Channel::Frame, 7, t0 + Duration::from_millis(10)).unwrap();
+    let g2 = coop_hub.bind(&t_g2, Channel::Frame, t0 + Duration::from_millis(10)).unwrap();
+    assert!(!g1.is_current() && g2.is_current());
+    let guard_g2 = CoopV2Guard {
+        hub: Some(Arc::clone(&shared)),
+        session: &g2,
+        seat: 0,
+        role: Role::P1,
+        sub_token: None,
+    };
+
+    // G2 writes a fresh I-frame anchor into shared SeatSyncCache.
+    let iframe = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 0, 1, 1, 0, 100, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    shared.ingest_v2_shared_demanded(0, iframe.into(), t0 + Duration::from_millis(20));
+    assert!(shared.seat_has_anchor(0));
+
+    // Old G1 exits and drops its CoopV2Guard -> MUST NOT wipe G2's freshly cached anchor!
+    drop(guard_g1);
+    assert!(shared.seat_has_anchor(0), "superseded P1 guard drop must preserve active P1 anchor");
+
+    // Genuine disconnect of current G2 clears publish state while preserving live 2P subscription.
+    drop(guard_g2);
+    assert!(!shared.seat_has_anchor(0), "active P1 disconnect must clear publish state");
+    assert_eq!(shared.seat_subscriber_count(0), 1);
+    shared.unregister_coop_v2_subscriber(0, p2_tok, t0 + Duration::from_millis(30));
 }

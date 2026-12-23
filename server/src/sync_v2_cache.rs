@@ -132,6 +132,7 @@ pub struct SeatSyncCache {
     last_req_iframe_at: Option<Instant>,
     last_ingest_at: Option<Instant>,
     idle_since: Option<Instant>,
+    awaiting_natural_anchor_until: Option<Instant>,
     subscribers: BTreeSet<u64>,
     anon_subscribers: usize,
     next_sub_id: u64,
@@ -149,6 +150,7 @@ impl SeatSyncCache {
             last_req_iframe_at: None,
             last_ingest_at: None,
             idle_since: None,
+            awaiting_natural_anchor_until: None,
             subscribers: BTreeSet::new(),
             anon_subscribers: 0,
             next_sub_id: 1,
@@ -224,6 +226,7 @@ impl SeatSyncCache {
         self.chain_broken = false;
         self.last_ingest_at = None;
         self.idle_since = None;
+        self.awaiting_natural_anchor_until = None;
         self.epoch_id = 0;
         self.last_req_iframe_at = None;
     }
@@ -264,6 +267,7 @@ impl SeatSyncCache {
             self.anchor_iframe = Some(CachedSyncFrame { header, wire });
             self.delta_tail.clear();
             self.chain_broken = false;
+            self.awaiting_natural_anchor_until = None;
             self.last_ingest_at = Some(now);
             self.gop_generation = self.gop_generation.wrapping_add(1);
             return IngestResult::AcceptedIFrame;
@@ -282,6 +286,14 @@ impl SeatSyncCache {
             self.last_ingest_at = Some(now);
             IngestResult::AcceptedPFrame
         } else {
+            if self.anchor_iframe.is_none()
+                && let Some(until) = self.awaiting_natural_anchor_until
+            {
+                if now < until {
+                    return IngestResult::BrokenChain { req_iframe: None };
+                }
+                self.awaiting_natural_anchor_until = None;
+            }
             self.chain_broken = true;
             let expected_epoch = if self.epoch_id != 0 {
                 self.epoch_id
@@ -316,8 +328,12 @@ impl SeatSyncCache {
             .last_ingest_at
             .is_some_and(|ingest_at| now.saturating_duration_since(ingest_at) < STALE_WAKE_THRESHOLD);
         if !self.chain_broken && recent_ingest && (self.anchor_iframe.is_some() || was_short_idle) {
+            if self.anchor_iframe.is_none() {
+                self.awaiting_natural_anchor_until = Some(now + STALE_WAKE_THRESHOLD);
+            }
             return None;
         }
+        self.awaiting_natural_anchor_until = None;
         let expected_epoch = self.epoch_id;
         self.clear_frames();
         self.try_issue_req_iframe(expected_epoch, now)
@@ -345,6 +361,7 @@ impl SeatSyncCache {
         }
         if !self.has_subscribers() {
             self.idle_since = Some(now);
+            self.awaiting_natural_anchor_until = None;
             self.clear_frames();
         }
         true
@@ -372,6 +389,7 @@ impl SeatSyncCache {
         self.anon_subscribers -= 1;
         if !self.has_subscribers() {
             self.idle_since = Some(now);
+            self.awaiting_natural_anchor_until = None;
             self.clear_frames();
         }
     }
@@ -1260,6 +1278,62 @@ mod tests {
         let ri = wake_long.expect("long idle (>= 2.5s) must emit upstream RI");
         assert_eq!(ri.seat_index, 0);
         assert_eq!(ri.expected_epoch, 1);
+    }
+
+    #[test]
+    fn short_idle_reentry_suppresses_ri_on_orphan_pframes_until_timeout_or_natural_anchor() {
+        let t0 = Instant::now();
+        let mut cache = SeatSyncCache::new(0);
+        let (tok1, wake1) = cache.subscribe(t0);
+        assert!(wake1.is_some());
+        assert_eq!(cache.ingest_if_demanded(make_frame(0, 1, 1, 0, true, 64), t0 + Duration::from_millis(50)), IngestResult::AcceptedIFrame);
+        assert_eq!(cache.ingest_if_demanded(make_frame(0, 1, 2, 1, false, 32), t0 + Duration::from_millis(100)), IngestResult::AcceptedPFrame);
+
+        // Last subscriber leaves at t0 + 150ms, returns 1.0s later (< 2.5s short idle, > 500ms RI cooldown).
+        let t_leave = t0 + Duration::from_millis(150);
+        assert!(cache.unsubscribe(tok1, t_leave));
+        let t_reenter = t_leave + Duration::from_millis(1_000);
+        let (tok2, wake_short) = cache.subscribe(t_reenter);
+        assert!(wake_short.is_none());
+
+        // Subsequent natural P-frames arriving 50ms and 100ms after short re-entry must emit ZERO RI!
+        assert_eq!(
+            cache.ingest_if_demanded(make_frame(0, 1, 3, 2, false, 32), t_reenter + Duration::from_millis(50)),
+            IngestResult::BrokenChain { req_iframe: None }
+        );
+        assert_eq!(
+            cache.ingest_if_demanded(make_frame(0, 1, 4, 3, false, 32), t_reenter + Duration::from_millis(100)),
+            IngestResult::BrokenChain { req_iframe: None }
+        );
+
+        // Natural 2s GOP anchor arrives -> accepted and subsequent P-frames resume cleanly.
+        assert_eq!(
+            cache.ingest_if_demanded(make_frame(0, 1, 5, 0, true, 64), t_reenter + Duration::from_millis(200)),
+            IngestResult::AcceptedIFrame
+        );
+        assert_eq!(
+            cache.ingest_if_demanded(make_frame(0, 1, 6, 5, false, 32), t_reenter + Duration::from_millis(250)),
+            IngestResult::AcceptedPFrame
+        );
+
+        // If another short re-entry occurs and NO natural I-frame arrives for >= 2.5s, self-healing RI fires.
+        let t_leave2 = t_reenter + Duration::from_millis(300);
+        assert!(cache.unsubscribe(tok2, t_leave2));
+        let t_reenter2 = t_leave2 + Duration::from_millis(600);
+        let (_tok3, wake_short2) = cache.subscribe(t_reenter2);
+        assert!(wake_short2.is_none());
+        assert_eq!(
+            cache.ingest_if_demanded(make_frame(0, 1, 7, 6, false, 32), t_reenter2 + Duration::from_millis(50)),
+            IngestResult::BrokenChain { req_iframe: None }
+        );
+        let res_timeout = cache.ingest_if_demanded(
+            make_frame(0, 1, 8, 7, false, 32),
+            t_reenter2 + STALE_WAKE_THRESHOLD + Duration::from_millis(10),
+        );
+        assert!(
+            matches!(res_timeout, IngestResult::BrokenChain { req_iframe: Some(_) }),
+            "must self-heal with RI if no natural I-frame arrives within STALE_WAKE_THRESHOLD"
+        );
     }
 
     #[test]

@@ -458,6 +458,14 @@ impl Spectate {
         }
     }
 
+    fn pop_v2_control(&self, session: Session) -> Option<Bytes> {
+        let mut buffers = self.buffers.lock().unwrap();
+        if buffers.connected && self.desire.borrow().session == session {
+            return buffers.v2_control_upload.pop_front();
+        }
+        None
+    }
+
     async fn stream(&self, socket: &mut ServerSocket, session: Session) -> Result<(), Code> {
         let mut desire = self.desire.subscribe();
         let mut watched = Target::default();
@@ -469,6 +477,11 @@ impl Spectate {
         let mut probe = PingProbe::default();
         let mut read_deadline = Instant::now() + READ_IDLE_TIMEOUT;
         loop {
+            // Drain priority v2 control frames (e.g. RC with hot cursor) before JSON Watch
+            // so the server receives RC first and preserves hot delta resume.
+            while let Some(ctrl) = self.pop_v2_control(session) {
+                send_message(socket, Message::Binary(ctrl)).await?;
+            }
             let target = desire.borrow_and_update().target;
             if watched != target {
                 send(

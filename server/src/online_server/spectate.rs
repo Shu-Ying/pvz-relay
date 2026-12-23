@@ -1700,4 +1700,53 @@ mod tests {
         hub.ingest_v2_shared_demanded(0, Bytes::from(iframe), now + Duration::from_millis(40));
         assert!(!hub.seat_has_anchor(0), "zero-demand ingest_v2_shared_demanded must reject late RS");
     }
+
+    #[test]
+    fn rc_before_json_watch_preserves_hot_delta_resume_cursor() {
+        let now = Instant::now();
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        let mut players = [None; SEATS];
+        players[0] = Some(10);
+        players[1] = Some(20);
+        players[2] = Some(30);
+        hub.set_attendance(Attendance { match_id: 12, players });
+
+        let bind_session = |member_id, conn_id| {
+            let ticket = service.issue(Arc::clone(&hub), member_id, 12, now).unwrap();
+            Hub::bind(service.claim(&ticket, now).unwrap(), conn_id).unwrap()
+        };
+        let p2 = bind_session(20, 200);
+        let viewer = bind_session(30, 300);
+
+        // Seed seat 2 (index 1) cache with anchor seq=1 and P-frames seq=2..=4 while subscribed.
+        let (tok, _) = hub.register_coop_v2_subscriber(1, now).unwrap();
+        for (seq, base) in [(1u32, 0u32), (2, 1), (3, 2), (4, 3)] {
+            let wire = crate::sync_v2::encode_single_frame_raw(
+                base == 0, 0, 1, 1, seq, base, seq * 3, &crate::sync_v2::SyncFramePayloadV2::default(),
+            )
+            .unwrap();
+            p2.publish_v2(Bytes::from(wire), now + Duration::from_millis(u64::from(seq) * 30));
+        }
+
+        // Viewer commits debounced F8 switch: binary RC (with hot cursor seq=2) FIRST, then legacy JSON Watch SECOND.
+        assert!(viewer.handle_v2_cursor_sub(
+            CursorSubV2 { target_seat: 2, switch_gen: 2, have_epoch: 1, have_seq: 2, flags: 0 },
+            now + Duration::from_millis(200),
+        ));
+        assert!(viewer.watch_with_cursor(2, 2, 0, 0, 0, now + Duration::from_millis(201)));
+
+        // Must preserve hot-delta resume (is_full_gop == false, delivering only seq=3..=4, NOT full GOP seq=1..=4).
+        let CursorDispatch::Send { packets, is_full_gop, .. } = viewer.poll_v2(|_| true) else {
+            panic!("expected hot delta resume dispatch");
+        };
+        assert!(!is_full_gop, "JSON Watch after RC must preserve hot delta cursor without FullGopCatchup");
+        let subs = crate::sync_v2::unpack_sync_bundle(&packets[0]).unwrap();
+        let seqs: Vec<u32> = subs
+            .iter()
+            .map(|s| crate::sync_v2::RelaySyncHeaderV2::parse(s).unwrap().frame_seq)
+            .collect();
+        assert_eq!(seqs, vec![3, 4]);
+        hub.unregister_coop_v2_subscriber(1, tok, now + Duration::from_millis(210));
+    }
 }

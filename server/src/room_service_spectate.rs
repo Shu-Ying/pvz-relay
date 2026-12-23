@@ -407,9 +407,9 @@ impl SpectateHub {
                 v2_queue: VecDeque::new(),
             });
         }
-        let (prev_gen, prev_target, prev_v2_seat, prev_switch_gen) = {
+        let (prev_gen, prev_target, prev_switch_gen) = {
             let m = self.members[seat - 1].as_ref().unwrap();
-            (m.generation, m.target, m.v2_cursor.target_seat, m.last_switch_gen)
+            (m.generation, m.target, m.last_switch_gen)
         };
         // Idempotent 350 ms keepalive for the exact same generation and target without
         // explicit resync fields must ONLY refresh the lease — never reset the v2 cursor
@@ -424,25 +424,7 @@ impl SpectateHub {
             switch_gen != 0 && is_retrograde_switch_gen(prev_switch_gen, switch_gen);
         if !is_keepalive && !stale_switch {
             let new_v2_seat = target.map(|t| t.index as u8);
-            if prev_v2_seat != new_v2_seat
-                || (self.members[seat - 1].as_ref().unwrap().v2_sub.is_none()
-                    && new_v2_seat.is_some())
-            {
-                if let Some((old_idx, token)) = self.members[seat - 1].as_mut().unwrap().v2_sub.take()
-                    && let Some(c) = self.sync_v2.seat_mut(usize::from(old_idx))
-                {
-                    c.unsubscribe(token, now);
-                }
-                if let Some(new_idx) = new_v2_seat
-                    && let Some(c) = self.sync_v2.seat_mut(usize::from(new_idx))
-                {
-                    let (token, req) = c.subscribe(now);
-                    self.members[seat - 1].as_mut().unwrap().v2_sub = Some((new_idx, token));
-                    if let Some(req) = req {
-                        self.send_lan_v2_control(usize::from(new_idx), &req.encode(), now);
-                    }
-                }
-            }
+            self.rebind_viewer_v2_sub(seat - 1, new_v2_seat, now);
             let sub = CursorSubV2 {
                 target_seat: new_v2_seat.map_or(0, |idx| idx + 1),
                 switch_gen,
@@ -786,6 +768,33 @@ impl SpectateHub {
             .send(self.socket.as_ref(), &packet[..DOWNLOAD_HEADER + bytes.len()]);
     }
 
+    fn rebind_viewer_v2_sub(&mut self, viewer_index: usize, new_v2_seat: Option<u8>, now: Instant) {
+        let held_seat = self.members[viewer_index]
+            .as_ref()
+            .and_then(|m| m.v2_sub.map(|(idx, _)| idx));
+        if held_seat == new_v2_seat {
+            return;
+        }
+        if let Some((old_idx, token)) = self.members[viewer_index]
+            .as_mut()
+            .and_then(|m| m.v2_sub.take())
+            && let Some(c) = self.sync_v2.seat_mut(usize::from(old_idx))
+        {
+            c.unsubscribe(token, now);
+        }
+        if let Some(new_idx) = new_v2_seat
+            && let Some(c) = self.sync_v2.seat_mut(usize::from(new_idx))
+        {
+            let (token, req) = c.subscribe(now);
+            if let Some(m) = self.members[viewer_index].as_mut() {
+                m.v2_sub = Some((new_idx, token));
+            }
+            if let Some(req) = req {
+                self.send_lan_v2_control(usize::from(new_idx), &req.encode(), now);
+            }
+        }
+    }
+
     fn handle_lan_v2_control(&mut self, viewer_index: usize, bytes: &[u8], now: Instant) {
         if let Ok(nack) = SyncNackV2::decode(bytes) {
             if let Some(cache) = self.sync_v2.seat(usize::from(nack.seat_index))
@@ -810,6 +819,7 @@ impl SpectateHub {
                 ..sub
             };
             let cache = mapped.and_then(|s| self.sync_v2.seat(s));
+            let mut applied = false;
             if let Some(viewer) = self.members[viewer_index].as_mut() {
                 if !viewer.v2_cursor.try_apply_cursor_sub(normalized, cache) {
                     return;
@@ -818,8 +828,12 @@ impl SpectateHub {
                     viewer.last_switch_gen = sub.switch_gen;
                 }
                 viewer.v2_queue.clear();
+                applied = true;
             }
-            self.enqueue_lan_v2_for_viewer(viewer_index, now);
+            if applied {
+                self.rebind_viewer_v2_sub(viewer_index, mapped.map(|idx| idx as u8), now);
+                self.enqueue_lan_v2_for_viewer(viewer_index, now);
+            }
         }
     }
 
@@ -1206,4 +1220,73 @@ fn lan_keepalive_idempotent_pure_observer_nack_and_queue_overflow_cursor() {
     let viewer = hub.members[2].as_ref().unwrap();
     assert_eq!(viewer.v2_cursor.last_sent_seq, 2, "full queue must NOT advance cursor past unsent frame");
     assert!(viewer.v2_cursor.needs_resync, "full queue must set needs_resync to await next anchor");
+}
+
+#[test]
+fn lan_f8_udp_rc_before_tcp_spectate_rebinds_subscription_without_leak() {
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    // Admit a pure observer (connection 99 -> viewer index PLAYER_SEATS = 4) able to switch freely between seat 1 and seat 3.
+    state
+        .admit(
+            99,
+            crate::room_service::RoomAdmission::Watch {
+                profile: crate::room_service::MemberProfile {
+                    extensions: &[],
+                    key: "obs-99",
+                    identity: "obs-99",
+                    avatar: "0",
+                    name_hex: "4f",
+                },
+                password_hex: "-",
+            },
+            now,
+        )
+        .unwrap();
+
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let viewer_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let viewer_addr = viewer_sock.local_addr().unwrap();
+
+    let mut hub = SpectateHub::new();
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", "1", "0", "1"], now).unwrap();
+    hub.command(&mut state, 3, ip, &["SPECTATE", "4", "1", "0", "1"], now).unwrap();
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", "1", "1", "1", "0", "0", "1"], now).unwrap();
+
+    let viewer_idx = PLAYER_SEATS;
+    let viewer_token = hub.members[viewer_idx].as_ref().unwrap().token;
+    let mut hb = vec![HEARTBEAT];
+    hb.extend(viewer_token);
+    hub.lan_sender(&hb, viewer_addr, now);
+
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 0);
+
+    // Simulate F8 switch from seat 1 (index 0) -> seat 3 (index 2) where UDP RC arrives BEFORE TCP SPECTATE!
+    let rc_to_3 = CursorSubV2 { target_seat: 3, switch_gen: 2, have_epoch: 0, have_seq: 0, flags: 0 }.encode();
+    let mut upload_rc = vec![UPLOAD];
+    upload_rc.extend(viewer_token);
+    upload_rc.extend(1u32.to_le_bytes());
+    upload_rc.extend([0u8, 1u8]);
+    upload_rc.extend(&rc_to_3);
+    let t1 = now + Duration::from_millis(80);
+    hub.receive(viewer_idx, &upload_rc, t1);
+
+    // Immediately after UDP RC, old seat 0 must be unsubscribed and seat 2 must be subscribed (no leak / no window).
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 0, "old seat 0 must not leak after UDP RC");
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1, "new seat 2 must be subscribed after UDP RC");
+
+    // Subsequent TCP SPECTATE arrives 1ms later with same switch_gen=2 -> stays idempotently bound to seat 2.
+    let t2 = t1 + Duration::from_millis(1);
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", "1", "3", "2", "0", "0", "2"], t2).unwrap();
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 0);
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1);
+
+    // Seat 3 (index 2) publishes an I-frame -> MUST be accepted (not RejectedNoDemand) and queued for viewer!
+    let iframe_seat2 = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 2, 1, 1, 0, 100, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    hub.publish_v2(2, iframe_seat2, t2 + Duration::from_millis(5));
+    assert!(hub.sync_v2.seat(2).unwrap().has_anchor(), "seat 2 I-frame must be accepted after UDP-before-TCP switch");
+    assert!(!hub.members[viewer_idx].as_ref().unwrap().v2_queue.is_empty());
 }
