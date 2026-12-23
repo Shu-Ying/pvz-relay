@@ -1284,6 +1284,20 @@
       "percentPerLevel": 0,
       "sunDiscount": 25
     },
+    "flower-discount": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 15, "2": 25, "3": 40}},
+    "bonk-master": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 25,
+      "extraHealth": 200
+    },
+    "cattail-magic": {
+      "enabled": true,
+      "weight": 1,
+      "maxLevel": 1,
+      "percentPerLevel": 20
+    },
     "puff-night-raid": {
       "enabled": true,
       "weight": 1,

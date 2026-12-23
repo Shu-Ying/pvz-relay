@@ -489,7 +489,8 @@ impl RoomState {
         };
         let valid_quality = |id: &str, quality: u8| {
             match id {
-                "bottomless-pocket" => quality == 3,
+                "cattail-magic" => quality == 2,
+                "bottomless-pocket" | "bonk-master" => quality == 3,
                 "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
                 crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER
                 | crate::score_mode::HEX_SCORE_FRUGAL_REROLL => quality == 1,
@@ -749,7 +750,8 @@ impl RoomState {
                 && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
         };
         let valid_quality = |id: &str, quality: u8| match id {
-            "bottomless-pocket" => quality == 3,
+            "cattail-magic" => quality == 2,
+            "bottomless-pocket" | "bonk-master" => quality == 3,
             "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
             crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER
             | crate::score_mode::HEX_SCORE_FRUGAL_REROLL => quality == 1,

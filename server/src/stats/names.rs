@@ -2,7 +2,7 @@ pub fn key(id: &str, tier: &str) -> String {
     match id {
         "transmutation" => format!("transmute_{tier}"),
         "stats" | "production" | "haste" | "intensity" | "reserve" | "slot-machine"
-        | "double_magazine" => format!("{id}_{tier}"),
+        | "double_magazine" | "flower-discount" => format!("{id}_{tier}"),
         _ => id.to_owned(),
     }
 }
@@ -40,6 +40,9 @@ pub fn perk(id: &str) -> Option<(&'static str, &'static str)> {
         "repeater-staggered-volley" => ("repeater-staggered-volley", "错峰齐射"),
         "repeater-gatling-rehearsal" => ("repeater-gatling-rehearsal", "机枪预演"),
         "cherry-cheap-powder" => ("cherry-cheap-powder", "廉价火药"),
+        "cattail-magic" => ("cattail-magic", "神奇猫咪"),
+        "flower-discount" => ("flower-discount", "妙手开花"),
+        "bonk-master" => ("bonk-master", "功夫大师"),
         "puff-night-raid" => ("puff-night-raid", "夜间突袭"),
         "sun-shroom-colony-resonance" => ("sun-shroom-colony-resonance", "菌落共鸣"),
         "grave-buster-bone-conversion" => ("grave-buster-bone-conversion", "骸骨转化"),
