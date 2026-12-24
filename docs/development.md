@@ -25,13 +25,14 @@ Steam 游戏资源保存在 Git 忽略的 `local/`。构建、测试和实机操
 
 ## 客户端与房间服务
 
-每个出战席模拟一张草坪。独立席由本机模拟，合作席由 1P 模拟，2P 提交操作并接收画面。房间服务负责座位、波次、接力、重连和团队结果。
+每个出战席模拟一张草坪。独立席由本机模拟，合作席由 1P 模拟，2P 提交操作并接收画面。房间服务负责座位、波次、接力、重连、计分/契约状态机和团队结果。
 
-| 路径 | 进程与通道 | 参考 |
+| 路径 / 模块 | 进程、通道与核心实现 | 参考 |
 | --- | --- | --- |
-| Windows 局域网 | `pvz-relay-prototype.exe` 提供 UDP 发现、TCP 对局和独立观战通道 | [房间协议](../protocol/relay.md) |
-| Windows 与 Android 公网 | Rust 客户端连接 `pvz-relay-server`，通过 `/game` 管理房间与对局 | [部署与握手](hosted-online-deployment.md#公网协议) |
-| 合作与观战 | 公网合作使用 `/coop`、`/coop/frame`，观战使用 `/spectate` | [合作](coop-seat-protocol.md) · [观战](teammate-spectating.md) |
+| Windows 局域网 | `pvz-relay-prototype.exe` 提供 UDP 发现、TCP 对局（`ROOM_HANDSHAKE_VERSION = "44"`）与独立 UDP 观战/合作帧转发 | [房间协议](../protocol/relay.md) |
+| Windows 与 Android 公网 | Rust 客户端连接 `pvz-relay-server`，通过 `/game`（`VERSION = 42`）管理房间、云存档与对局，支持 `SYNC [known_rev]` / `SYNC_REV` / `SYNC_OK` 增量短路（一次性排空事件强制绕过短路并清空稳态缓存基线） | [部署与握手](hosted-online-deployment.md#公网协议) |
+| 战斗期统一同步（`RelaySync v2`） | 普通观战（`/spectate`）与合作 2P（`/coop/frame`）默认统一走单源 `RelaySync v2`（24B 明文 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧）：客户端 `RelaySyncV2` / `RelaySyncEncoderV2` / `RelaySyncReplicaV2` + 服务端 `server/src/sync_v2.rs` / `sync_v2_cache.rs`（2s GOP 零解压双级 QoS 扇出）；合作选卡开场保留 `CoopIntroVersion = 10` | [合作](coop-seat-protocol.md) · [观战](teammate-spectating.md) |
+| 客户端底层渲染与存档红线 | `GLInterface`（`client/src/SexyAppFramework/graphics/GLInterface.cpp`）采用 16 位静态 EBO（`GL_ELEMENT_ARRAY_BUFFER` + `GL_UNSIGNED_SHORT`）在 `GfxEnd` 对状态一致相邻命令保序合批，并配合 `GpuAtlasPool` 2px 边缘延展图集；`Reanimator`（`client/src/PvzpLib/Reanimator.cpp`）维护 `ReanimFrameCache` 跨帧渲染分组目录与 128 槽 L1d 变换缓存；`SaveGame.cpp` 保留自 `Board::mPaused` 起的连续尾块序列化（严禁在 `mPaused` 后新增成员），9 实体 `sizeof` 静态断言基线见 `client/tests/RelaySyncV2Tests.cpp`（`Board=93952`、`Plant=832`、`Zombie=1136`、`Projectile=616`、`Coin=248`、`GridItem=256`、`LawnMower=80`、`Reanimation=176`、`ReanimatorTrackInstance=112`） | [RelaySyncV2Tests.cpp](../client/tests/RelaySyncV2Tests.cpp) |
 
 ## 扩展海克斯
 
@@ -58,15 +59,26 @@ constexpr SeedType PeaFamily[] = {SEED_PEASHOOTER, SEED_SNOWPEA, SEED_REPEATER};
 
 - 初次抽取和付费刷新共用品质与资格筛选。专属要求持有对应卡，家族要求持有任一成员。达到选取上限的词条退出候选。战斗中按实际植物匹配效果，模仿者的卡片冷却与变身后的战斗属性按复制目标计算。
 - `RelayPerkState` 将词条与星级效果交给 `AttributeResolution` 结算。卡槽冷却逐项按剩余比例相乘，最低为基础冷却的 25%。火炬转换保留发射植物的来源。 [统一结算实现](../client/src/Lawn/System/AttributeResolution.h) · [植物星级](plant-star-system.md)
-- 新机制在对应的战斗结算入口读取海克斯状态。现有词条均沿用稳定 ID，五项通用词条可以跨品质出现，「双发快射」和「混元动力」归金色。已有 `starRequirements` 资格筛选继续沿用，当前七项均未设置星级门槛。
+- 新机制在对应的战斗结算入口读取海克斯状态。当前 `RelayPerks.cpp` 已注册 **61 条**海克斯词条（含跨品质通用、植物专属、家族、计分专属等），全部沿用稳定 ID。已有 `starRequirements` 资格筛选继续沿用，其中 `wallnut-self-repair`（坚果墙自愈护甲）配置了坚果墙 3 星门槛，其余词条暂未设置星级门槛。
+- 新增、修改或移除任何热更新游戏数值时，必须逐字节同步更新 [server/game_config.json](../server/game_config.json) 与 [server/game_config.example.json](../server/game_config.example.json)，并在交付前执行静态核对（C++ 改动用 MSVC `cl /Zs`、仓库执行 `git diff --check` 及中英文键与字形静态检查）。
 
-## Windows 构建
+## Windows 构建与测试入口
 
 构建脚本支持 Visual Studio 2022 和 2026，使用对应的 MSVC x64、CMake 和 vcpkg。已有 `build/windows/CMakeCache.txt` 时沿用其中的生成器，新目录优先使用已安装的 VS2026。缓存来自当前不可用的生成器时，先将旧的 `build/windows/` 目录移到别处，再重新运行脚本。使用独立安装的 vcpkg 时，将 `VCPKG_ROOT` 指向该安装目录。
 
-从仓库根目录执行 `.\Tools\Scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中包含 `pvz-portable.exe` 和 `pvz-relay-prototype.exe`。启动步骤见[编译、环境搭建与发布指南](building.md#windows-编译与启动)。
+`client/CMakeLists.txt` 现行默认构建开关为 **`PVZ_ENABLE_LTO=ON`**（Windows MSVC Release 仅对 C/CXX 启用 `/GL` + 链接 `/LTCG;/INCREMENTAL:NO` 以兼容 Rust `+crt-static`；Android Release 启用 `-flto=thin`）与 **`PVZ_PERF_PROBE=OFF`**，严禁随意更改默认值或污染全局 `server/Cargo.toml`。
 
-Release 同时构建独立公网服务端，Cargo 产物位于 `server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe`。需要部署或联调公网 Windows 与 Android 客户端时，使用[公网托管服务部署与验收](hosted-online-deployment.md)。
+从仓库根目录执行 `.\Tools\Scripts\Build-Windows.ps1` 后，可在 `build/windows/` 找到生成的 Visual Studio 解决方案。默认 Release 目录 `build/windows/Release/` 中统一输出 `pvz-portable.exe`、`pvz-relay-prototype.exe`、`pvz-relay-server.exe` 与 `game_config.json`。启动步骤见[编译、环境搭建与发布指南](building.md#windows-编译与启动)。
+
+Release 同时构建独立公网服务端，Cargo 产物亦位于 `server/target/x86_64-pc-windows-msvc/release/pvz-relay-server.exe`。需要部署或联调公网 Windows 与 Android 客户端时，使用[公网托管服务部署与验收](hosted-online-deployment.md)。
+
+### 现行独立测试入口（由用户或按显式指令运行）
+
+- **Rust 服务端与协议全量单测**：`cargo +stable test --manifest-path server/Cargo.toml --locked --all-features`
+- **C++ 客户端独立回归测试（`client/tests/`）**：
+  - `RelaySyncV2Tests.cpp`（配套脚本 `Run-RelaySyncV2Tests.ps1`，含 9 实体 `sizeof` 静态断言与 SyncV2 端到端回归）
+  - `PlantElementsTests.cpp`、`ChatEditorTests.cpp`、`RelayCoinRulesTests.cpp`、`RelayScoreSunTests.cpp`（配套 `Run-RelayScoreSunTests.ps1`）、`AugmentTestSandboxTests.cpp`、`CloudSaveTests.cpp`、`DraftUiTests.cpp`、`RelayHudUpdateTests.cpp`、`SpectatorFrameTests.cpp`、`ExplorerZombieTests.cpp`、`LightningReedTests.cpp`
+  - 独立规则校验脚本：`BalanceStarTests.py`、`BonkChoyTests.py`、`PortalCompatTests.py`、`SunCritTests.py`
 
 ## 运行 Rust 接力原型
 

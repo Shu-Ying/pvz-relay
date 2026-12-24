@@ -60,8 +60,8 @@
 - 阳光菇消耗 25 阳光，全天候活动，载入旧关卡时会唤醒原先睡眠的植株。基础产阳周期为 2800 游戏刻（28 秒），一星的 +10% 产速通过 `RelayPlantInterval` 结算，约为 2545 刻。
 - 阳光菇二星成长时间 -20%：幼年 12000 刻经 `ResolveReducedDuration` 缩减乘区结算（`MIN_GROW_TIME_RATIO = 0.25` 保底），与后续成长加速类词条按叠乘/急速合并，严禁直接加算归零。三星成熟绽放：大形态单次产阳基础值由 25 提升至配置表 `matureSunValue = 30`（幼年仍 15），以**单颗阳光球、单次产阳事件**结算（`AddCoin` 写入 `sunValue`，视觉放大 1.08x）；由小变大成长完成瞬间立即触发一次完整标准产阳事件（按大形态 30 结算，走 `TriggerProductionEvent` 统一入口，正常联动产阳类效果），并立刻将自然产阳倒计时重置为完整周期 `RelayPlantInterval(mLaunchRate)`，防止与即将到点的常规产阳连爆。瞬发严格绑定成长完成事件（受 0.25 最小成长比例保底），种下时不瞬发，无铲除刷阳漏洞。 [成长与产阳](../client/src/Lawn/Plant.cpp) · [阳光面额](../client/src/Lawn/Coin.cpp)
 - 大喷菇基础调整：阳光消耗 75→100（定义表 `mSeedCost`，曾按旧规范调至 125 后回调）；已从 `IsNocturnal` 移除，全天候不睡眠（中文图鉴描述经 `FUME_SHROOM_DESCRIPTION` 覆盖去掉「白天要睡觉」）；射程维持原版 4 格、卡槽冷却维持 7.5s。一星攻速 +10% 走现有 `RelayPlantInterval` 同乘区加算。
-- 大喷菇二星尸潮增压：`DoRowAreaDamage` 先遍历统计有效判定区目标数 `hitCount`，≥2 时再对本次喷射所有命中目标统一附加配置表 `crowdDamagePercent = 15` 的同乘区加算（经 `RelayPlantDamage` 的 `theExtraPercent` 注入），避免遍历中首只僵尸漏吃加成。忧郁菇共用该函数但无星级线，不受影响。
-- 大喷菇三星孢子酸蚀：喷射命中后为目标本体刷新 `int mCorrodedTimer = 300`（3s，不叠加仅刷新，随帧递减；无视二类防具直接挂本体）。时序严格为「结算前读取酸蚀状态 → 结算伤害 → 刷新计时」，首喷不自我触发。目标酸蚀期间受到**任意植物攻击**时，按本次攻击首层有效承伤部位注入攻击方同乘区加算池（严禁独立乘区）：完整二类防具未被穿透（非 BYPASS/HITS_BOTH）或一类防具承伤 → `corrodeBonusPercent + corrodeArmorExtraPercent`（15+10=25%）；直击本体（含穿透二类防具后无一类防具）→ 15%。防具击碎后的溢出伤害按原版传导，不中途折算。注入点覆盖 `RelayPlantDamage`（窝瓜/樱桃/土豆/辣椒/寒冰菇/坚果破甲冲击波/保龄球等，`KillAllZombiesInRadius` 已改为逐目标结算）、`RelayProjectileDamage`（直击与溅射均生效）与寒冰菇 `HitIceTrap`（酸蚀注入施放者的同乘区加算池）。僵尸来源伤害（小丑爆炸、僵尸豌豆、投篮）来源为 `SEED_NONE`，不吃酸蚀加成。喷射与酸蚀均不携带火焰标签，不解除减速/冰冻；与融化共存时按 `base * (1 + sum + 0.15/0.25) * 3.5` 结算。视觉仅 periodic 紫色孢子粒子提示，无额外血条。酸蚀计时不随 relay 僵尸转移同步（BREACH 协议字段数固定）。 [酸蚀判定](../client/src/Lawn/Board.cpp) · [喷射结算](../client/src/Lawn/Plant.cpp)
+- 大喷菇二星尸潮增压：`DoRowAreaDamage` 先遍历统计有效判定区目标数 `hitCount`，≥2 时再对本次喷射所有命中目标统一附加配置表 `crowdDamagePercent = 15` 的同乘区加算（经 `RelayPlantDamage` 的 `theExtraPercent` 注入），避免遍历中首只僵尸漏吃加成。忧郁菇共用该函数但不触发大喷菇二星尸潮增压，不受影响。
+- 大喷菇三星孢子酸蚀：喷射命中后为目标本体刷新 `int mCorrodedTimer = 300`（3s，不叠加仅刷新，随帧递减；无视二类防具直接挂本体）。时序严格为「结算前读取酸蚀状态 → 结算伤害 → 刷新计时」，首喷不自我触发。目标酸蚀期间受到**任意植物攻击**时，按本次攻击首层有效承伤部位注入攻击方同乘区加算池（严禁独立乘区）：完整二类防具未被穿透（非 BYPASS/HITS_BOTH）或一类防具承伤 → `corrodeBonusPercent + corrodeArmorExtraPercent`（15+10=25%）；直击本体（含穿透二类防具后无一类防具）→ 15%。防具击碎后的溢出伤害按原版传导，不中途折算。注入点覆盖 `RelayPlantDamage`（窝瓜/樱桃/土豆/辣椒/寒冰菇/坚果破甲冲击波/保龄球等，`KillAllZombiesInRadius` 已改为逐目标结算）、`RelayProjectileDamage`（直击与溅射均生效）与寒冰菇 `HitIceTrap`（酸蚀注入施放者的同乘区加算池）。僵尸来源伤害（小丑爆炸、僵尸豌豆、投篮）来源为 `SEED_NONE`，不吃酸蚀加成。喷射与酸蚀均不携带火焰标签，不解除减速/冰冻；与融化共存时按 `base * (1 + sum + 0.15/0.25) * 3.5` 结算。视觉仅 periodic 紫色孢子粒子提示，无额外血条。酸蚀计时已随 `BREACH`/`ZOMBIE` 的 `ELEMENT` 扩展字段 `corrosion_ticks` 跨座同步（见 [protocol/relay.md](../protocol/relay.md)）。 [酸蚀判定](../client/src/Lawn/Board.cpp) · [喷射结算](../client/src/Lawn/Plant.cpp)
 - 墓碑吞噬者基础维持原版（75 阳光、7.5s 冷却、400 刻基础吞噬耗时）。一星吞噬速度 +25% 复用大嘴花咀嚼先例：耗时经 `RelayPlantInterval(400)` 进入攻速/咀嚼同乘区加算池（400/1.25=320 刻），与攻速类海克斯加法叠加；下沉动画曲线起点改用实际结算耗时 `mGraveBusterDuration`（`elapsed/finalDuration` 映射），加速后墓碑不会提前消失而吞噬者空嚼。二星 400 护甲复用全局植物护甲（`initialArmor`，溢出免疫、巨人砸击扣 1000、载具破甲后退、爆炸抵挡一次），无专属破甲反伤/击退。三星破墓产阳：吞噬自然完成、墓碑销毁瞬间走 `TriggerProductionEvent` 统一产阳入口产出**单颗** `sunValue = graveSunValue = 50` 阳光（正常联动产阳类效果），无范围伤害或地块增益；完成自我移除直接 `Die()`，严禁经 `BreakArmor` 路径误派发 `OnArmorBroken`。中途打断（被啃死/移除/铲除）不到达完成分支，不计统计也不产阳。 [吞噬状态机](../client/src/Lawn/Plant.cpp)
 - 魅惑菇基础调整：维持 75 阳光与 30s 冷却；已从 `IsNocturnal` 移除，全天候不睡眠（中文图鉴描述经 `HYPNO_SHROOM_DESCRIPTION` 覆盖去掉「白天要睡觉」）。一星冷却 -15% 走现有 `RelaySeedCooldown` 叠乘缩减乘区（0.25 保底，30s→25.5s）。
 - 魅惑菇二星狂热魅惑：吃菇魅惑瞬间按同乘区公式重算 `mBodyMaxHealth`（+50%）并回满 `mBodyHealth`，**严禁触碰一类/二类防具耐久或类型字段**；啃咬伤害（`EatZombie`）按快照 `mHypnoDamagePercent`（+25%）注入攻击方同乘区加算池，可与后续友军/召唤增幅海克斯加算。魅惑时快照记录 `mHypnoOwnerPlayerId`（联机座位）与当时星级数值，供亡语传染复用。
@@ -114,18 +114,20 @@
 
 模仿者在累计成功变身 100、400、1500 次时升星。一星卡槽冷却缩短 12%，与被模仿植物的冷却缩减叠乘。二星将基础变身时间从 3.2 秒缩短至 2.4 秒，读条期遭敌方击毁时返还实付阳光的 50%，向下取整到 5 的倍数。三星复制体的伤害、攻速和生产速度、最大本体生命各增加 10%，均与相应加成同池相加。固定护甲使用被模仿植物的原有星级数值。
 
+> **全量植物门槛校对说明**：上表 37 株经典植物的 1–3 星阈值均与 [game_config.json](../server/game_config.json) `plant_stars` 一致。现行 `game_config.json` 已共配置 **52 株植物**的星级线，除上表外还涵盖窝瓜、睡莲、机枪射手、双子向日葵、忧郁菇、香蒲、冰瓜、地刺王、玉米加农炮，以及全部 6 株外置扩展植物（例如：原始向日葵 `300,000 / 2,000,000 / 30,000,000`；回旋镖/原始豌豆/菜问 `1,000 / 5,000 / 25,000`；闪电芦苇 `1,500 / 7,500 / 35,000`；冰山莴苣 `80 / 320 / 1,200`；玉米加农炮 `2,000 / 10,000 / 45,000`）。完整数值以 [game_config.json](../server/game_config.json) 与 [PlantStars.cpp](../client/src/Lawn/System/PlantStars.cpp) 为唯一真相源。
+
 ## 结算与候选资格
 
 `Board::ActivePlantStarEffects` 按档案进度取得当前奖励，`RelayPerkState` 汇集词条与星级数值，再交给 `AttributeResolution` 计算。开关型效果在对应事件处理处读取。 [全局数值增益结算规范](attribute-resolution.md) · [属性结算实现](../client/src/Lawn/System/AttributeResolution.h)
 
-增益候选已接入 `starRequirements` 筛选。一条增益声明多个门槛时必须全部达到，且仍需满足持卡和等级上限要求。目前表中的七条词条都未配置星级门槛。 [词条定义与筛选](../client/src/Lawn/System/RelayPerks.cpp)
+增益候选已接入 `starRequirements` 筛选。一条增益声明多个门槛时必须全部达到，且仍需满足持卡和等级上限要求。当前 [RelayPerks.cpp](../client/src/Lawn/System/RelayPerks.cpp) 共注册 **61 条**海克斯词条，其中坚果墙专属金色词条 `wallnut-self-repair`（自愈护甲）配置了 `WallnutArmorRequirement`（要求坚果墙达到 3 星），其余词条暂未配置星级门槛。 [词条定义与筛选](../client/src/Lawn/System/RelayPerks.cpp)
 
 ## 图鉴与存档
 
 - 选中已配置星级线的植物，在图鉴点「星级效果 / Star Effects」查看当前星级、累计值、下一档目标及各档奖励。
 - 进度按档案 ID 写入存档目录的 `userdata/relay-stars-<profileId>.json`。`counters` 保存真实累计值，以植物和统计项为键。房间服务不接收进度文件。
 - PC 在图鉴输入 `↑ ↓ ↑ ↓ ← → ← → B A B A`，Android 在植物图鉴页长按顶部标题 10 秒，两者都切换满星模式。首次开启前将真实进度快照写入 `.pre-max-stars.bak`，主档记录 `max_stars_enabled: true`。再次触发写入 `false`，星级重新按真实累计值计算。开启期间正常获得的进度也继续累计。
-- 新写入的星级档使用 schema 3，并兼容读取 schema 1 和 2。回退旧客户端时使用升级前备份的整个 `userdata/`。 [客户端回退](release.md#客户端备份与回退)
+- 无合作批次凭据时星级档写入 **schema 3**；合作 2P 通过 `PlantStarSave::ApplyCoopBatch` 写入合作统计批次及防重放凭据后自动升级为 **schema 4**（`kSchemaVersion = 4`），读取路径兼容 **schema 1–4**（与 [合作与观战席协议](coop-seat-protocol.md#phase-2-玩法) 一致）。回退旧客户端时使用升级前备份的整个 `userdata/`。 [客户端回退](release.md#客户端备份与回退)
 - 进度在波次推进及关卡结束、退出等检查点保存。保存时原子替换文件，并保留上一份有效主档为 `.bak`。主档缺失或损坏时尝试从有效备份恢复。读取遇到不支持的新版本或 I/O 错误时保护现有文件。 [存储实现](../client/src/Lawn/System/PlantStarSave.cpp) · [档案保存入口](../client/src/LawnApp.cpp)
 
 ## 用户验证

@@ -1,6 +1,6 @@
 # 座位、经验与波次生成
 
-选卡、地形和特殊玩法见[关卡设计](level-design.md)。合作双方占一个出战席，观战席不参与计算。
+选卡、地形、海克斯与特殊玩法见[关卡设计](level-design.md)。第 1–4 章默认描述**竞速模式（Race Mode，原接力模式）**的服务端规则，第 5 章独立说明**计分模式（Score Mode）**服务端规则。合作双方占一个出战席（仅竞速模式支持），观战席不参与计算。
 
 ## 1. 核心联机与局内规则 (Core Rules)
 
@@ -87,7 +87,7 @@
 | **T2** | `Conehead`, `Newspaper` | 2 | **20** | 轻甲 / 读报 |
 | **T2.5** | `Buckethead`, `ScreenDoor`, `Snorkel` | 4 | **40** | 重甲 / 潜水 |
 | **T3** | `PoleVaulter`, `DolphinRider` | 4 | **40** | 突进精英 |
-| **T3.5** | `Dancing`, `Balloon` | 5 | **50** | 舞王 / 气球 |
+| **T3.5** | `Dancing`, `Balloon`, `Explorer`（火把僵尸，ID `33`，外置槽位 6） | 5 | **50** | 舞王 / 气球 / 火把僵尸（`waves.zombies.33.killXp` 可配置） |
 | **T4** | `Football`, `JackInTheBox`, `Pogo`, `Digger`, `Ladder`, `Catapult`, `Bungee` | 6 | **60** | 高压精英 |
 | **T4.5** | `Zomboni` | 7 | **70** | 冰车 |
 | **T4.5** | `BobsledTeam`（4 名队员） | 6 | **15 / 人**（小队共 60） | 4 名队员均分，完全整除 |
@@ -161,6 +161,7 @@ struct ZombieConfig {
 | **T2.5** | `Buckethead`, `ScreenDoor`, `Snorkel` | 4 | 2800 | `false` | 3 | `Any` / `LandOnly` / `WaterOnly` | 不吃精英倍率；潜水仅水路 |
 | **T3** | `PoleVaulter` (撑杆), `DolphinRider` (海豚) | 4 | 2200 | `true` | 3 | `LandOnly` / `WaterOnly` | 撑杆传递保留有/无杆状态；海豚高速破水路 |
 | **T3.5** | `Dancing` (舞王), `Balloon` (气球) | 5 | 2000 | `true` | 4 | `LandOnly` / `Any` | 舞王自带伴舞；气球穿防传递下家 |
+| **T3.5** | `Explorer` (火把僵尸，ID `33`) | 5 | 1400 | `true` | 4 | `LandOnly` | 外置扩展槽位 6（`ext_plants/explorer/`），基础本体 450 HP；仅第 2 关起且全员参战者装包时在非混水陆路入池，击杀 50 XP（`waves.zombies.33` 可热更） |
 | **T4** | `Football` | 6 | 1900 | `true` | 5 | `LandOnly` | 橄榄球僵尸 |
 | **T4** | `JackInTheBox`, `Pogo`, `Digger`, `Ladder`, `Catapult`, `Bungee` | 6 | 1600 | `true` | 5 | `LandOnly` (蹦极 `Any`) | 常规高压精英池 |
 | **T4.5** | `Zomboni` (冰车), `BobsledTeam` (雪橇小队) | 7 / 6 | 1500 / 1800 | `true` | 6 | `LandOnly` | **雪橇小队 `requires_ice_trail = true`**：服务端在首次出现冰车的 `+2` 波后才解锁抽样；客户端无有效冰道时降级替换为 `Football` |
@@ -274,6 +275,37 @@ function generate_wave(stage_cfg, wave_index, diff_cfg, seat, &mut bobsled_unloc
 - **单座位定向刷出**：触发雪人事件时，服务端从当前在战座位中随机指定 **1 个目标座位**（`target_seat`）及中后期波次（如第 2 旗附近），仅该座位刷出 1 只 `Yeti`，避免多人同表各刷一只导致奖励翻倍。
 - **全队共享奖励**：该 `Yeti` 在逃跑前被击杀后，服务端为全队记入 **1 次额外海克斯三选一**（通关且有后续关卡时按顺序领取；若本关失败或雪人逃跑则不产生奖励）。
 
-## 5. 查询各关配置
+## 5. 计分模式服务端规则（Score Mode）
 
-在 [game_config.json](../server/game_config.json) 查看 `waves.stages`（逐关配置）、`waves.difficulty`（难度倍率）、`waves.zombies`（僵尸池）和 `stage_maps`（地图覆盖），对照 [stage.rs](../server/src/stage.rs) 的关卡选择与波次生成。末关默认使用[僵王博士终局规则](level-design.md#僵王博士终局关卡)，不能用普通屋顶关的波次表推算。
+计分模式（`game_mode = 1`）与竞速模式规则严格隔离，核心参数均由 [game_config.json](../server/game_config.json) 的 `score_mode` 段与 [score_mode.rs](../server/src/score_mode.rs) 共同约束。
+
+### 5.1 准入、拉平与四幕结构
+- **准入与模式边界**：支持 **1–4 席**出战，**无房外难度选择**，一期**禁用 2P 合作合席**（`coop_enabled` 在计分房自动屏蔽）。无僵王终局关，不设竞速模式式的个人经验等级与升槽。
+- **席位与多人血量拉平**：计分模式取消竞速模式的座位梯度补偿，所有参战席的 `SeatModifiers` 均拉平为 `{budget_mult: 1.0, elite_weight_mult: 1.0, bonus_sun: 0, seed_cd_reduction: 0.0}`；同时**禁用竞速模式的多人本体血量加成（每多 1 人 +5%）及困难/极难旗帜波生命递增**，保证不同人数房间的单怪强度基线一致。
+- **P1–P4 四幕配置**：固定 4 幕（`SCORE_STAGE_COUNT = 4`），初始赠送 6 张基础植物（豌豆射手、坚果墙、土豆地雷、睡莲、卷心菜投手、花盆）：
+
+  | 幕次 | 卡槽数 | 植物三选一 | 海克斯三选一 | 常规波次数 | 整幕总价值预算 | 过关基础分 |
+  | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | **P1** | 8 | 5 | 3 | 8 | 300 | 4,000 |
+  | **P2** | 9 | 2 | 1 | 10 | 440 | 6,000 |
+  | **P3** | 10 | 2 | 1 | 12 | 600 | 10,000 |
+  | **P4** | 10 | 2 | 1 | 限时 150s 无限尸潮 | 确定性批生成 | 15,000 |
+
+### 5.2 独立阳光经济、阶梯蓄阳与防刷边界
+- **禁产阳红线**：P1 开局发放 **800 阳光**（`openingSun = 800`）。全程**禁用产阳植物**（向日葵 `1`、阳光菇 `9`、双子向日葵 `41`、原始向日葵 `76`）、产阳类海克斯（`production`、`sunflower-grow-toward-the-sun`、`sun-shroom-colony-resonance`）、天空自然落阳以及盲盒阳蛋等隐藏产阳分支。
+- **累计击杀价值阶梯蓄阳**：按 `1 价值 = 100 bp`（`bpPerValue = 100`，雪橇单员 `150 bp`）计入蓄阳池，单点基础分 `50`（`baseScorePerValue = 50`）。各幕按 `sunValueDropThresholdsByStage` 依次读取每颗阳光所需的价值阶梯（末项无限重复）：
+  - **P1**：`[1, 1, 2, 2, 4, 4, 6, 8, 10]`
+  - **P2**：`[4, 6, 8, 10]`
+  - **P3**：`[6, 8, 10]`
+  - **P4**：`[10]`
+  - 每满阶梯即在草坪爆出一颗 **50 阳光**（`sunDropAmount = 50`）。跨幕保留蓄阳余数 `bp`，仅在进入下一幕正式开战（`Phase::Playing`）后由下一笔正收益触发结算。
+- **衍生单位与天罚清屏防刷**：伴舞（`BackupDancer`）、巨人投掷的小鬼（`Imp`）、雪人（`Yeti`，击杀固定给 `3,000` 分、0 阳光，每趟上限 2 只）在 `zombieValueCosts` 中记为 `0` 价值不参与蓄阳；P4 倒计时归零后的**天罚清屏**（`mScoreEndlessSweepDone`）统一定为 **0 bp、0 分**。
+
+### 5.3 P1 出怪门控、提前催波与 P4 无限尸潮
+- **P1 常规与临时怪池门控**：P1–P3 均禁止蹦极僵尸（`ZOMBIE_BUNGEE` 仅 P4 起入池）；P1 的常规波与催波临时怪池均**禁止矿工（17）、气球（16）、红眼巨人（32）**；橄榄球（7）与普通巨人（23）在 P1 默认分别从**第 4 波、第 6 波**解锁（`p1FootballMinWave = 4`、`p1GargantuarMinWave = 6`）。计分模式中普通巨人价值为 `10`、红眼巨人价值为 `15`、火把僵尸价值为 `5`。
+- **提前催波（P1–P3）**：常规波次开波后默认 **8 秒**解锁催波（`rushUnlockMs = 8000`，快速解锁 `rushFastUnlockMs = 2000`），窗口持续 **16 秒**（`rushWindowMs = 16000`）。触发催波立即获得 **+150 阳光**（`rushBonusSun`）、向本席追加总价值 **30** 的临时僵尸（`rushTempWaveValue`），并叠加一枚持续 **15 秒**（`rushCapsuleDurationMs = 15000`）的无封顶积分倍率胶囊（持有 `score_rush_horn` 时额外 `+75` 阳光且每档倍率 `+0.25×`）。催波临时怪通过 `BREACH`/`ZOMBIE` 的 `flags` bit 7（`no_sun_drop`）透传：本席击杀 `0 bp`，漏过跨座后由下游击杀按 **50%**（`rushBreachRescueBpPercent = 50`）折算蓄阳。
+- **P4 限时无限尸潮**：P4 持续 **150 秒**（`endlessDurationMs = 150000`，暂停冻结计时），按 `SplitMix64(seed, batch_seq)` 确定性刷出混合尸潮（`endlessHighWatermark = 70`、`endlessLowWatermark = 15`、最小批间隔 `1,500 ms`）。P4 期间击杀蓄阳效率降至 **25%**（`p4SustainBpPercent = 25`）；倒计时归零触发天罚清屏（0 bp / 0 分），终局按每辆未用小推车 **4,000 分**（`mowerBonusPerSlot`）、剩余阳光 **×1 分**（`remainingSunScorePerSun = 1`）、存活植物 **0 分**（`survivingPlantScorePerSun = 0`）汇总结单。
+
+## 6. 查询各关配置
+
+在 [game_config.json](../server/game_config.json) 查看 `waves.stages`（逐关配置）、`waves.difficulty`（难度倍率）、`waves.zombies`（僵尸池）、`score_mode`（计分模式全量参数）和 `stage_maps`（地图覆盖），对照 [stage.rs](../server/src/stage.rs) 与 [score_mode.rs](../server/src/score_mode.rs) 的关卡选择与波次生成。竞速模式末关默认使用[僵王博士终局规则](level-design.md#僵王博士终局关卡)，不能用普通屋顶关的波次表推算。

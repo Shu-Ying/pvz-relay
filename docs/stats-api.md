@@ -15,6 +15,7 @@
 
 - `days` 支持 7（默认）、30、all，按整局结束时间向前滚动。all 时 window_days 为 null。
 - `config` 支持 current（默认）、all。all 时 config_hash 为 null。current 取服务端当前有效配置。建房或读取全局 /config 时刷新配置，单查统计不会重读磁盘。配置快照使用服务端压缩 JSON 的 SHA256 前 8 位，现有房间继续用建房时的快照。
+- `mode` 适用于 `overview`、`hexes`、`levels`（不适用于 `meta`），支持 **`race`（默认）**、**`score`**、**`all`**。`race` 汇总所有非计分对局（合并 `relay_roguelike` 与 `coop_roguelike`），`score` 仅聚合计分模式（`score_roguelike`），`all` 合并全部模式。
 - `min_offers` 仅适用于 hexes，1–10000，默认 10。filtered_low_sample_count 和 filtered_count 只统计被过滤的常规海克斯 ID 数量。
 - cached_at 为 Unix 秒。相同维度最多缓存 60 秒，最多保留 128 项。db_since 为初始化数据库的 UTC 日期。比率是 0–1 的小数，机器人显示时乘 100。空样本下总体比率为 0，列表为空。无有效耗时、携带样本或失败波次时，相应字段为 null，建议显示“暂无数据”。
 - 400 参数错误，401 Token 缺失或不符，404 路径不存在，405 方法错误，429 超限，503 数据库或查询服务不可用。错误体只有 error 字符串。429 请等下一分钟，503 延时重试。不要把接口故障展示成零场对局。
@@ -23,12 +24,12 @@
 ## 统计口径与边界
 
 - 整局从开局成功计时，包含加载、选卡和中间关卡结算，至终局判定。关卡从准备至该关判定。最终通关为 win，玩法失败为 lose，主动取消或退场导致终止为 abandon，重连超时导致终止为 disconnect，加载超时为 error。玩家退出后仍在进行的对局继续计数。总胜率分母包含全部结果，平均通关耗时只取至少 10 秒的 win。致死排名最多 10 种，失败波次并列取较早波次。
-- player_count_dist 按开局草坪席位数分组，合作两人同席算 1，观战席排除。有合作席为 coop_roguelike，其他为 relay_roguelike。不同难度在接口中合并。席位漏怪统计有效越界事件，排除魅惑与反弹，含致死越界。赠送以确认生成的阳光与卡片为准。
+- `player_count_dist` 按开局草坪席位数分组，合作两人同席算 1，观战席排除。写入 `matches.mode` 时，计分模式记为 **`score_roguelike`**，竞速模式含合作席记为 `coop_roguelike`，其余竞速接力局记为 `relay_roguelike`（默认查询 `mode=race` 排除 `score_roguelike`，需显式传 `mode=score` 或 `mode=all` 查询计分数据）。不同难度在接口中合并。席位漏怪统计有效越界事件，排除魅惑与反弹，含致死越界。赠送以确认生成的阳光与卡片为准。
 - 普通海克斯候选来源于游戏协议，服务端验证修订序号、刷新和选项，再按内置 ID 白名单统计。不能证明客户端屏幕实际展示或玩家点击时间。决策耗时从首个候选到确认选择，包含刷新和网络等待。刷新仅计变更的选项，跳过不增加 picks。共享选择只计一次，转化奖励不计展示。敌方投票另存，排除于 hexes。每局最多记录 4096 个展示。
 - items 供常规榜单排序。多品质和可调整品质的 ID 追加 _silver、_gold 或 _prismatic，质变源为 transmute_silver、transmute_gold、transmute_prismatic。name 为中文基础名。pick_rate 为直选次数除以展示次数。carry_matches 和 carry_wins 合并直选与质变产物后按局去重，carry_win_rate 与 win_rate_when_picked 同值。
 - transmutation.by_tier 固定按银、金、彩列出源的展示、选择和携带数据，不受 min_offers 影响。源携带按选择该源的局去重。total_triggers 合计三档选择次数，total_outputs 逐件统计产物。top_outputs 最多十项，按产出次数降序、质变携带胜率降序、ID 升序排列。share 以全部产物为分母。
 - 首次打开 v1 库时在事务中迁移至 v2，保留 db_since 和历史记录。旧库只回填可确定的固定品质，其余展示量计入 legacy_unclassified_offers，不参与分档和质变汇总。历史库未采集的质变产物无法追溯。读档恢复局不写统计。
-- 只保存匿名指标与随机 UUID v4。统计不保存网络地址、玩家标识、房号、聊天、密码或原始协议。小样本聚合仍可能只包含一局，若不希望公开请设置 Token。
+- **零 PII 红线与榜单库隔离**：Debian 节点上的 `stats.db` 严守**零 PII 红线**，只保存匿名指标与随机 UUID v4，不保存网络地址、玩家标识、QQ 信息、房号、聊天、密码、令牌或原始协议。公网单段速通与计分排行榜（`pvz_speedrun.db`）独立部署在 **Windows 入口机侧**（通过 `/internal/pvz/speedrun/submit` 回源提交，见 [protocol/relay.md](../protocol/relay.md)），**严禁写入 Debian `stats.db`**。小样本聚合仍可能只包含一局，若不希望公开请设置 Token。
 - 现有协议没有可靠的结束波次、客户端发布版本、最终阳光、服务器 RTT 或完整种植信息。相关列保留 NULL，植物表不写入。小推车按已有行掩码统计，未收到报告时为 NULL。无明确致死僵尸时不计入排名。
 
 ### 可选客户端扩展设计（本版未启用）

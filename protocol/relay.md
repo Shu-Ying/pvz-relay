@@ -276,7 +276,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
   "match_id": "7f43842c-687c-4ec3-b20c-a12cb815d303",
   "difficulty": "normal",
   "config_hash": "742d38af",
-  "server_version": "1.2.2-rc.2",
+  "server_version": "1.2.2-rc.5",
   "seat_count": 2,
   "has_coop": false,
   "rta_ms": 3848000,
@@ -328,7 +328,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 仅适用于公网 `/game` 及 `/avatar/*`。现行局域网握手版本为 `"44"`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；现行公网主协议版本为 `42`（自历史 v38 起 `Request::Create` 与 `HostedListing` 含 `game_mode`，`SYNC` 含 `GAME_MODE 0|1`、`STAGE_SUN <match_id> <sun> <t0> <t1> <t2> <free_rerolls>`、`PERSONAL_CORRUPTIONS`（最后经济惩罚位为 `supply_shortage_penalty`）、`SCORE_LEDGER`（过关 5 步账本）与 `AUGMENT ... SLOTS ...`，单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL` 支持 `精打细算` 免费额度不涨价）；战斗同步默认使用 `RelaySync v2`，传统回退观战快照载荷版本维持 `37`。
 
 - **健康检查**。公网 v36 的 `GET /health` 返回 `cloud_save_enabled`、`profile_sync_enabled`、`qq_avatar_enabled` 和 `speedrun_leaderboard_enabled`。客户端健康检查操作码 `4` 在延迟、版本、口令、观战之后依次返回这四个 0/1 能力位，缺失的能力默认关闭。操作码 `0` 不变。
-- **服务端配置**（`deploy/pvz-relay-server.json` 与环境变量，环境变量优先）：
+- **服务端配置**（优先使用 `deploy/pvz-relay-server.yaml`，兼容旧版 `deploy/pvz-relay-server.json`，与环境变量配合时环境变量优先）：
   - `qq_avatar_enabled` / `PVZ_QQ_AVATAR_ENABLED`（默认跟随 `cloud_save_enabled`）
   - `avatar_cache_max_entries` / `PVZ_AVATAR_CACHE_MAX_ENTRIES`（默认 `512`）
   - `avatar_cache_max_bytes` / `PVZ_AVATAR_CACHE_MAX_BYTES`（默认 `16777216`）
