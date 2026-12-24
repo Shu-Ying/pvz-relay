@@ -9,6 +9,7 @@ use crate::hex_corruption::{
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use crate::room::{BreachId, ElementKill, GiftCard, GiftId, MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, combat_command};
+use crate::score_mode::MAX_SCORE_SUN_BUDGET;
 use crate::stage::{
     Difficulty, GameMode, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL, SNOW_SKATING, LIGHTNING_NIGHT, StageMap, MAX_DIFFICULTY, MAX_MOWER_MASK, StageConfig, YetiEvent, ZOMBIE_YETI, ZombieSpawn,
     build_configured_run_stages, generate_column_waves, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
@@ -1720,7 +1721,9 @@ impl RoomState {
                     let stage_idx: usize = stage_idx.parse().map_err(|_| "INVALID")?;
                     let plant_refund_sun: i32 = plant_refund_sun.parse().map_err(|_| "INVALID")?;
                     let remaining_sun: i32 = remaining_sun.parse().map_err(|_| "INVALID")?;
-                    if !(0..=200_000).contains(&plant_refund_sun) || !(0..=200_000).contains(&remaining_sun) {
+                    if !(0..=MAX_SCORE_SUN_BUDGET).contains(&plant_refund_sun)
+                        || !(0..=MAX_SCORE_SUN_BUDGET).contains(&remaining_sun)
+                    {
                         return Err("INVALID");
                     }
                     let current_stage = self.run.as_ref().map_or(0, |r| r.stage_index + 1);
@@ -2668,7 +2671,8 @@ impl RoomState {
                 };
                 if game_mode == GameMode::Score {
                     if is_first_stage {
-                        member.stage_sun_budget = score_cfg.opening_sun.saturating_add(carried_reserve_sun);
+                        member.stage_sun_budget = score_cfg.opening_sun.saturating_add(carried_reserve_sun)
+                            .min(MAX_SCORE_SUN_BUDGET);
                         member.free_reroll_charges = 0;
                     } else {
                         let has_sun_compound = member

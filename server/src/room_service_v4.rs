@@ -905,7 +905,8 @@ impl RoomState {
             member.has_absolute_zero |= absolute;
             member.has_glacial_epoch |= glacial;
             if score_reserve_sun > 0 {
-                member.stage_sun_budget = member.stage_sun_budget.saturating_add(score_reserve_sun);
+                member.stage_sun_budget = member.stage_sun_budget.saturating_add(score_reserve_sun)
+                    .min(crate::score_mode::MAX_SCORE_SUN_BUDGET);
             }
             if granted_frugal_reroll {
                 member.free_reroll_charges = score_cfg.frugal_reroll_charges_per_stage;

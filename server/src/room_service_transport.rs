@@ -159,13 +159,14 @@ impl Service {
                 }
             };
             if let Some(stats) = spectate_report {
-                if log.as_ref().is_none_or(|file| {
-                    file.metadata()
-                        .is_ok_and(|info| info.len() >= MAX_LOG_BYTES)
-                }) {
-                    log = File::create(&log_path).ok();
+                // The game appends parse diagnostics to the same log between host reports.
+                if log.is_none() {
+                    log = File::options().create(true).append(true).open(&log_path).ok();
                 }
                 if let Some(file) = log.as_mut() {
+                    if file.metadata().is_ok_and(|info| info.len() >= MAX_LOG_BYTES) {
+                        let _ = File::create(&log_path);
+                    }
                     let timestamp = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()

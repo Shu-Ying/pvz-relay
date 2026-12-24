@@ -102,6 +102,19 @@ pub const SPRITE_ABSOLUTE_FRAME: u8 = 4;
 pub const ZOMBIE_DIRTY_POS: u8 = 1 << 0;
 pub const ZOMBIE_DIRTY_HEALTH: u8 = 1 << 1;
 pub const ZOMBIE_DIRTY_ELEMENTS: u8 = 1 << 2;
+pub const ZOMBIE_DIRTY_ANIM: u8 = 1 << 4;
+pub const HUD_SHOVEL: u8 = 1;
+pub const HUD_GLOVE: u8 = 2;
+pub const HUD_SHOVEL_HELD: u8 = 4;
+pub const HUD_GLOVE_HELD: u8 = 8;
+pub const SLOT_ACTIVE: u8 = 1;
+pub const SLOT_REFRESHING: u8 = 2;
+pub const SLOT_JACKPOT: u8 = 4;
+pub const SLOT_MAGAZINE: u8 = 8;
+pub const SLOT_DIM: u8 = 16;
+pub const SLOT_HELD: u8 = 32;
+pub const SLOT_CHOSEN: u8 = 64;
+pub const SLOT_MACHINE: u8 = 128;
 pub const ZOMBIE_DIRTY_TRACKS: u8 = 1 << 3;
 
 pub const MAX_RAW_PAYLOAD_LEN: usize = 32_768;
@@ -596,6 +609,10 @@ pub struct SeedSlotDelta {
     pub flags: u8,
     pub cd_remaining_cs: u16,
     pub cd_total_cs: u16,
+    pub cost: u16,
+    pub slide: u8,
+    pub burst: u8,
+    pub stars: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -605,6 +622,9 @@ pub struct EnvCoreData {
     pub total_waves: u16,
     pub game_mode: u8,
     pub flags: u8,
+    pub progress: u8,
+    pub waves_per_flag: u8,
+    pub flag_raise: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -631,6 +651,8 @@ pub struct EnvTerrainData {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnvSlotsData {
     pub glove_cd_ms: u16,
+    pub slot_count: u8,
+    pub tools: u8,
     pub slots: Vec<SeedSlotDelta>,
 }
 
@@ -656,6 +678,17 @@ pub struct EnvHudSection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AnimClip {
+    pub start: u16,
+    pub count: u16,
+    pub rate_q8: i16,
+    pub phase: u8,
+    pub loop_type: u8,
+    pub blend_ticks: u8,
+    pub styles: Vec<(u8, i8, u8)>, // track, render group, one-based image override
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlantSpawn {
     pub plant_id: u16,
     pub row: u8,
@@ -669,7 +702,7 @@ pub struct PlantSpawn {
     pub armor: u16,
     pub max_armor: u16,
     pub action_tag: u8,
-    pub phase_q8: u8,
+    pub clips: [AnimClip; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -677,7 +710,7 @@ pub struct PlantPatch {
     pub plant_id: u16,
     pub dirty_bits: u8,
     pub action_tag: u8,
-    pub phase_q8: u8,
+    pub clips: [AnimClip; 4],
     pub hp: i32,
     pub armor: u16,
     pub elem_type: u8,
@@ -727,6 +760,8 @@ pub struct ZombieSpawn {
     pub extra_helm_max_hp: u16,
     pub shield_hp: u16,
     pub shield_max_hp: u16,
+    pub clip: AnimClip,
+    pub dying: u8,
     pub track_bitmap: Vec<u8>,
     pub track_groups: Vec<TrackGroupChange>,
 }
@@ -749,6 +784,8 @@ pub struct ZombiePatch {
     pub slot1_bp: u16,
     pub death_mark_stacks: u8,
     pub state_flags: u16,
+    pub clip: AnimClip,
+    pub dying: u8,
     pub track_changes: Vec<TrackGroupChange>,
 }
 
@@ -780,6 +817,8 @@ pub struct ActiveProjSnapshot {
     pub vz_q8: i16,
     pub spawn_tick: u32,
     pub target_id: u16,
+    pub acc_z_q12: i16,
+    pub shadow_y_q4: i16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -826,6 +865,10 @@ pub struct ProjEventsSection {
     pub impacts: Vec<ProjImpact>,
 }
 
+pub const LOOT_COLLECTING: u8 = 1;
+pub const LOOT_GROUNDED: u8 = 2;
+pub const LOOT_VASE_CARD: u8 = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LootItem {
     pub coin_id: u16,
@@ -837,6 +880,12 @@ pub struct LootItem {
     pub end_x_q4: i16,
     pub end_y_q4: i16,
     pub spawn_tick: u32,
+    pub scale_q8: u16,
+    pub alpha: u8,
+    pub flags: u8,
+    pub imitater: u8,
+    pub width: u8,
+    pub height: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -997,6 +1046,49 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn write_clip(out: &mut Vec<u8>, c: &AnimClip) {
+    out.extend_from_slice(&c.start.to_le_bytes());
+    out.extend_from_slice(&c.count.to_le_bytes());
+    out.extend_from_slice(&c.rate_q8.to_le_bytes());
+    out.extend_from_slice(&[c.phase, c.loop_type, c.blend_ticks, c.styles.len() as u8]);
+    for &(track, group, image) in &c.styles {
+        out.extend_from_slice(&[track, group as u8, image]);
+    }
+}
+
+fn read_clip(r: &mut Reader<'_>) -> Result<AnimClip, SyncDecodeError> {
+    let mut clip = AnimClip {
+        start: r.u16()?, count: r.u16()?, rate_q8: r.i16()?, phase: r.u8()?, loop_type: r.u8()?,
+        blend_ticks: r.u8()?, styles: Vec::new(),
+    };
+    if clip.loop_type > 5 { return Err(SyncDecodeError::InvalidHeader); }
+    for _ in 0..r.u8()? {
+        clip.styles.push((r.u8()?, r.i8()?, r.u8()?));
+    }
+    Ok(clip)
+}
+
+fn write_plant_clips(out: &mut Vec<u8>, clips: &[AnimClip; 4]) {
+    let mut mask = 0;
+    for (i, clip) in clips.iter().enumerate() {
+        if clip.count != 0 { mask |= 1 << i; }
+    }
+    out.push(mask);
+    for clip in clips {
+        if clip.count != 0 { write_clip(out, clip); }
+    }
+}
+
+fn read_plant_clips(r: &mut Reader<'_>) -> Result<[AnimClip; 4], SyncDecodeError> {
+    let mask = r.u8()?;
+    if mask > 15 { return Err(SyncDecodeError::InvalidHeader); }
+    let mut clips: [AnimClip; 4] = Default::default();
+    for (i, clip) in clips.iter_mut().enumerate() {
+        if mask & (1 << i) != 0 { *clip = read_clip(r)?; }
+    }
+    Ok(clips)
+}
+
 fn write_slot(out: &mut Vec<u8>, s: &SeedSlotDelta) {
     out.push(s.slot_idx);
     out.push(s.seed_type);
@@ -1005,6 +1097,8 @@ fn write_slot(out: &mut Vec<u8>, s: &SeedSlotDelta) {
     out.push(s.flags);
     out.extend_from_slice(&s.cd_remaining_cs.to_le_bytes());
     out.extend_from_slice(&s.cd_total_cs.to_le_bytes());
+    out.extend_from_slice(&s.cost.to_le_bytes());
+    out.extend_from_slice(&[s.slide, s.burst, s.stars]);
 }
 
 fn read_slot(r: &mut Reader<'_>) -> Result<SeedSlotDelta, SyncDecodeError> {
@@ -1016,6 +1110,7 @@ fn read_slot(r: &mut Reader<'_>) -> Result<SeedSlotDelta, SyncDecodeError> {
         flags: r.u8()?,
         cd_remaining_cs: r.u16()?,
         cd_total_cs: r.u16()?,
+        cost: r.u16()?, slide: r.u8()?, burst: r.u8()?, stars: r.u8()?,
     })
 }
 
@@ -1029,6 +1124,8 @@ fn write_loot_item(out: &mut Vec<u8>, item: &LootItem) {
     out.extend_from_slice(&item.end_x_q4.to_le_bytes());
     out.extend_from_slice(&item.end_y_q4.to_le_bytes());
     out.extend_from_slice(&item.spawn_tick.to_le_bytes());
+    out.extend_from_slice(&item.scale_q8.to_le_bytes());
+    out.extend_from_slice(&[item.alpha, item.flags, item.imitater, item.width, item.height]);
 }
 
 fn read_loot_item(r: &mut Reader<'_>) -> Result<LootItem, SyncDecodeError> {
@@ -1042,6 +1139,8 @@ fn read_loot_item(r: &mut Reader<'_>) -> Result<LootItem, SyncDecodeError> {
         end_x_q4: r.i16()?,
         end_y_q4: r.i16()?,
         spawn_tick: r.u32()?,
+        scale_q8: r.u16()?, alpha: r.u8()?, flags: r.u8()?,
+        imitater: r.u8()?, width: r.u8()?, height: r.u8()?,
     })
 }
 
@@ -1062,6 +1161,7 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&c.total_waves.to_le_bytes());
             out.push(c.game_mode);
             out.push(c.flags);
+            out.extend_from_slice(&[c.progress, c.waves_per_flag, c.flag_raise]);
         }
         if let Some(sc) = &env.score {
             out.extend_from_slice(&sc.team_score.to_le_bytes());
@@ -1096,7 +1196,7 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
                 return Err(SyncDecodeError::CountOutOfBounds);
             }
             out.extend_from_slice(&sl.glove_cd_ms.to_le_bytes());
-            out.push(sl.slots.len() as u8);
+            out.extend_from_slice(&[sl.slot_count, sl.tools, sl.slots.len() as u8]);
             for s in &sl.slots {
                 write_slot(&mut out, s);
             }
@@ -1133,14 +1233,14 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&s.armor.to_le_bytes());
             out.extend_from_slice(&s.max_armor.to_le_bytes());
             out.push(s.action_tag);
-            out.push(s.phase_q8);
+            write_plant_clips(&mut out, &s.clips);
         }
         for p in &pl.patches {
             out.extend_from_slice(&p.plant_id.to_le_bytes());
             out.push(p.dirty_bits);
             if (p.dirty_bits & PLANT_DIRTY_ACTION) != 0 {
                 out.push(p.action_tag);
-                out.push(p.phase_q8);
+                write_plant_clips(&mut out, &p.clips);
             }
             if (p.dirty_bits & PLANT_DIRTY_HEALTH) != 0 {
                 out.extend_from_slice(&p.hp.to_le_bytes());
@@ -1192,6 +1292,8 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&s.extra_helm_max_hp.to_le_bytes());
             out.extend_from_slice(&s.shield_hp.to_le_bytes());
             out.extend_from_slice(&s.shield_max_hp.to_le_bytes());
+            write_clip(&mut out, &s.clip);
+            out.push(s.dying);
             out.push(s.track_bitmap.len() as u8);
             out.extend_from_slice(&s.track_bitmap);
             out.push(s.track_groups.len() as u8);
@@ -1203,6 +1305,10 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
         for p in &zb.patches {
             out.extend_from_slice(&p.zombie_id.to_le_bytes());
             out.push(p.dirty_bits);
+            if (p.dirty_bits & ZOMBIE_DIRTY_ANIM) != 0 {
+                write_clip(&mut out, &p.clip);
+                out.push(p.dying);
+            }
             if (p.dirty_bits & ZOMBIE_DIRTY_POS) != 0 {
                 out.push(p.pos_mode);
                 out.extend_from_slice(&p.x_q4.to_le_bytes());
@@ -1266,6 +1372,8 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&s.vz_q8.to_le_bytes());
             out.extend_from_slice(&s.spawn_tick.to_le_bytes());
             out.extend_from_slice(&s.target_id.to_le_bytes());
+            out.extend_from_slice(&s.acc_z_q12.to_le_bytes());
+            out.extend_from_slice(&s.shadow_y_q4.to_le_bytes());
         }
         for s in &pr.spawns {
             out.extend_from_slice(&s.proj_id.to_le_bytes());
@@ -1437,6 +1545,7 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                 total_waves: r.u16()?,
                 game_mode: r.u8()?,
                 flags: r.u8()?,
+                progress: r.u8()?, waves_per_flag: r.u8()?, flag_raise: r.u8()?,
             });
         }
         if (sub_mask & ENV_SUB_SCORE) != 0 {
@@ -1475,15 +1584,19 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
         }
         if (sub_mask & ENV_SUB_SLOTS) != 0 {
             let glove_cd_ms = r.u16()?;
+            let slot_count = r.u8()?;
+            let tools = r.u8()?;
             let count = usize::from(r.u8()?);
-            if count > 12 {
+            if slot_count > 12 || count > usize::from(slot_count) {
                 return Err(SyncDecodeError::CountOutOfBounds);
             }
             let mut slots = Vec::with_capacity(count);
             for _ in 0..count {
-                slots.push(read_slot(&mut r)?);
+                let slot = read_slot(&mut r)?;
+                if slot.slot_idx >= slot_count { return Err(SyncDecodeError::InvalidHeader); }
+                slots.push(slot);
             }
-            env.slots = Some(EnvSlotsData { glove_cd_ms, slots });
+            env.slots = Some(EnvSlotsData { glove_cd_ms, slot_count, tools, slots });
         }
         if (sub_mask & ENV_SUB_BOSS) != 0 {
             env.boss = Some(EnvBossData {
@@ -1526,7 +1639,7 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                 armor: r.u16()?,
                 max_armor: r.u16()?,
                 action_tag: r.u8()?,
-                phase_q8: r.u8()?,
+                clips: read_plant_clips(&mut r)?,
             });
         }
         for _ in 0..patch_n {
@@ -1535,7 +1648,7 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             let mut p = PlantPatch { plant_id, dirty_bits, ..Default::default() };
             if (dirty_bits & PLANT_DIRTY_ACTION) != 0 {
                 p.action_tag = r.u8()?;
-                p.phase_q8 = r.u8()?;
+                p.clips = read_plant_clips(&mut r)?;
             }
             if (dirty_bits & PLANT_DIRTY_HEALTH) != 0 {
                 p.hp = r.i32()?;
@@ -1590,6 +1703,8 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             let extra_helm_max_hp = r.u16()?;
             let shield_hp = r.u16()?;
             let shield_max_hp = r.u16()?;
+            let clip = read_clip(&mut r)?;
+            let dying = r.u8()?;
             let bmp_len = usize::from(r.u8()?);
             if bmp_len > 24 {
                 return Err(SyncDecodeError::CountOutOfBounds);
@@ -1606,13 +1721,17 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             zb.spawns.push(ZombieSpawn {
                 zombie_id, kind, row, x_q4, y_q4, vx_q8, altitude_q4, state_flags, charm_owner_seat,
                 helm_type, extra_helm_type, shield_type, body_hp, body_max_hp, helm_hp, helm_max_hp,
-                extra_helm_hp, extra_helm_max_hp, shield_hp, shield_max_hp, track_bitmap, track_groups,
+                extra_helm_hp, extra_helm_max_hp, shield_hp, shield_max_hp, clip, dying, track_bitmap, track_groups,
             });
         }
         for _ in 0..patch_n {
             let zombie_id = r.u16()?;
             let dirty_bits = r.u8()?;
             let mut p = ZombiePatch { zombie_id, dirty_bits, ..Default::default() };
+            if (dirty_bits & ZOMBIE_DIRTY_ANIM) != 0 {
+                p.clip = read_clip(&mut r)?;
+                p.dying = r.u8()?;
+            }
             if (dirty_bits & ZOMBIE_DIRTY_POS) != 0 {
                 p.pos_mode = r.u8()?;
                 if p.pos_mode > 2 {
@@ -1672,6 +1791,7 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                 proj_id: r.u16()?, kind: r.u8()?, row: r.u8()?, motion_type: r.u8()?,
                 visual_flags: r.u16()?, x_q4: r.i16()?, y_q4: r.i16()?, z_q4: r.i16()?,
                 vx_q8: r.i16()?, vy_q8: r.i16()?, vz_q8: r.i16()?, spawn_tick: r.u32()?, target_id: r.u16()?,
+                acc_z_q12: r.i16()?, shadow_y_q4: r.i16()?,
             });
         }
         for _ in 0..spawn_n {
@@ -1908,6 +2028,8 @@ pub fn decode_single_frame(wire: &[u8]) -> Result<(RelaySyncHeaderV2, SyncFrameP
 
 #[cfg(test)]
 pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
+    let walk = AnimClip { start: 5, count: 22, rate_q8: 3840, phase: 128, loop_type: 0, blend_ticks: 3, styles: vec![(2, -1, 9)] };
+    let shoot = AnimClip { start: 27, count: 10, rate_q8: 7680, phase: 64, loop_type: 3, ..Default::default() };
     SyncFramePayloadV2 {
         env_hud: Some(EnvHudSection {
             core: Some(EnvCoreData {
@@ -1916,6 +2038,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 total_waves: 20,
                 game_mode: 1,
                 flags: 0x05,
+                progress: 56, waves_per_flag: 10, flag_raise: 70,
             }),
             score: Some(EnvScoreData {
                 team_score: 987_654,
@@ -1933,7 +2056,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 ..Default::default()
             }),
             slots: Some(EnvSlotsData {
-                glove_cd_ms: 4500,
+                glove_cd_ms: 4500, slot_count: 12, tools: HUD_SHOVEL | HUD_GLOVE,
                 slots: vec![SeedSlotDelta {
                     slot_idx: 10,
                     seed_type: 79,
@@ -1941,7 +2064,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                     charges: 2,
                     flags: 0x03,
                     cd_remaining_cs: 250,
-                    cd_total_cs: 750,
+                    cd_total_cs: 750, cost: 100, slide: 2, burst: 3, stars: 1,
                 }],
             }),
             boss: Some(EnvBossData {
@@ -1969,13 +2092,13 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 armor: 4000,
                 max_armor: 4000,
                 action_tag: 2,
-                phase_q8: 128,
+                clips: [walk.clone(), walk.clone(), Default::default(), Default::default()],
             }],
             patches: vec![PlantPatch {
                 plant_id: 101,
                 dirty_bits: PLANT_DIRTY_ACTION | PLANT_DIRTY_HEALTH | PLANT_DIRTY_ELEMENT | PLANT_DIRTY_ROLLING,
                 action_tag: 3,
-                phase_q8: 64,
+                clips: [walk.clone(), shoot.clone(), Default::default(), Default::default()],
                 hp: 280,
                 armor: 3900,
                 elem_type: 2,
@@ -2007,12 +2130,14 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 extra_helm_max_hp: 420,
                 shield_hp: 1300,
                 shield_max_hp: 1300,
+                clip: walk, dying: 0,
                 track_bitmap: vec![0xFF, 0x05],
                 track_groups: vec![TrackGroupChange { track_idx: 12, render_group: -1 }],
             }],
             patches: vec![ZombiePatch {
                 zombie_id: 501,
-                dirty_bits: ZOMBIE_DIRTY_POS | ZOMBIE_DIRTY_HEALTH | ZOMBIE_DIRTY_ELEMENTS | ZOMBIE_DIRTY_TRACKS,
+                clip: shoot, dying: 1,
+                dirty_bits: ZOMBIE_DIRTY_ANIM | ZOMBIE_DIRTY_POS | ZOMBIE_DIRTY_HEALTH | ZOMBIE_DIRTY_ELEMENTS | ZOMBIE_DIRTY_TRACKS,
                 pos_mode: 1,
                 x_q4: 12_640,
                 y_q4: 4_000,
@@ -2045,7 +2170,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 vy_q8: 0,
                 vz_q8: -64,
                 spawn_tick: 1234,
-                target_id: 501,
+                target_id: 501, acc_z_q12: 471, shadow_y_q4: 4880,
             }],
             spawns: vec![ProjSpawn {
                 proj_id: 901,
@@ -2085,6 +2210,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 end_x_q4: 3200,
                 end_y_q4: 4800,
                 spawn_tick: 1200,
+                scale_q8: 256, alpha: 178, flags: LOOT_COLLECTING, imitater: 255, width: 60, height: 60,
             }],
             spawns: vec![LootItem {
                 coin_id: 302,
@@ -2096,6 +2222,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 end_x_q4: 8200,
                 end_y_q4: 4200,
                 spawn_tick: 1250,
+                scale_q8: 256, alpha: 178, flags: LOOT_COLLECTING, imitater: 255, width: 60, height: 60,
             }],
             gones: vec![LootGone { coin_id: 300, reason: 1 }],
         }),
@@ -2133,7 +2260,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 charges: 1,
                 flags: 0x01,
                 cd_remaining_cs: 0,
-                cd_total_cs: 750,
+                cd_total_cs: 750, cost: 100, slide: 2, burst: 3, stars: 1,
             }],
         }),
         custom_sprites: Some(CustomSpritesSection {

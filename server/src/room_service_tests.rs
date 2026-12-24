@@ -3639,6 +3639,128 @@ fn p4_slot_reset(state: &mut RoomState, seat: usize, tier: u8) {
     slot.draft.slots = std::array::from_fn(|_| crate::hex_corruption::HexSlotState::clean(tier));
 }
 
+// Play through P3, including the client's post-CLEAR wallet report. Keep the
+// final P3 revision so the first P4 request exercises cache invalidation.
+fn score_p4_loading(wallet: i32, hosted: bool) -> (RoomState, Instant, u64) {
+    let (mut state, mut now) = if hosted {
+        let now = Instant::now();
+        let settings = RoomSettings::hosted_with_mode(2, 1, true, crate::stage::GameMode::Score, "4e", "-").unwrap();
+        let mut state = RoomState::new("room-id".into(), settings, now);
+        state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+            extensions: &[], key: "host-key", identity: "host-id", avatar: "0", name_hex: "486f7374",
+        }), now).unwrap();
+        (state, now)
+    } else {
+        room(&["2", "1", "27015", "1", "4e", "-", "1"])
+    };
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    let initial = command(&mut state, 1, "SYNC RESULTS ANIM 0", now);
+    assert!(initial.find("GAME_MODE 1\n").unwrap() < initial.find("OPENING_SUN 1 ").unwrap());
+    for stage in 1..=3 {
+        assert_eq!(command(&mut state, 1, &format!("LOAD {stage}"), now), "OK\n");
+        for i in 0..state.member(1).augments.len() {
+            let tier = state.member(1).augments[i].tier;
+            let skip = format!("AUGMENT {stage} {} {tier} 1 0 3 -", i + 1);
+            assert_eq!(command(&mut state, 1, &skip, now), "OK\n");
+        }
+        for action in ["PICK", "PREP_READY"] {
+            assert_eq!(command(&mut state, 1, &format!("{action} {stage}"), now), "OK\n");
+        }
+        assert_eq!(command(&mut state, 1, &format!("M {stage} CLEAR 0"), now), "OK\n");
+        let clear = command(&mut state, 1, "SYNC RESULTS ANIM", now);
+        assert!(clear.contains("RESULTS S 3500\n"), "{clear}");
+        let carry = if stage == 3 { wallet } else { 100 };
+        let recycle = format!("M {stage} RECYCLE {stage} 0 {carry}");
+        assert_eq!(command(&mut state, 1, &recycle, now), "OK\n");
+        if stage < 3 {
+            now += Duration::from_millis(3500);
+        }
+    }
+    let last = command(&mut state, 1, "SYNC RESULTS ANIM", now);
+    assert!(last.contains(&format!("SCORE_LEDGER 3 {wallet} 0 0 400 0 {}\n", (wallet + 400).min(200_000))), "{last}");
+    (state, now + Duration::from_millis(3500), parse_sync_rev(&last).unwrap())
+}
+
+fn assert_p4_snapshot(text: &str, phase: char, budget: i32) -> u64 {
+    let mode = text.find("GAME_MODE 1\n").expect("score mode");
+    let opening = text.find(&format!("OPENING_SUN 4 {budget}\n")).expect("opening budget");
+    assert!(text.contains(&format!("ROOM {phase} 4 ")) && mode < opening, "{text}");
+    if matches!(phase, 'L' | 'C' | 'R') {
+        assert!(text.contains(&format!("STAGE_SUN 4 {budget} 0 0 0 0\n")), "{text}");
+    }
+    assert!(text.contains("STAGE 4 4 4 ") && !text.contains("\nWAVE ") && !text.contains("\nBOSS "), "{text}");
+    assert!(text.lines().any(|line| line.starts_with("ENDLESS 4 ") && line.ends_with(" 150000")), "{text}");
+    parse_sync_rev(text).unwrap()
+}
+
+#[test]
+fn score_p4_wire_budgets_and_resume() {
+    for (wallet, expected) in [(3600, 4000), (3601, 4001), (3650, 4050), (200_000, 200_000)] {
+        for hosted in [false, true] {
+            let (mut state, now, rev) = score_p4_loading(wallet, hosted);
+            let full = command(&mut state, 1, &format!("SYNC RESULTS ANIM {rev}"), now);
+            assert_ne!(assert_p4_snapshot(&full, 'L', expected), rev);
+            if !hosted {
+                // Run-RelayScoreSunTests.ps1 pipes these exact LAN bytes to RelayClient.
+                println!("P4_WIRE {expected}\n{}JOINED room-id\n{full}P4_END", state.game_config.wire());
+            }
+            state.disconnect(1, now);
+            state.admit(2, super::RoomAdmission::Resume { extensions: &[], key: "host-key" }, now).unwrap();
+            let resumed = command(&mut state, 2, "SYNC RESULTS ANIM 0", now);
+            assert_p4_snapshot(&resumed, 'L', expected);
+        }
+    }
+}
+
+#[test]
+fn score_p4_reserve_caps_direct_and_transmuted_budgets() {
+    for (wallet, before, after) in [(3500, 3900, 4050), (199_550, 199_950, 200_000)] {
+        for (tier, choice, reward) in [(2, "reserve", ""), (1, "transmutation", " 2:reserve")] {
+            let (mut state, now, _) = score_p4_loading(wallet, false);
+            assert_eq!(command(&mut state, 1, "LOAD 4", now), "OK\n");
+            p4_slot_reset(&mut state, 1, tier);
+            let offer = format!("AUGMENT 4 1 {tier} 1 0 0 - {choice} haste damage");
+            assert_eq!(command(&mut state, 1, &offer, now), "OK\n");
+            let rev = assert_p4_snapshot(&command(&mut state, 1, "SYNC", now), 'C', before);
+            let pick = format!("AUGMENT 4 1 {tier} 2 0 1 {choice} {choice} haste damage{reward}");
+            assert_eq!(command(&mut state, 1, &pick, now), "OK\n");
+            assert_eq!(state.member(1).stage_sun_budget, after);
+            let full = command(&mut state, 1, &format!("SYNC {rev}"), now);
+            assert_ne!(assert_p4_snapshot(&full, 'C', after), rev);
+        }
+    }
+}
+
+#[test]
+fn score_p4_phase_changes_and_endless_clock() {
+    let (mut state, mut now, mut rev) = score_p4_loading(3650, true);
+    for (phase, action) in [('L', ""), ('C', "LOAD 4"), ('R', "PICK 4"), ('P', "PREP_READY 4")] {
+        if phase == 'R' {
+            let tier = state.member(1).augments[0].tier;
+            assert_eq!(command(&mut state, 1, &format!("AUGMENT 4 1 {tier} 1 0 3 -"), now), "OK\n");
+        }
+        if !action.is_empty() {
+            assert_eq!(command(&mut state, 1, action, now), "OK\n");
+        }
+        let full = command(&mut state, 1, &format!("SYNC RESULTS ANIM {rev}"), now);
+        let next = assert_p4_snapshot(&full, phase, 4050);
+        assert_ne!(next, rev);
+        rev = next;
+        now += Duration::from_secs(1);
+        let compact = command(&mut state, 1, &format!("SYNC RESULTS ANIM {rev}"), now);
+        let remaining = if phase == 'P' { 149_000 } else { 150_000 };
+        assert_eq!(compact, format!("SYNC_OK {rev} E {remaining}\n"));
+    }
+    for _ in 0..37 {
+        now += Duration::from_secs(4);
+        assert_eq!(command(&mut state, 1, "PING", now), "PONG\n");
+    }
+    let end = command(&mut state, 1, &format!("SYNC RESULTS ANIM {rev}"), now + Duration::from_secs(1));
+    assert!(end.contains("ROOM F 4 ") && end.contains("RESULTS V "), "{end}");
+    assert!(end.lines().any(|line| line.starts_with("ENDLESS 4 ") && line.ends_with(" 0")), "{end}");
+    assert_ne!(parse_sync_rev(&end).unwrap(), rev);
+}
+
 #[test]
 fn pact_transmutation_replicates_once_to_both_seats_and_viewer() {
     let now = Instant::now();

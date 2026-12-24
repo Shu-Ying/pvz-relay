@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub const SCORE_STAGE_COUNT: usize = 4;
+// Wire budget for both OPENING_SUN and STAGE_SUN, before the board's wallet cap.
+pub const MAX_SCORE_SUN_BUDGET: i32 = 200_000;
 pub const MAX_WAVE_PAYLOAD_BYTES: usize = 1000;
 pub const VASE_DROP: &str = "vase_drop";
 pub const PROTECT_SUNFLOWER: &str = "protect-sunflower";
@@ -1097,7 +1099,8 @@ pub fn compute_transition_ledger(
         .saturating_add(interest)
         .saturating_add(refund)
         .saturating_add(supply)
-        .saturating_add(reserve);
+        .saturating_add(reserve)
+        .min(MAX_SCORE_SUN_BUDGET);
     ScoreTransitionLedger {
         wallet_carryover: wallet,
         interest_sun: interest,

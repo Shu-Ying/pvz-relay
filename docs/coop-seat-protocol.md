@@ -2,7 +2,9 @@
 
 ## 房间身份
 
-`COOP_CAP 1 2` 声明当前合作协议。房间服务仍识别旧的 `COOP_CAP 1 1`，合席和开局要求双方声明当前修订，因为旧的声明无法区分实际画面格式。等待态用 `COOP_INVITE <seat> <memberId>` 邀请、`COOP_REPLY <0|1> <inviterId>` 拒绝或接受、`COOP_CANCEL` 撤回。通常由邀请方模拟。如果邀请涉及房主，房主留在 1P。合席释放 2P 的逻辑槽位。两人仍各自持有登录连接及恢复凭据。`COOP_LEAVE` 解除合席并把 2P 放回一个空槽，房间没有空槽时保持原配对。`LEAVE` 始终可用于退出房间。
+> **模式范围**：一期**计分模式（Score Mode，`game_mode = 1`）禁用 2P 合作合席**；双人同草坪 2P 合作仅适用于竞速模式（Race Mode）。
+
+`COOP_CAP 1 2` 声明当前合作协议。房间服务仍识别旧的 `COOP_CAP 1 1`，合席和开局要求双方声明当前修订，因为旧的声明无法区分实际画面格式。基础协商收到 `COOP_CAPABLE 1 2` 后，客户端再发送 `COOP_CAP 1 2 1` 探测扩展能力位 0（独立超能手套槽），支持的服务端返回 `COOP_CAPABLE 1 2 1`。等待态用 `COOP_INVITE <seat> <memberId>` 邀请、`COOP_REPLY <0|1> <inviterId>` 拒绝或接受、`COOP_CANCEL` 撤回。通常由邀请方模拟。如果邀请涉及房主，房主留在 1P。合席释放 2P 的逻辑槽位。两人仍各自持有登录连接及恢复凭据。`COOP_LEAVE` 解除合席并把 2P 放回一个空槽，房间没有空槽时保持原配对。`LEAVE` 始终可用于退出房间。
 
 支持合作的连接在房间快照中收到 `COOP_SELF`、`COOP_SEAT` 和 `COOP_SUN <match> <base_sun> <seat_bonus_sun>`。1P 的旧 `OPENING_SUN` 仍传合计。双方共用逻辑席位的经验、海克斯和关卡玩法奖励。战斗、刷怪、加载完成、选卡完成、进度和接力上报由 1P 的逻辑席位负责。
 
@@ -44,7 +46,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 | ---: | --- | --- |
 | 1 | PhaseSync | 无，阶段和修订号位于头部 |
 | 2 | PauseSync | `stateVersion:u64` 与 3 B 暂停状态 |
-| 3 | PartnerStarTableSync | 2P → 1P。76 个按植物编号排列的 `u8` 星级，未解锁和无星级植物为 0。开局、重绑及之后每 2 秒发送。支持金币结算、已选海克斯列表和手套状态的客户端分别另发正文为 `room-coins`、`held-augments` 和 `super-glove` 的消息 |
+| 3 | PartnerStarTableSync | 2P → 1P。按植物编号排列的 `u8` 星级表（长度随本局最高可用扩展自适应：76 / 77 / 78 / 79 / 80 字节，未解锁和无星级植物为 0）。开局、重绑及之后每 2 秒发送。支持金币结算、战斗同步、已选海克斯列表、超能手套就绪态与独立手套槽的客户端另发正文为 `room-coins`、`battle-sync-v1`、`held-augments`、`super-glove` 与 `glove-slot`（需服务端已确认 `COOP_CAPABLE 1 2 1`）的能力声明消息 |
 | 4 | InputCmd | `action:u8` 与下表所列参数 |
 | 5 | InputAck | `result:u8 + stateVersion:u64`，头部带原 `cmdSeq` |
 | 6 | DualHudState | 详见下文。状态变化时限频发送，重绑和切换阶段后重发。`cmdSeq=1` 只发给 2P，`cmdSeq=2` 只发给观战端，`cmdSeq=0` 同时发给两者 |
@@ -120,8 +122,15 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 1. `stateVersion:u64 + p1Sun:u16 + p2Sun:u16 + butterCooldownTicks:u16 + voteRemainingMs:u32 + voteRevision:u32 + p1Vote:u8 + p2Vote:u8`。未投票为 255。
 2. `optionCount:u8`，接每项 `len:u8 + perkId:bytes[len]`，最多 3 项，每个 ID 最长 64 B。
 3. `slotCount:u8`，最多 11 格。每格为 `slotId:u16 + owner:u8 + displayOrder:u8 + seed:u8 + imitater:u8 + charges:u8 + maxCharges:u8 + price:u16 + cooldownTicks:u16 + cooldownTotalTicks:u16 + slotMachineTicks:u16 + flags:u8 + slotVersion:u32`。空卡、无模仿目标为 255。标志位 0 可买且就绪、1 正在冷却、2 使用老虎机、3 为强制卡、4–5 为星级、6 为天选、7 为老虎机大奖。
-4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池最多 53 个植物编号，使用 0–48、53、75、76 和 77。启用原始豌豆射手时星级表为 78 字节。否则，启用原始向日葵时为 77 字节，其余情况沿用 76 字节。星级表保留 49–52 和 54–74 的占位。
-5. 可选尾部 `extensions:u8`。按位 0、位 2、位 3、位 4、位 1 的顺序写入存在的字段。位 5 不占额外字节，仅在 2P 声明支持已选海克斯和手套状态时通过私有 HUD 标记 1P 超能手套当前可用。位 0 携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。位 2 携带 `bonusSlotIndex:u8`，指向「万能口袋」追加的槽位。位 3 携带三个按候选顺序排列的 `u16` 刷新价格，0 表示该位置没有可用替换。位 4 携带 `count:u8` 和对应数量的 `definition:u16 + quality:u8 + level:u16`，来自 1P 实际持有的海克斯。位 1 携带 `plantRound:u8 + plantRounds:u8` 和剩余 1–3 个候选植物编号。这时投票索引对应植物。合作端应使用同版本客户端。
+4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池现支持最多 **55 个**合法植物编号（经典 `0–48` + 外置扩展 `53、75、76、77、78、79`，协议编码校验上限 `poolSize <= NUM_SEEDS_IN_CHOOSER = 80`）。`PartnerStarTableSync` 星级表按本局已启用的最高扩展植物自适应长度：启用闪电芦苇（`79`）时为 **80 字节**，仅到菜问（`78`）时为 **79 字节**，仅到原始豌豆射手（`77`）时为 **78 字节**，仅到原始向日葵（`76`）时为 **77 字节**，其余情况为 **76 字节**；中间 `49–52` 和 `54–74` 保留占位为 `0`。
+5. 可选尾部 `extensions:u8`。按**独立手套槽冷却（若位 7 置位）**、位 0、位 2、位 3、位 4、位 6、位 1 的顺序写入存在的字段：
+   - **位 5（`32`）**与**位 7（`128`）**：合作超能手套槽可选能力。2P 通过 `PartnerStarTableSync` 发送 `super-glove` 并在服务端确认 `COOP_CAPABLE 1 2 1` 后发送 `glove-slot`。仅双方均支持独立手套槽时，1P 在私有 HUD 置位 **bit 7（`128`）** 表示拥有独立超能手套槽，紧随 `extensions` 字节之后按小端写入 `superGloveCooldown:u16`（剩余冷却游戏刻，范围 `0–10000`，每秒 100 刻）；旧端仅通过位 5（`32`）标记超能手套当前可用（不占额外字节）。公开观战 HUD 始终清零位 5 与位 7，不携带超能手套持有与冷却字段。
+   - **位 0（`1`）**携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。
+   - **位 2（`4`）**携带 `bonusSlotIndex:u8`，指向「万能口袋」追加的槽位。
+   - **位 3（`8`）**携带三个按候选顺序排列的 `u16` 刷新价格，0 表示该位置没有可用替换。
+   - **位 4（`16`）**携带 `count:u8` 和对应数量的 `definition:u16 + quality:u8 + level:u16`，来自 1P 实际持有的海克斯。
+   - **位 6（`64`）**在 2P 声明 `battle-sync-v1` 时携带 1 字节阳光赠送等待状态（私有 HUD 专属）。
+   - **位 1（`2`）**携带 `plantRound:u8 + plantRounds:u8` 和剩余 1–3 个候选植物编号，此时投票索引对应植物。合作端应使用同版本客户端。
 
 海克斯和植物奖励每轮共用一份候选，双方各投一票，20 秒内可改票。同票立即结算，截止后单票胜出，异票随机二选一，零票随机。刷新候选会更新修订号并清空双方投票。战斗卡组由双方分别选卡并确认。
 
@@ -143,20 +152,23 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 
 ## Phase 3 接入
 
-在 Host 主线程用 `Board::CoopHotspots()` 取可点热区，热区类型对应 InputCmd 的 3、4、5。代际 ID 和漂流木 `netId` 必须随对应的画面帧同步，切换 `boardEpoch` 时清除。2P 通过 `RelayClient::SendCoopInput()` 发操作，`TakeCoopInputReceipt()` 返回指令结果与状态版本。HUD 和光标可分别从 `CoopHud()`、`CoopPeerCursor()` 读取。正式画面由 `RelaySpectatorView::CaptureCoopRaw` / `EncodeCoopRaw`（后台压缩线程）与 `SendCoopFrame()` 发送，2P 在 `CoopStageWidget` 通过后台 `CoopFrameDecoder` 解码并在 60+ FPS 下做坐标与 `animTime` 插值渲染；外部观战端在 `Board::Draw` 叠加只读 `CoopHudView::DrawDualHud` 与 `DrawPerkVoteOverlay`。
+在 Host 主线程用 `Board::CoopHotspots()` 取可点热区，热区类型对应 InputCmd 的 3、4、5。代际 ID 和漂流木 `netId` 必须随对应的画面帧同步，切换 `boardEpoch` 时清除。2P 通过 `RelayClient::SendCoopInput()` 发操作，`TakeCoopInputReceipt()` 返回指令结果与状态版本。HUD 和光标可分别从 `CoopHud()`、`CoopPeerCursor()` 读取。**战斗期（`Phase::Playing`）**默认统一走 **`RelaySync v2`** 单源同步管线：1P 由 `RelaySyncEncoderV2` 采集状态差分并附带 `SEC_COOP_EXT`（同步权威热区、轨道载台，并保留 **600 ms 掉落物墓碑** `mCoinTombstones` 保证 2P 点击刚消失的阳光/金币仍可完成拾取闭环校验），经 `/coop/frame`（或 LAN UDP）发送（单条消息上限 `64 KiB` 以容纳 GOP 追帧合包）；2P 在 `CoopStageWidget` 通过 `RelaySyncReplicaV2`（`ReplicaHubV2`）以原生显示帧率渲染；外部观战端在 `Board::Draw` 叠加只读 `CoopHudView::DrawDualHud` 与 `DrawPerkVoteOverlay`。**选卡与开场阶段（`Choosing` / `Draft` / `Intro`）**继续沿用轻量 `CoopIntroVersion = 10`；旧版战斗帧管线 `CoopVersion = 9`（`CoopFramePipeline`）已退役，仅保留 `-legacy-sync-v1` 启动参数用于紧急回退。
 
-### 高压采集和播放
+### 战斗期 `RelaySync v2` 与传统帧布局
 
-1P 仅对 2P 光标命中的实体和血条范围生成悬停数据，四周容差 24 逻辑像素，优先真实命中，最多保留两个。静止光标每 400 ms 刷新，超过 1,200 ms 不再使用像素位置。旧版 2P 按格中心近似。血条、元素槽、点击热区独立采集。普通观战保留原策略。
+#### 1. 现行默认通道（战斗期 `RelaySync v2` + 开场 `CoopIntroVersion = 10`）
 
-可见僵尸超过 50 或植物、僵尸、子弹合计超过 160 时，合作粒子上限从 320 降为 160。超过 120 或合计超过 300 时降为 96。高压候选不超过对应上限的两倍，优先冲击类，省略普通直射子弹的地面阴影。
+- **战斗期（`Phase::Playing`）**：使用 `RelaySync v2`（24 B 明文包头 `"RS"`，`ProtocolVersion = 2`，详见 [protocol/relay.md](../protocol/relay.md#现行生效版本号总表) 与 `RelaySyncV2.h`）。存在活跃 2P 时 1P 采集间隔默认 `sampleIntervalTicks = 3`（约 30 Hz 级节拍、60 帧 GOP），按需附带 `SEC_COOP_EXT`（`1 << 6`，同步权威热点与轨道状态）；服务端 `SeatSyncCache` 以 `CoopPartner` 高优先级零解压扇出，单条消息上限 `64 KiB`（`MaxFrameMessage = 65536`）；1P 编码器对移除的掉落物保留 **600 ms 墓碑映射**（`ResolveCoinDataArrayId`）以保证高延迟下 2P 拾取与热区校验闭环。
+- **选卡与开场期（`Choosing` / `Draft` / `Intro`）**：继续使用轻量 **`CoopIntroVersion = 10`**（`CoopVersion + 1`，单帧载荷上限 `32,936 B`，不含 20 B 外层帧头），复用下文偶数版本的 6 B 开场状态与 `REANIM_READYSETPLANT` 动画图元。
 
-2P 最多持有三张解码帧，结合 hostTick、采集序号与到达时间选择播放帧对。延迟限制在 16～120 ms，位置外推最多四分之一帧且不超过 25 ms，动画相位不外推。断流超过 250 ms 后直接采用恢复首帧。相同实体、种类、类型的重复组件按出现次序配对。播放时间轴、匹配缓存都只在本地使用。
+#### 2. 传统合作帧二进制布局（开场 `CoopIntroVersion = 10` 沿用；战斗帧 `CoopVersion = 9` 仅 `-legacy-sync-v1` 回退）
 
-### 合作画面帧二进制布局
+> 以下旧版采集裁剪与二进制布局仅适用于选卡/开场 `CoopIntroVersion = 10`，以及显式开启 `-legacy-sync-v1` 回退时的旧战斗帧 `CoopVersion = 9`。严禁在已退役的 `CoopVersion = 9` 管线上继续追加战斗期新特性。
 
-- 帧信道允许发送阶段为 `Choosing`、`Draft`、`Intro`、`Playing`、`Settling`、`Transition`（单帧上限 `32,936 B`，不含 20 B `match + boardEpoch + sequence` 外层帧头）。
-- 开场帧使用版本 8，战斗帧使用版本 7。新版可读取版本 1 至 6 的旧帧，联机时双方应使用同版客户端。压缩帧由 `'C','Z', version(u8), rawSize(u16 LE)` 和 zlib `Z_BEST_SPEED` 载荷组成，仅在严格小于未压缩体积时启用。未压缩帧以 `'C','F', version(u8)` 开头，不校验构建提交哈希。
+- 1P 仅对 2P 光标命中的实体和血条范围生成悬停数据，四周容差 24 逻辑像素，优先真实命中，最多保留两个。静止光标每 400 ms 刷新，超过 1,200 ms 不再使用像素位置。旧版 2P 按格中心近似。血条、元素槽、点击热区独立采集。
+- 高压降档（旧管线）：可见僵尸超过 50 或植物、僵尸、子弹合计超过 160 时，合作粒子上限从 320 降为 160；超过 120 或合计超过 300 时降为 96，优先冲击类，省略普通直射子弹的地面阴影。2P 最多持有三张解码帧，延迟限制在 16～120 ms，位置外推最多四分之一帧且不超过 25 ms，断流超过 250 ms 后直接采用恢复首帧。
+- 帧信道允许发送阶段为 `Choosing`、`Draft`、`Intro`、`Playing`、`Settling`、`Transition`（旧包体上限 `32,936 B`，不含 20 B `match + boardEpoch + sequence` 外层帧头）。
+- 开场帧使用 **`CoopIntroVersion = 10`**，旧回退战斗帧使用 **`CoopVersion = 9`**（联机时双方应使用同版客户端）。压缩帧由 `'C','Z', version(u8), rawSize(u16 LE)` 和 zlib `Z_BEST_SPEED` 载荷组成，仅在严格小于未压缩体积时启用。未压缩帧以 `'C','F', version(u8)` 开头，不校验构建提交哈希。
 - 固定头（36 B）：`'C','F', version(u8), boardEpoch(u64), hostTick(u32), frameSeq(u32), background(u8), poolCounter(u32), wave(u8), waveCount(u8), waveProgress(u8), zombossWarningRow(i8), truncatedCritical(u16), truncatedDecorative(u16), hotspotCount(u8), audioCount(u8), drawableCount(u16)`。
 - 偶数版本在固定头与变长区之间增加 6 B 开场状态 `boardX:i16 + revealTick:u16 + revealCard:u8 + chooserVisible:u8`。2P 用镜头横坐标和街道僵尸图元绘制原版预览，用揭晓刻数和结果绘制同一抽取动画，并在 1P 的选卡界面开放后显示操作控件。旧版房间服务只从 `Intro` 开始转发画面。
 - 开场帧可使用现有动画图元携带 `REANIM_READYSETPLANT`。2P 在画面中心按 1P 的动画进度绘制，并在本关首次显示时播放原版音效。两端均需使用支持该动画图元的客户端。

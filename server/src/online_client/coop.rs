@@ -454,7 +454,9 @@ mod tests {
                 ..Default::default()
             };
             if seq == 1 {
-                ext.p2_slots = vec![Default::default(); 2];
+                // 12 x 14-byte slots plus 806 x 15-byte hotspots fill the first frame.
+                ext.hotspots.truncate(806);
+                ext.p2_slots = vec![Default::default(); 12];
                 ext.tracks = Some([(60, 1), (120, 0)]);
             }
             let payload = SyncFramePayloadV2 { coop_ext: Some(ext), ..Default::default() };

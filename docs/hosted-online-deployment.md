@@ -75,7 +75,7 @@ cargo +stable build --manifest-path server/Cargo.toml --locked --release --targe
 .\pvz-relay-server.exe
 ```
 
-切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=36`、`requires_password=true`、`spectate_enabled=true`。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
+切到可执行文件所在目录运行。Linux 使用 `./pvz-relay-server`。在另一个 PowerShell 窗口执行 `Invoke-RestMethod http://127.0.0.1:8766/health`，Linux 执行 `curl -fsS http://127.0.0.1:8766/health`。按示例配置应得到 `status=ok`、`protocol_version=42`、`requires_password=true`、`spectate_enabled=true`、`coop_enabled=true`（同时包含 `cloud_save_enabled`、`speedrun_leaderboard_enabled`、`profile_sync_enabled`、`qq_avatar_enabled`、`coop_version` 与 `coop_capabilities` 等字段）。Ctrl+C 停止服务。房间和恢复凭证在内存中，重启后玩家需要重新建房。
 
 ## 已有 Debian 节点切换 YAML
 
@@ -131,14 +131,14 @@ curl -fsS http://127.0.0.1:8765/health
 
 ```caddyfile
 relay-test.example.com {
-    @relay path /health /api/stats/* /game /spectate /coop /coop/frame /config /version.json
+    @relay path /health /api/stats/* /game /spectate /coop /coop/frame /config /version.json /avatar/*
     handle @relay {
         reverse_proxy 127.0.0.1:8766
     }
 }
 ```
 
-将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
+将域名换成自己的测试域名，执行 `caddy validate --config Caddyfile --adapter caddyfile`，按部署方式加载配置，再用 `https://<域名>/health` 探测。常规公网部署开放 Caddy 的 TCP 80 和 443，Rust 的 `8766` 仅在环回地址监听。若 Caddy 与 Rust 分开部署，让 Rust 监听私网地址，防火墙将该 TCP 端口限制为仅代理主机可达。`/avatar/*` 仅在 `deploy/pvz-relay-server.yaml` 开启 `qq_avatar_enabled` 时返回头像（关闭时返回 404）；`/api/stats/*` 须保留 `X-Stats-Token` 请求头并避免在代理日志中明文记录；`/admin/*` 管理接口（如预约更新与 `/admin/avatar/evict`）使用 HMAC-SHA256 鉴权，仅限受控运维来源访问，严禁无限制暴露给公网。Windows 入口机另负责 `/version.json`、`/servers.json`、`/chat_emojis/*` 与 `/internal/pvz/*`（完整模板见 [CNB 与运维配置](cnb/README.md) 及 [Caddyfile 示例](cnb/windows/Caddyfile)）。Android 使用客户端内置的公有信任根，域名证书需要链到受支持的公有 CA。 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)
 
 官方联机节点直连 Rust 服务，客户端安装包由 CNB 公开 Release 分发。 [版本分发与主服切换](release.md)
 
@@ -182,7 +182,7 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 3. 观察潜水僵尸从陆地入水后下潜。要提高普通鸭子救生圈僵尸的出现频率，可调高 `waves.zombies.10.weight`。让割草机和泳池清洁车分别到达水陆交界，确认车体退出后波次可继续。
 4. 可在该关的 `waves.stages.<难度>.<关次>.zombiePool` 加入撑杆（3）、冰车（12）和矿工（17）。观察矿工出生行的首列地形，以及冰车和撑杆触水后的处理。联机时让一只已转行的僵尸从上家进门，确认下家收到的行与进门时一致。
 
-`GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。在线协议版本 18 与客户端一起更新。
+`GET /config` 返回当前配置。用响应的 `ETag` 作为下一次的 `If-None-Match`，或用 `?hash=<config_hash>`，匹配时返回 304，否则返回 Gzip JSON、新的 `ETag` 与 `X-Config-Hash`。Hash 是响应解压后 JSON 字节的 SHA-256。房间创建时锁定快照，`GET /config?room=<room_id>` 返回该房间的版本。房间释放后该地址返回 404。现行公网主协议版本为 `42`，需与客户端配套更新（版本演进总表见 [protocol/relay.md](../protocol/relay.md#现行生效版本号总表)）。
 
 植物和僵尸的生命值用 `SeedType` 和 `ZombieType` 数字 ID，头盔与正面护盾分别用 `HelmType` 和 `ShieldType`，见 [枚举定义](../client/src/ConstEnums.h)。星级用图鉴存档中的植物键和 1–3 档。修改门槛时保留三档严格递增。海克斯按词条 ID 配置，`enabled: false` 或权重为零时跳过。波次按难度和原有顺序编号，雷雨关用 `lightning`，每关支持 1–6 面旗。变种按基线编号覆盖，可配置概率门槛、波次、装备、花费和权重。字段缺失、类型错误或超出各读取点的接受范围时，使用相应内置值。
 
@@ -195,42 +195,44 @@ New-NetFirewallRule -DisplayName 'PVZ hosted relay LAN test' -Direction Inbound 
 
 ## 公网协议
 
-在 `ws://127.0.0.1:8766/game` 上收发 JSON 文本消息。每个请求得到一条响应。连接的第一条应用消息必须是 `hello`，错误口令或版本不匹配会返回错误并关闭连接。通过后，列表、房间操作和对局命令使用同一条连接。观战快照使用独立的 `/spectate` 连接。
+在 `ws://127.0.0.1:8766/game` 上收发 JSON 文本消息。每个请求得到一条响应。连接的第一条应用消息必须是 `hello`，错误口令或版本不匹配会返回错误并关闭连接。通过后，列表、房间操作和对局命令使用同一条连接。观战与合作画面分别使用独立的 `/spectate` 与 `/coop/frame` 连接。各协议通道现行生效版本号总表见 [protocol/relay.md](../protocol/relay.md#现行生效版本号总表)。
 
 | `type` | 字段和响应 |
 | --- | --- |
-| `hello` | `protocol_version: 36`，可选 `server_password`。成功返回 `hello` 和 `protocol_version`。支持客户端预先生成入房恢复凭证的服务端还返回 `join_resume_token: true`。 |
-| `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty` 和 `locked`。满员房间仍可浏览，加入按钮不可用。 |
-| `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `room_password_hex`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
-| `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，有房间口令时发送 `room_password_hex`。服务端声明 `join_resume_token` 时，可选发送客户端随机生成的 32 位十六进制 `resume_token`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
-| `resume` | `room_id`、`resume_token`。成功返回 `joined` 和房间锁定的 `config_hash`，保留原席位及凭证，旧连接被关闭。每条新连接先完成 `hello`。 |
-| `command` | `line` 为一条不带换行的对局命令，例如 `SYNC`、`READY 1` 或 `LEAVE`。返回 `command` 和 `text`。命令错误沿用 `ERR code`。公网 `ROOM` 行从 [局域网对局顺序](../protocol/relay.md) 中去掉 `port` 字段，`CONFIG` 为 `CONFIG capacity difficulty name_hex password_hex`。公网通过 `LEAVE` 离开房间。 |
+| `hello` | `protocol_version: 42`，可选 `client_uid`（UUID v4 归位提示）与 `server_password`。成功返回 `hello`、`protocol_version` 与 `join_resume_token: true`（支持客户端预先生成入房恢复凭证）。 |
+| `cloud_save_auth` | `save_key`（仅官方目录且开启云存档能力的节点可用）。返回 `cloud_save_auth_result`（`valid`、`error`、`max_slots`、`slots`）。 |
+| `list` | 返回房主在线的等待室列表 `rooms`。每项包含 `room_id`、`name_hex`、`host_name_hex`、`capacity`、`occupied`、`difficulty`、`locked`、`allow_spectate` 与 `game_mode`（`0` 竞速 / `1` 计分）。满员房间仍可浏览，加入按钮不可用。 |
+| `create` | `capacity`、`difficulty`、`name_hex`、`identity`、`avatar`、`player_name_hex`，可选 `client_uid`、`extensions`、`allow_spectate`（默认 `true`）、`game_mode`（默认 `0`）、`room_password_hex`、云存档成对字段 `cloud_save_key` / `cloud_save_slot`（1–3）、续档 `resume_code`、QQ 头像/速通榜字段 `want_qq_avatar` 与 `save_key`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
+| `join` | `room_id`、`identity`、`avatar`、`player_name_hex`，可选 `client_uid`、`extensions`、`watch`（`true` 加入固定观战席）、`resume_token`（32 位十六进制）、`room_password_hex`、`want_qq_avatar` 与 `save_key`。成功返回 `joined`、`room_id`、`resume_token` 和 `config_hash`。 |
+| `resume` | `room_id`、`resume_token`，可选 `client_uid`、`extensions`。成功返回 `joined`、`room_id`、`resume_token` 和房间锁定的 `config_hash`，保留原席位及凭证，旧连接被关闭。每条新连接先完成 `hello`。 |
+| `command` | `line` 为一条不带换行的对局命令，可选 `want_qq_avatar` / `save_key`（房间内 `AVATAR` 切换使用）。返回 `command` 和 `text`；命令错误沿用 `ERR code`。支持 `SYNC [RESULTS [ANIM]] [known_rev]` 增量短路：全量响应在 `STATE`/`OK` 前附带 `SYNC_REV <rev>`，离散状态未变且无一次性排空事件时服务端直接回单行紧凑 `SYNC_OK <rev> [B/E/R/S/F/V ...]` 仅刷新动态时钟，失配或无基线时客户端发 `SYNC 0` 自愈。公网 `ROOM` 行从 [局域网对局顺序](../protocol/relay.md) 中去掉 `port` 字段，`CONFIG` 为 `CONFIG capacity difficulty [allow_spectate] name_hex password_hex`。公网通过 `LEAVE` 离开房间。 |
 | `spectate_ticket` | `match_id` 必须是成员当前正在玩的对局。成功返回 `spectate_ticket` 和字符串 `ticket`。关闭观战时返回 `SPECTATE_DISABLED`。 |
+| `coop_ticket` | `match_id`、`seat`、`role`（`P1`/`P2`/`S`）、`channel`（`C`/`F`）、`version`（`1`）、`capabilities`（`1`）。返回 `coop_ticket` 与 `ticket`（计分模式禁用 2P 合作）。 |
 
-`create`、`join`（含观战）和 `resume` 在 `hello` 成功后可携带 `extensions`，为 0–64 项无符号 64 位整数数组，省略等同于 `[]`。按稳定槽位追加，前四项对应 53、75、76、77，中间缺项填 0，尾部缺项按 0 处理。版本不符在握手时返回 `VERSION`，低于发布清单的 `min_protocol` 时返回 `VERSION_OUTDATED`。开局交集、观战和重连校验与[局域网握手](../protocol/relay.md)一致。
+`create`、`join`（含观战）和 `resume` 在 `hello` 成功后可携带 `extensions`，为 0–64 项无符号 64 位整数数组，省略等同于 `[]`。按稳定槽位追加，槽位 0–5 依次对应植物 53、75、76、77、78、79，槽位 6 对应火把僵尸（33），中间缺项填 0，尾部缺项按 0 处理。版本不符在握手时返回 `VERSION`，低于发布清单的 `min_protocol` 时返回 `VERSION_OUTDATED`。开局交集、观战和重连校验与[局域网握手](../protocol/relay.md)一致。
 
-`*_hex` 是 UTF-8 的小写十六进制编码。房间口令省略或设为 `-` 表示无口令。`identity` 是安装标识，使用 1–128 个 ASCII 字母、数字、连字符或下划线，`avatar` 为 0–4。JSON 层失败返回 `{"type":"error","code":"..."}`，例如 `SERVER_PASSWORD`、`VERSION`、`SERVER_FULL`、`FULL` 或 `SESSION`。恢复凭证仅用于原服务器和房间，应避免复制到日志或邀请文本。
+`*_hex` 是 UTF-8 的小写十六进制编码。房间口令省略或设为 `-` 表示无口令。`identity` 是安装标识，使用 1–128 个 ASCII 字母、数字、连字符或下划线，`avatar` 为 0–4。JSON 层失败返回 `{"type":"error","code":"..."}`，例如 `SERVER_PASSWORD`、`VERSION`、`SERVER_FULL`、`FULL` 或 `SESSION`。恢复凭证与 `save_key` 严禁复制到日志或邀请文本。
 
 在房间内，每隔不到 6 秒发送 `SYNC` 或应用层 `PING`。等待室断线席位保留 15 秒，对局内保留 30 秒。房主主动离开或保留期结束后，在线席位中编号最小者接任。无人在线但仍有可恢复席位时，首个恢复者接任。战斗期间房主退席后，其他在线玩家继续同一局。加载和选卡期间退回等待室。最后一个席位释放后开始空房计时，回收后可再次建房。
 
-### 合作侧链
+### 合作侧链与战斗期 `RelaySync v2`
 
-`/game` 负责房间会话及合作票据。`/coop` 承载有序控制。`/coop/frame` 保留最新待发帧，面向座内 2P。外部观众用独立只读票据订阅合作控制状态，原观战画面仍走 `/spectate`。合作画面优先使用共享出站额度，达到单对限额时降帧。启用两条合作路由后，可用同一代理分别限制接收画面和控制，确认限制画面时控制收发仍可推进。 [合作协议](coop-seat-protocol.md)
+`/game` 负责房间会话及合作/观战票据。`/coop` 承载有序控制消息。战斗期（`Phase::Playing`），普通观战（`/spectate`）与合作 2P（`/coop/frame`）默认统一走单源 **`RelaySync v2`** 状态差分二进制流（24 字节明文包头 `"RS"`，`ProtocolVersion = 2`，配套控制短帧 `"RI"` 6 B `REQ_IFRAME`、`"RN"` 10 B `SYNC_NACK`、`"RC"` 12 B `CURSOR_SUB`）。选卡/开场阶段继续保留轻量 `CoopIntroVersion = 10`。外部观众用独立只读票据订阅合作控制状态，观战画面走 `/spectate`。合作画面优先使用共享出站额度，达到单对限额时降帧。启用两条合作路由后，可用同一代理分别限制接收画面和控制，确认限制画面时控制收发仍可推进。 [合作协议](coop-seat-protocol.md)
 
 ### `/spectate` 观战 WebSocket
 
 1. 在已认证的 `/game` 上申请票据，再连接 `/spectate` 并发送 `{"type":"bind","ticket":"..."}`。服务器返回 `{"type":"bound"}`。票据有效期 10 秒，绑定原房间、对局、席位和 `/game` 连接，只能使用一次。无效、已用或过期票据返回 `SPECTATE_TICKET` 并关闭连接。
-2. 观看者发送 `{"type":"watch","seat":2,"generation":1}`。座位编号为 1–4，必须是其他席位，观看代次使用非零整数。切换对象时使用新的代次，发 `seat=0` 取消订阅。
-3. 发布者收到 `publish` 消息，包含 `max_bytes_per_sec`、`max_fps`、`max_frame_bytes` 和 `recommended_interval_ms`。按上限发送可选压缩的二进制完整快照。没有观众时三个上限为零，停止发帧。服务器会跳过超出发布上限的帧，收到超过协议大小上限的消息时关闭观战连接。
-4. 每位观看者最多有一帧待写，后来的完整帧覆盖尚未写入的旧帧。下载头依次是版本 `1`（1 字节）、`match_id`（8 字节）、来源座位（1 字节）、`generation`（4 字节）、帧序号（4 字节），多字节字段为小端序，随后是可选压缩的快照。订阅代次 `generation` 属于观看连接，服务端共享帧载荷，在写出时为每路拼接一次完整消息。
-5. 单帧写入超过 1.5 秒时，服务端关闭该观战连接。仍在对局的客户端依次等待 0.5、1、2、4、8 秒，上限为 8 秒。每次取新票据并恢复当前订阅。观战连接稳定保持至少 10 秒后，下次断开的退避从 0.5 秒开始。退出观战取消订阅，离开对局取消重连。
+2. 观看者发送 `{"type":"watch","seat":2,"generation":1}`（或 `RelaySync v2` 的 12 字节 `"RC"` `CURSOR_SUB` 控制短帧携带 `have_epoch`/`have_seq` 进行 80 ms 防抖热续传）。座位编号为 1–4，必须是其他席位，观看代次使用非零整数。切换对象时使用新的代次，发 `seat=0` 取消订阅。
+3. 发布者收到 `publish` 消息，包含 `max_bytes_per_sec`、`max_fps`、`max_frame_bytes` 和 `recommended_interval_ms`。战斗期默认发布 `RelaySync v2` 帧（24 B 明文 `"RS"` 包头 + 按需压缩增量载荷，单条 WebSocket 二进制消息上限 **`64 KiB`** 以容纳合包追帧）。没有观众且无 2P 合作搭档时上限为零，发布端休眠停止发帧。服务端通过 `SeatSyncCache` 维护每席 2 秒 GOP 环形缓存（最多 64 帧尾链），仅读取 24 B 明文包头而不解压/重压缩载荷，以引用计数 `Bytes` 向 `CoopPartner`（高优）和 `Spectator`（次优）双级 QoS 扇出；新观众加入、F8 换座、慢观众整组跳 GOP 与 `SYNC_NACK` 均严格单向隔离，不会向发布端发送 `REQ_IFRAME`。收到超过协议大小上限的消息时关闭观战连接。
+4. **历史回退链路（仅 `-legacy-sync-v1`）**：旧版 `v37` 完整帧（单帧有效载荷上限 `32,956` B）与 `CoopVersion = 9` 已退役，仅在显式启用 `-legacy-sync-v1` 时回退使用。旧链路下每位观看者最多保留一帧待写，下载头依次为版本 `1`（1 B）、`match_id`（8 B）、来源座位（1 B）、`generation`（4 B）、帧序号（4 B）共 18 B（小端序），随后是可选压缩的快照。
+5. 单次写停滞超过 3 秒（`WRITE_TIMEOUT = 3000 ms`）时，服务端关闭该观战连接。仍在对局的客户端依次等待 0.5、1、2、4、8 秒，上限为 8 秒。每次取新票据并恢复当前订阅。观战连接稳定保持至少 10 秒后，下次断开的退避从 0.5 秒开始。退出观战取消订阅，离开对局取消重连。
 
 ## 手动检查
 
 在同一服务打开至少三条 WebSocket 连接，分别用不同的 `identity`。测试发送示例如下。
 
 ```json
-{"type":"hello","protocol_version":36,"server_password":"replace-this-password"}
+{"type":"hello","protocol_version":42,"server_password":"replace-this-password"}
 {"type":"create","extensions":[],"capacity":2,"difficulty":0,"name_hex":"526f6f6d","identity":"seat-a","avatar":0,"player_name_hex":"416c696365"}
 {"type":"join","extensions":[],"room_id":"REPLACE_WITH_ROOM_ID","identity":"seat-b","avatar":1,"player_name_hex":"426f62"}
 {"type":"command","line":"SYNC"}
@@ -280,7 +282,7 @@ Windows 和 Android 均在游戏存档目录读取 `relay-servers.json`。首次
 2. **Windows A、Android B 与第三位玩家 C**加入同一个三人或四人房，开局后由 B、C 同时点击 A 的头像。三端确认 B、C 看到同一个战场，A 每个更新只上传一份二进制快照。**B**再切换到 C，确认收到 C 的首张完整快照后才换画面。**C**退出观战，确认 A 停止上传，B 取消后 C 也停止上传。
 3. **部署端**把测试服配置热更新为 `spectate_publish_max_fps: 10` 并等待一次刷新，打开两场对局做观战，再把每路和全局出站上限分别调为 `65536` 和 `98304` 做限速复测。两场对局持续制造画面变化，核对发布通知中的限额、单个发布者每秒至多 10 帧，以及观战降帧后仍能跟上最新画面。用可解帧的代理统计至少 10 秒的二进制消息，出站应用字节上限等于相应速率乘观测时长，再加上令牌桶初始额度（单路为一帧，共享桶取最小帧容量与速率除以 30 的较大值，后者最多 4000000 B）。
 4. **流量观测端**只阻塞一名观众的 `/spectate` 下行。使用能对该连接停止读取上游的测试代理，让 TCP 缓冲填满，持续发帧直至写超时。**被限观众**同时操作暂停、恢复或赠礼，**其他玩家**确认相应操作与其他观众的画面照常到达。记录该观众重新取票和连接的间隔，连续快速失败时退避应增长到 8 秒。解除阻塞后应自动恢复当前订阅，且不会补播旧帧。若代理持续读取并缓存上游，服务器写入仍可能成功，无法触发本项超时。
-5. **协议观测端**可用同一套测试服复核边界。两房都有同编号的对局和座位时，各凭据只收到原房间快照。重放已用票据应返回 `SPECTATE_TICKET`。在绑定的 `/spectate` 上发送超过 32,956 字节的二进制消息，应只关闭该观战连接，原 `/game` 仍可 `PING`。**部署端**再单独重载 Caddy，若连接被关掉，**双端**应在席位保留期内回到原对局并恢复当前观战。
+5. **协议观测端**可用同一套测试服复核边界。两房都有同编号的对局和座位时，各凭据只收到原房间快照。重放已用票据应返回 `SPECTATE_TICKET`。在绑定的 `/spectate` 上发送超过 64 KiB（`MAX_WS_MESSAGE = 65,536` 字节；`-legacy-sync-v1` 回退单帧上限仍为 32,956 字节）的二进制消息，应只关闭该观战连接，原 `/game` 仍可 `PING`。**部署端**再单独重载 Caddy，若连接被关掉，**双端**应在席位保留期内回到原对局并恢复当前观战。
 6. **部署端**设 `spectate_enabled: false` 后重启。**双端**确认健康探测显示 `false`，点击队友观战显示服务端已关闭观战，对局控制仍可用。**Windows**再用 `Play-Lobby-Dual.bat` 复测 LAN 发现、开局、互看观战、解散重建。
 
 ## 主服切换与回退
