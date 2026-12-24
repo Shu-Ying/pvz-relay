@@ -680,6 +680,7 @@ async fn dispatch(
             identity,
             avatar,
             player_name_hex,
+            sunflower_trophy,
             extensions,
             use_qq_avatar,
             avatar_save_key,
@@ -700,6 +701,7 @@ async fn dispatch(
                 identity: &identity,
                 avatar: &avatar.to_string(),
                 name_hex: &player_name_hex,
+                sunflower_trophy,
             };
             let mut creation =
                 if cloud_save_key.is_some() || cloud_save_slot.is_some() || resume_code.is_some() {
@@ -734,6 +736,7 @@ async fn dispatch(
             identity,
             avatar,
             player_name_hex,
+            sunflower_trophy,
             extensions,
             use_qq_avatar,
             avatar_save_key,
@@ -755,6 +758,7 @@ async fn dispatch(
                 identity: &identity,
                 avatar: &avatar.to_string(),
                 name_hex: &player_name_hex,
+                sunflower_trophy,
             };
             let password_hex = room_password_hex.as_deref().unwrap_or("-");
             let admission = if watch {

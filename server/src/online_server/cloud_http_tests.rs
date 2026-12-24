@@ -107,6 +107,7 @@ fn profile() -> MemberProfile<'static> {
         identity: "host",
         avatar: "0",
         name_hex: "41",
+        sunflower_trophy: 0,
     }
 }
 async fn start(mock: &mut Mock) -> (Rooms, Membership) {

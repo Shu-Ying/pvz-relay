@@ -10,7 +10,7 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 42;
+pub(super) const VERSION: u32 = 43;
 
 fn default_true() -> bool {
     true
@@ -47,6 +47,8 @@ pub(crate) enum Request {
         avatar: u8,
         player_name_hex: String,
         #[serde(default)]
+        sunflower_trophy: u8,
+        #[serde(default)]
         #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(default)]
@@ -65,6 +67,8 @@ pub(crate) enum Request {
         identity: String,
         avatar: u8,
         player_name_hex: String,
+        #[serde(default)]
+        sunflower_trophy: u8,
         #[serde(default)]
         #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,

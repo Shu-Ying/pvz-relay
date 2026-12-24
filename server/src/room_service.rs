@@ -58,8 +58,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-// Active LAN room handshake version ("44"); corresponds to online protocol VERSION = 42.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "44";
+// Active LAN room handshake version ("45"); corresponds to online protocol VERSION = 43.
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "45";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -288,6 +288,7 @@ struct Member {
     key: String,
     identity: String,
     avatar: u8,
+    sunflower_trophy: u8,
     avatar_token: Option<String>,
     avatar_rev: u32,
     name: String,
@@ -497,6 +498,7 @@ pub struct MemberProfile<'a> {
     pub identity: &'a str,
     pub avatar: &'a str,
     pub name_hex: &'a str,
+    pub sunflower_trophy: u8,
 }
 
 pub enum RoomAdmission<'a> {
@@ -4061,7 +4063,7 @@ fn require_host(host: bool) -> Result<(), RoomError> {
 
 #[cfg(feature = "online-server")]
 pub(crate) fn validate_online_host(profile: MemberProfile<'_>) -> Result<(), RoomError> {
-    if !valid_token(profile.identity) {
+    if !valid_token(profile.identity) || profile.sunflower_trophy > 2 {
         return Err("INVALID");
     }
     parse_avatar(profile.avatar)?;
@@ -4080,8 +4082,9 @@ fn prepare_member(
         identity,
         avatar,
         name_hex,
+        sunflower_trophy,
     } = profile;
-    if !valid_token(key) || !valid_token(identity) {
+    if !valid_token(key) || !valid_token(identity) || sunflower_trophy > 2 {
         return Err("INVALID");
     }
     let avatar = parse_avatar(avatar)?;
@@ -4103,6 +4106,7 @@ fn prepare_member(
         key: key.into(),
         identity: identity.into(),
         avatar,
+        sunflower_trophy,
         #[cfg(feature = "online-server")]
         leaderboard_token: None,
         #[cfg(feature = "online-server")]
@@ -4174,6 +4178,14 @@ fn parse_avatar(avatar: &str) -> Result<u8, RoomError> {
         .parse::<u8>()
         .ok()
         .filter(|avatar| *avatar < 5)
+        .ok_or("INVALID")
+}
+
+pub(super) fn parse_sunflower_trophy(trophy: &str) -> Result<u8, RoomError> {
+    trophy
+        .parse::<u8>()
+        .ok()
+        .filter(|&value| value <= 2)
         .ok_or("INVALID")
 }
 

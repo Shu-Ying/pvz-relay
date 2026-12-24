@@ -32,6 +32,27 @@ impl SeatModifiers {
     };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SunflowerTrophyBonusConfig {
+    pub enabled: bool,
+    pub silver_self_percent: i32,
+    pub silver_teammate_percent: i32,
+    pub gold_self_percent: i32,
+    pub gold_teammate_percent: i32,
+}
+
+impl Default for SunflowerTrophyBonusConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            silver_self_percent: 3,
+            silver_teammate_percent: 1,
+            gold_self_percent: 5,
+            gold_teammate_percent: 2,
+        }
+    }
+}
+
 #[test]
 fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     let config = GameConfig::parse(br#"{"seatModifiers":[{},{},{"bonus_sun":150,"seed_cd_reduction":2}]}"#).unwrap();
@@ -269,6 +290,46 @@ impl GameConfig {
 
     pub fn blind_box_health(&self) -> i32 {
         self.int(&["blind_box", "shell_health"], 75, 1, 100_000)
+    }
+
+    pub fn multiplayer_body_health_bonus_per_extra_seat(&self) -> f64 {
+        self.clamped_number(
+            &["waves", "multiplayerBodyHealthBonusPerExtraSeat"],
+            0.05,
+            0.0,
+            1.0,
+        )
+    }
+
+    pub fn sunflower_trophy_bonus(&self) -> SunflowerTrophyBonusConfig {
+        let d = SunflowerTrophyBonusConfig::default();
+        SunflowerTrophyBonusConfig {
+            enabled: self.boolean(&["sunflower_trophy_bonus", "enabled"], d.enabled),
+            silver_self_percent: self.int(
+                &["sunflower_trophy_bonus", "silver", "selfPercent"],
+                d.silver_self_percent,
+                0,
+                100,
+            ),
+            silver_teammate_percent: self.int(
+                &["sunflower_trophy_bonus", "silver", "teammatePercent"],
+                d.silver_teammate_percent,
+                0,
+                100,
+            ),
+            gold_self_percent: self.int(
+                &["sunflower_trophy_bonus", "gold", "selfPercent"],
+                d.gold_self_percent,
+                0,
+                100,
+            ),
+            gold_teammate_percent: self.int(
+                &["sunflower_trophy_bonus", "gold", "teammatePercent"],
+                d.gold_teammate_percent,
+                0,
+                100,
+            ),
+        }
     }
 
     fn clamped_number(&self, path: &[&str], default: f64, min: f64, max: f64) -> f64 {
@@ -585,4 +646,54 @@ fn waterway_tracks_config_matches_single_track_and_locked_lilypad() {
     let empty = GameConfig::parse(b"{}").unwrap();
     assert_eq!(empty.int(&["stage_mutators", "waterway_tracks", "trackCol"], 4, 0, 8), 4);
     assert!(empty.boolean(&["stage_mutators", "waterway_tracks", "lockLilyPadSlot4"], true));
+}
+
+#[test]
+fn multiplayer_body_hp_and_sunflower_trophy_config_defaults_and_bounds() {
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    for cfg in [&shipped, &example] {
+        assert_eq!(cfg.multiplayer_body_health_bonus_per_extra_seat(), 0.05);
+        let sf = cfg.sunflower_trophy_bonus();
+        assert!(sf.enabled);
+        assert_eq!(sf.silver_self_percent, 3);
+        assert_eq!(sf.silver_teammate_percent, 1);
+        assert_eq!(sf.gold_self_percent, 5);
+        assert_eq!(sf.gold_teammate_percent, 2);
+    }
+
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert_eq!(empty.multiplayer_body_health_bonus_per_extra_seat(), 0.05);
+    let sf_default = empty.sunflower_trophy_bonus();
+    assert!(sf_default.enabled);
+    assert_eq!(sf_default.silver_self_percent, 3);
+    assert_eq!(sf_default.silver_teammate_percent, 1);
+    assert_eq!(sf_default.gold_self_percent, 5);
+    assert_eq!(sf_default.gold_teammate_percent, 2);
+
+    let clamped = GameConfig::parse(
+        br#"{
+            "waves": { "multiplayerBodyHealthBonusPerExtraSeat": 2.5 },
+            "sunflower_trophy_bonus": {
+                "enabled": false,
+                "silver": { "selfPercent": -5, "teammatePercent": 200 },
+                "gold": { "selfPercent": 150, "teammatePercent": 0 }
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(clamped.multiplayer_body_health_bonus_per_extra_seat(), 1.0);
+    let sf_clamped = clamped.sunflower_trophy_bonus();
+    assert!(!sf_clamped.enabled);
+    // Out-of-range percentages (outside 0..=100) fall back to defaults per GameConfig::int
+    assert_eq!(sf_clamped.silver_self_percent, 3);
+    assert_eq!(sf_clamped.silver_teammate_percent, 1);
+    assert_eq!(sf_clamped.gold_self_percent, 5);
+    assert_eq!(sf_clamped.gold_teammate_percent, 0);
+
+    let negative = GameConfig::parse(
+        br#"{ "waves": { "multiplayerBodyHealthBonusPerExtraSeat": -0.25 } }"#,
+    )
+    .unwrap();
+    assert_eq!(negative.multiplayer_body_health_bonus_per_extra_seat(), 0.0);
 }

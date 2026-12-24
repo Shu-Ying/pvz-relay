@@ -554,30 +554,40 @@ impl RoomState {
         }
         let (extensions, rest) = super::split_extensions(rest)?;
         let admission = match (*mode, rest) {
-            ("HOST", [secret, key, identity, avatar, name_hex]) => {
+            ("HOST", [secret, key, identity, avatar, name_hex, sunflower_trophy]) => {
                 if !local || *secret != host_secret {
                     return Err("NOT_HOST");
                 }
+                let sunflower_trophy = super::parse_sunflower_trophy(sunflower_trophy)?;
                 RoomAdmission::Host(MemberProfile {
                     extensions: &extensions,
                     key,
                     identity,
                     avatar,
                     name_hex,
+                    sunflower_trophy,
                 })
             }
-            ("JOIN", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Join {
+            ("JOIN", [key, identity, avatar, name_hex, password_hex, sunflower_trophy]) => RoomAdmission::Join {
                 profile: MemberProfile {
                     extensions: &extensions,
                     key,
                     identity,
                     avatar,
                     name_hex,
+                    sunflower_trophy: super::parse_sunflower_trophy(sunflower_trophy)?,
                 },
                 password_hex,
             },
-            ("WATCH", [key, identity, avatar, name_hex, password_hex]) => RoomAdmission::Watch {
-                profile: MemberProfile { extensions: &extensions, key, identity, avatar, name_hex },
+            ("WATCH", [key, identity, avatar, name_hex, password_hex, sunflower_trophy]) => RoomAdmission::Watch {
+                profile: MemberProfile {
+                    extensions: &extensions,
+                    key,
+                    identity,
+                    avatar,
+                    name_hex,
+                    sunflower_trophy: super::parse_sunflower_trophy(sunflower_trophy)?,
+                },
                 password_hex,
             },
             ("RESUME", [key]) => RoomAdmission::Resume { key, extensions: &extensions },
@@ -1211,6 +1221,7 @@ impl RoomState {
             if self.phase == Phase::Choosing && let Some(preview) = &member.loadout_preview {
                 write!(reply, " LOADOUT {preview} {}", u8::from(member.picked)).expect("string writer");
             }
+            write!(reply, " TROPHY {}", member.sunflower_trophy).expect("string writer");
             let modifiers = self.seat_modifiers(index + 1);
             write!(
                 reply, " SEAT_MODIFIERS {} {} {} {}",
@@ -1231,8 +1242,9 @@ impl RoomState {
                 let link_offline = self.combat.as_ref().and_then(|_| self.coop_hub.partner_offline_since(index + 1));
                 let offline_since = partner.disconnected_at.into_iter().chain(link_offline).min();
                 let takeover = offline_since.is_some_and(|at| now >= at + super::PARTNER_TAKEOVER);
-                write!(reply, "COOP_SEAT {} 1 {} {} {} {} {}", index + 1, partner.id,
-                    u8::from(partner.online() && offline_since.is_none()), u8::from(takeover), partner.avatar, partner.name
+                write!(reply, "COOP_SEAT {} 1 {} {} {} {} {} TROPHY {}", index + 1, partner.id,
+                    u8::from(partner.online() && offline_since.is_none()), u8::from(takeover), partner.avatar, partner.name,
+                    if partner.coop_departed { 0 } else { partner.sunflower_trophy }
                 ).expect("string writer");
                 if self.settings.port.is_none() {
                     writeln!(
@@ -1247,9 +1259,9 @@ impl RoomState {
                 }
             } else if coop && member.coop_capable {
                 if self.settings.port.is_none() {
-                    writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 - - 0", index + 1).expect("string writer");
+                    writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 - TROPHY 0 - 0", index + 1).expect("string writer");
                 } else {
-                    writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 -", index + 1).expect("string writer");
+                    writeln!(reply, "COOP_SEAT {} 1 0 0 0 0 - TROPHY 0", index + 1).expect("string writer");
                 }
             }
         }

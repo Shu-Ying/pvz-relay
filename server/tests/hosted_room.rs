@@ -78,6 +78,7 @@ fn hosted_room(now: Instant) -> RoomState {
         identity,
         avatar: "0",
         name_hex: "706c61796572",
+        sunflower_trophy: 0,
     };
     room.admit(1, RoomAdmission::Host(profile("host-key", "host-id")), now)
         .unwrap();

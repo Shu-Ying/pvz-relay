@@ -432,7 +432,8 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             rest @ ..,
         ] if rest.is_empty()
             || matches!(rest, ["0" | "1"])
-            || matches!(rest, ["0" | "1", "0" | "1"]) => Ok((
+            || matches!(rest, ["0" | "1", "0" | "1"])
+            || matches!(rest, ["0" | "1", "0" | "1", "0" | "1" | "2"]) => Ok((
             Request::Create {
                 client_uid: None,
                 cloud_save_key: None,
@@ -448,6 +449,7 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
                 identity,
                 avatar: avatar.parse().map_err(|_| "INVALID")?,
                 player_name_hex,
+                sunflower_trophy: rest.get(2).map_or(Ok(0), |v| v.parse().map_err(|_| "INVALID"))?,
                 use_qq_avatar: false,
                 avatar_save_key: None,
             },
@@ -462,22 +464,31 @@ fn admission_request(line: &str, join_resume_token: bool) -> Result<(Request<'_>
             avatar,
             player_name_hex,
             password,
-        ] => Ok((
-            Request::Join {
-                client_uid: None,
-                extensions,
-                room_id,
-                watch: (*mode == "WATCH").then_some(true),
-                resume_token: (join_resume_token && *resume_token != "-").then_some(*resume_token),
-                room_password_hex: (*password != "-").then_some(*password),
-                identity,
-                avatar: avatar.parse().map_err(|_| "INVALID")?,
-                player_name_hex,
-                use_qq_avatar: false,
-                avatar_save_key: None,
-            },
-            Some(room_id),
-        )),
+            sunflower_trophy,
+        ] => {
+            let sunflower_trophy = sunflower_trophy
+                .parse::<u8>()
+                .ok()
+                .filter(|&v| v <= 2)
+                .ok_or("INVALID")?;
+            Ok((
+                Request::Join {
+                    client_uid: None,
+                    extensions,
+                    room_id,
+                    watch: (*mode == "WATCH").then_some(true),
+                    resume_token: (join_resume_token && *resume_token != "-").then_some(*resume_token),
+                    room_password_hex: (*password != "-").then_some(*password),
+                    identity,
+                    avatar: avatar.parse().map_err(|_| "INVALID")?,
+                    player_name_hex,
+                    sunflower_trophy,
+                    use_qq_avatar: false,
+                    avatar_save_key: None,
+                },
+                Some(room_id),
+            ))
+        }
         ["RESUME", crate::room_service::ROOM_HANDSHAKE_VERSION, room_id, resume_token] => Ok((
             Request::Resume {
                 client_uid: None,
@@ -825,9 +836,9 @@ mod tests {
             let values: Vec<_> = (0..n).map(|i| u64::MAX - i as u64).collect();
             let csv = values.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
             for command in [
-                "CREATE 2 0 41 - id 0 41".to_string(),
-                format!("JOIN {V} room token id 0 41 -"),
-                format!("WATCH {V} room token id 0 41 -"),
+                "CREATE 2 0 41 - id 0 41 1 0 2".to_string(),
+                format!("JOIN {V} room token id 0 41 - 1"),
+                format!("WATCH {V} room token id 0 41 - 2"),
                 format!("RESUME {V} room token"),
             ] {
                 let line = format!("{command} ext={csv}");
@@ -872,7 +883,7 @@ mod tests {
             serde_json::json!({
                 "type": "create", "extensions": [123, 456], "capacity": 4, "difficulty": 2, "name_hex": name,
                 "room_password_hex": password, "identity": identity, "avatar": 4,
-                "player_name_hex": name, "allow_spectate": true, "want_qq_avatar": false, "game_mode": 0
+                "player_name_hex": name, "sunflower_trophy": 0, "allow_spectate": true, "want_qq_avatar": false, "game_mode": 0
             })
         );
     }

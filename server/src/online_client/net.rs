@@ -33,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 42;
+pub(super) const VERSION: u32 = 43;
 
 fn default_true() -> bool {
     true
@@ -86,6 +86,7 @@ pub(super) enum Request<'a> {
         identity: &'a str,
         avatar: u8,
         player_name_hex: &'a str,
+        sunflower_trophy: u8,
         #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +106,7 @@ pub(super) enum Request<'a> {
         identity: &'a str,
         avatar: u8,
         player_name_hex: &'a str,
+        sunflower_trophy: u8,
         #[serde(rename = "want_qq_avatar")]
         use_qq_avatar: bool,
         #[serde(skip_serializing_if = "Option::is_none")]

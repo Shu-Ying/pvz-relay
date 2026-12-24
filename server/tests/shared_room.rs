@@ -13,6 +13,7 @@ fn admitted_members_use_the_same_room_commands_without_a_listener() {
         identity: "host-id",
         avatar: "0",
         name_hex: "486f7374",
+        sunflower_trophy: 0,
     };
     let guest = MemberProfile {
         extensions: &[],
@@ -20,6 +21,7 @@ fn admitted_members_use_the_same_room_commands_without_a_listener() {
         identity: "guest-id",
         avatar: "1",
         name_hex: "4775657374",
+        sunflower_trophy: 0,
     };
 
     room.admit(1, RoomAdmission::Host(host), now).unwrap();

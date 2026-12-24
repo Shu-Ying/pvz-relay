@@ -33,6 +33,7 @@ fn hosted_room_default_and_deployment_capacity() {
         identity: "host-id",
         avatar: "0",
         name_hex: "686f7374",
+        sunflower_trophy: 0,
     };
     let _members: Vec<_> = (1..=200)
         .map(|id| rooms.create(id, settings(), host, now).unwrap())
@@ -63,6 +64,7 @@ fn empty_rooms_release_capacity_but_reserved_members_can_resume() {
         identity: "host-id",
         avatar: "0",
         name_hex: "686f7374",
+        sunflower_trophy: 0,
     };
     let (id, member) = rooms.create(1, settings(), host, now).unwrap();
     drop(member);
@@ -105,7 +107,7 @@ fn config_reload_preserves_existing_room_snapshots_and_rejects_malformed_json() 
     let path = std::env::temp_dir().join(format!("pvz-game-config-{:032x}.json", rand::random::<u128>()));
     let rooms = Rooms::new(3, Duration::from_secs(1)).with_game_config(path.clone());
     let settings = || RoomSettings::hosted(2, 0, "74657374", "-").unwrap();
-    let host = MemberProfile { extensions: &[], key: "host-token", identity: "host-id", avatar: "0", name_hex: "686f7374" };
+    let host = MemberProfile { extensions: &[], key: "host-token", identity: "host-id", avatar: "0", name_hex: "686f7374", sunflower_trophy: 0 };
     let now = Instant::now();
     assert_eq!(rooms.config.latest().bytes(), b"{}");
 
@@ -214,7 +216,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 42);
+    assert_eq!(VERSION, 43);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -795,7 +797,7 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
-    assert_eq!(VERSION, 42);
+    assert_eq!(VERSION, 43);
     let mut partner = Peer::authenticated(&url).await;
     let mut other = Peer::authenticated(&url).await;
     assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");
@@ -910,6 +912,7 @@ async fn list_512_max_length_rooms_roundtrip_without_write_buffer_full() {
             identity: &identity,
             avatar: "1",
             name_hex: &max_host_name_hex,
+            sunflower_trophy: 0,
         };
         let (_room_id, member) = rooms.create(idx, room_settings, profile, now).unwrap();
         _holders.push(member);
@@ -984,6 +987,78 @@ async fn list_512_max_length_rooms_roundtrip_without_write_buffer_full() {
         assert!(room_lines[0].contains(&max_room_name_hex));
         assert!(room_lines[511].contains(&max_host_name_hex));
     }
+
+    service.abort();
+}
+
+#[tokio::test]
+async fn online_v43_sunflower_trophy_create_join_watch_and_reject_invalid() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let settings = Settings::parse(br#"{"server_password":"server-secret"}"#).unwrap();
+    let service = tokio::spawn(super::serve(listener, settings));
+    let url = format!("ws://{address}/game");
+
+    let mut host = Peer::authenticated(&url).await;
+    // Invalid trophy (>= 3) on Create must be rejected
+    let mut bad_create = create("host-bad");
+    bad_create["sunflower_trophy"] = json!(3);
+    assert_eq!(host.request(bad_create).await["code"], "INVALID");
+
+    // Valid Create with Gold trophy (2)
+    let mut create_req = create("host-gold");
+    create_req["room_password_hex"] = json!("-");
+    create_req["sunflower_trophy"] = json!(2);
+    let created = host.request(create_req).await;
+    assert_eq!(created["type"], "joined");
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    // Invalid trophy (>= 3) on Join must be rejected
+    let mut bad_guest = Peer::authenticated(&url).await;
+    let mut bad_join = join(&room_id, "guest-bad", "-");
+    bad_join["sunflower_trophy"] = json!(3);
+    assert_eq!(bad_guest.request(bad_join).await["code"], "INVALID");
+
+    // Valid Join with Silver trophy (1)
+    let mut guest = Peer::authenticated(&url).await;
+    let mut guest_join = join(&room_id, "guest-silver", "-");
+    guest_join["sunflower_trophy"] = json!(1);
+    assert_eq!(guest.request(guest_join).await["type"], "joined");
+
+    // Valid Watch with Gold trophy (2) -> transition to 2P coop on seat 2 -> inherits TROPHY 2
+    let mut watcher = Peer::authenticated(&url).await;
+    let mut watch_req = join(&room_id, "watcher-gold", "-");
+    watch_req["watch"] = json!(true);
+    watch_req["sunflower_trophy"] = json!(2);
+    assert_eq!(watcher.request(watch_req).await["type"], "joined");
+
+    for peer in [&mut host, &mut guest, &mut watcher] {
+        peer.command("COOP_CAP 1 2").await;
+    }
+    let sync1 = host.command("SYNC").await;
+    assert!(sync1.contains("MEMBER 1 ") && sync1.contains(" TROPHY 2 SEAT_MODIFIERS "), "sync1={sync1}");
+    assert!(sync1.contains("MEMBER 2 ") && sync1.contains(" TROPHY 1 SEAT_MODIFIERS "), "sync1={sync1}");
+
+    let guest_id = sync1
+        .lines()
+        .find_map(|line| line.strip_prefix("MEMBER 2 ").and_then(|t| t.split_ascii_whitespace().next()))
+        .unwrap()
+        .to_string();
+    assert_eq!(watcher.command(&format!("COOP_INVITE 2 {guest_id}")).await, "OK\n");
+    let watcher_id = guest
+        .command("SYNC")
+        .await
+        .lines()
+        .find_map(|line| line.strip_prefix("COOP_SELF ").and_then(|t| t.split_ascii_whitespace().nth(2)))
+        .unwrap()
+        .to_string();
+    assert_eq!(guest.command(&format!("COOP_REPLY 1 {watcher_id}")).await, "OK\n");
+
+    let sync2 = host.command("SYNC").await;
+    assert!(
+        sync2.lines().any(|line| line.starts_with("COOP_SEAT 2 1 ") && line.ends_with(" TROPHY 2 - 0")),
+        "sync2={sync2}"
+    );
 
     service.abort();
 }

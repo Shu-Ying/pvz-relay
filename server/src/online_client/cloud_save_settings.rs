@@ -531,7 +531,7 @@ async fn forged_health_and_watch_cannot_obtain_cloud_credentials() {
         let peer = unsafe { pvz_online_create_room_ex(&input, ptr::null(), true, ptr::null(),
             ptr::null(), ptr::null(), 0, ptr::null(), true, i32::from(want), c"sample".as_ptr()) };
         let mode = if watching { "WATCH" } else { "JOIN" };
-        let line = format!("{mode} {} room - player 1 41 -\n", crate::room_service::ROOM_HANDSHAKE_VERSION);
+        let line = format!("{mode} {} room - player 1 41 - 0\n", crate::room_service::ROOM_HANDSHAKE_VERSION);
         assert!(unsafe { pvz_online_peer_send(peer, line.as_ptr(), line.len()) });
         tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
         unsafe { super::peer::pvz_online_peer_free(peer) };

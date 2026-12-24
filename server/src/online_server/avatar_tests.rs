@@ -437,6 +437,7 @@ fn lan_v37_sync_lines_omit_qq_avatar_fields() {
                 identity: "id1",
                 avatar: "0",
                 name_hex: "41",
+                sunflower_trophy: 0,
             }),
             now,
         )

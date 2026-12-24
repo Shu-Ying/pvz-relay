@@ -1466,6 +1466,7 @@
   ],
   "waves": {
     "flagHealthBonus": {"hardPerFlag": 0.06, "extremePerFlag": 0.08},
+    "multiplayerBodyHealthBonusPerExtraSeat": 0.05,
     "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.02},
     "timing": {
       "firstTicks": 2000,
@@ -2828,6 +2829,17 @@
       "24": 0,
       "32": 15,
       "33": 5
+    }
+  },
+  "sunflower_trophy_bonus": {
+    "enabled": true,
+    "silver": {
+      "selfPercent": 3,
+      "teammatePercent": 1
+    },
+    "gold": {
+      "selfPercent": 5,
+      "teammatePercent": 2
     }
   }
 }

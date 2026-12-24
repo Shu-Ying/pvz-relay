@@ -1236,6 +1236,7 @@ fn lan_f8_udp_rc_before_tcp_spectate_rebinds_subscription_without_leak() {
                     identity: "obs-99",
                     avatar: "0",
                     name_hex: "4f",
+                    sunflower_trophy: 0,
                 },
                 password_hex: "-",
             },

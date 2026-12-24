@@ -399,7 +399,8 @@ fn room(settings: &[&str]) -> (RoomState, Instant) {
                 "host-key",
                 "host-id",
                 "0",
-                "486f7374"
+                "486f7374",
+                "0",
             ],
             now
         ),
@@ -429,6 +430,7 @@ fn join(
             "1",
             "4775657374",
             pass,
+            "0",
         ],
         now,
     )
@@ -1090,7 +1092,7 @@ fn teammate_setup_is_visible_before_picking_and_survives_reconnect() {
     }
     assert!(command(&mut room, 1, "SYNC", now).contains(" 3 1 1 seed-cooldown damage seed-cooldown"));
     assert_eq!(command(&mut room, 3, "LOADOUT_PREVIEW 1 6 0,1 1,49", now), "OK\n");
-    assert!(command(&mut room, 1, "SYNC", now).contains(" LOADOUT 6 0,1 1,49 0 SEAT_MODIFIERS 1 1 0 0\n"));
+    assert!(command(&mut room, 1, "SYNC", now).contains(" LOADOUT 6 0,1 1,49 0 TROPHY 0 SEAT_MODIFIERS 1 1 0 0\n"));
     assert_eq!(command(&mut room, 3, "PICK 1", now), "OK\n");
     assert!(command(&mut room, 1, "SYNC", now).contains("ROOM P 1 "));
 }
@@ -1329,6 +1331,7 @@ fn room_service_retries_an_initial_host_handshake_only_for_the_original_local_ho
         "host-id",
         "0",
         "486f7374",
+        "0",
     ];
     let mut wrong_identity = hello;
     wrong_identity[5] = "someone-else";
@@ -1608,7 +1611,7 @@ fn imitater_preview_checks_each_shared_fingerprint_and_ownership() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     room.member_mut(1).extensions = vec![1, 2, 3, 4];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=1,9,3"], now).unwrap();
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", "ext=1,9,3"], now).unwrap();
     for (actor, cmd) in [(2, "READY 1"), (1, "START"), (1, "LOAD 1"), (2, "LOAD 1")] {
         assert_eq!(command(&mut room, actor, cmd, now), "OK\n");
     }
@@ -1628,7 +1631,7 @@ fn imitater_gifts_require_shared_target_and_preserve_both_star_levels() {
             room.member_mut(1).extensions = vec![1, 2, 3, 4, 5, 6];
             let ext = if compatible { "ext=1,2,3,4,5,6" } else { "ext=9,8" };
             room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-                "room-id", "guest-key", "guest-id", "1", "4775657374", "-", ext], now).unwrap();
+                "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", ext], now).unwrap();
             start(&mut room, now, &[2]);
             for actor in [1, 2] {
                 assert_eq!(command(&mut room, actor, "M 1 CARDREADY HEX", now), "OK\n");
@@ -1652,7 +1655,7 @@ fn primal_sunflower_requires_matching_packs() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     room.member_mut(1).extensions = vec![0, 0, 42, 54];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,42"], now).unwrap();
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", "ext=0,0,42"], now).unwrap();
     start(&mut room, now, &[2]);
     assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 42\n"));
     for actor in [1, 2] {
@@ -1667,7 +1670,7 @@ fn primal_pea_requires_matching_packs() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     room.member_mut(1).extensions = vec![0, 0, 0, 54];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,0,54"], now).unwrap();
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", "ext=0,0,0,54"], now).unwrap();
     start(&mut room, now, &[2]);
     assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 0 54\n"));
     for actor in [1, 2] {
@@ -1676,7 +1679,7 @@ fn primal_pea_requires_matching_packs() {
     assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 77 -1 175", now), "GIFTED 1\n");
     assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 77 -1\n"));
     assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,0,0"], now), Err("EXTENSIONS"));
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "0", "ext=0,0,0"], now), Err("EXTENSIONS"));
 }
 
 #[test]
@@ -1684,7 +1687,7 @@ fn bonkchoy_requires_matching_packs() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     room.member_mut(1).extensions = vec![0, 0, 0, 0, 54];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,0,0,54"], now).unwrap();
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", "ext=0,0,0,0,54"], now).unwrap();
     start(&mut room, now, &[2]);
     assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 0 0 54\n"));
     for actor in [1, 2] {
@@ -1693,7 +1696,7 @@ fn bonkchoy_requires_matching_packs() {
     assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 78 -1 150", now), "GIFTED 1\n");
     assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 78 -1\n"));
     assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,0,0"], now), Err("EXTENSIONS"));
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "0", "ext=0,0,0"], now), Err("EXTENSIONS"));
 }
 
 #[test]
@@ -1701,7 +1704,7 @@ fn lightning_reed_requires_matching_packs() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     room.member_mut(1).extensions = vec![0, 0, 0, 0, 0, 54];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=0,0,0,0,0,54"], now).unwrap();
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", "ext=0,0,0,0,0,54"], now).unwrap();
     start(&mut room, now, &[2]);
     assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 0 0 0 0 0 54\n"));
     for actor in [1, 2] {
@@ -1710,7 +1713,7 @@ fn lightning_reed_requires_matching_packs() {
     assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 79 -1 125", now), "GIFTED 1\n");
     assert!(command(&mut room, 2, "SYNC", now).contains("CARD 1 1 79 -1\n"));
     assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,0,0"], now), Err("EXTENSIONS"));
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "0", "ext=0,0,0"], now), Err("EXTENSIONS"));
 }
 
 #[test]
@@ -1723,7 +1726,7 @@ fn lan_fingerprints_and_version_gate() {
         let ext = format!("ext={}", fields.join(","));
         room.member_mut(1).extensions = values.clone();
         room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-            "room-id", "guest-key", "guest-id", "1", "4775657374", "-", &ext], now).unwrap();
+            "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", &ext], now).unwrap();
         assert_eq!(room.shared_extensions(), values);
         start(&mut room, now, &[2]);
         let expected = format!("EXTENSIONS {}", fields.join(" "));
@@ -1731,7 +1734,7 @@ fn lan_fingerprints_and_version_gate() {
         if n > 0 {
             let short = format!("ext={}", fields[..n - 1].join(","));
             assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-                "room-id", "watch-key", "watch-id", "0", "41", "-", &short], now), Err("EXTENSIONS"));
+                "room-id", "watch-key", "watch-id", "0", "41", "-", "0", &short], now), Err("EXTENSIONS"));
         }
         room.disconnect(2, now);
         if n > 0 {
@@ -1760,7 +1763,7 @@ fn extensions_are_frozen_per_run_and_checked_on_admission() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     room.member_mut(1).extensions = vec![123, 456, 789, 42];
     room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
-        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "ext=123,789"], now).unwrap();
+        "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", "ext=123,789"], now).unwrap();
     assert_eq!(room.shared_extensions(), [123, 0]);
     start(&mut room, now, &[2]);
     assert!(command(&mut room, 2, "SYNC", now).contains("EXTENSIONS 123 0\n"));
@@ -1768,7 +1771,7 @@ fn extensions_are_frozen_per_run_and_checked_on_admission() {
     assert_eq!(command(&mut room, 2, "M 1 CARDREADY", now), "OK\n");
     assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 1 2 75 -1 0", now), "REJECT 1\n");
     assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "ext=0,456"], now), Err("EXTENSIONS"));
+        "room-id", "watch-key", "watch-id", "0", "566965776572", "-", "0", "ext=0,456"], now), Err("EXTENSIONS"));
     room.disconnect(2, now);
     assert_eq!(room.handshake_v4(4, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION,
         "room-id", "guest-key", "ext=0,0"], now), Err("EXTENSIONS"));
@@ -2711,7 +2714,7 @@ fn promoted_observer_partner_returns_to_a_player_seat_after_pairing_again() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "player-key", "player-id", "-", now).unwrap();
     room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-        "room-id", "viewer-key", "viewer-id", "0", "566965776572", "-"], now).unwrap();
+        "room-id", "viewer-key", "viewer-id", "0", "566965776572", "-", "0"], now).unwrap();
     for player in [1, 2, 3] {
         assert_eq!(command(&mut room, player, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
@@ -2737,9 +2740,9 @@ fn observer_slots_are_separate_and_an_accepted_request_uses_the_players_seat() {
     for connection in 5..=6 {
         let key = format!("viewer-key-{connection}");
         let identity = format!("viewer-id-{connection}");
-        room.handshake_v4(connection, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION, "room-id", &key, &identity, "0", "566965776572", "-"], now).unwrap();
+        room.handshake_v4(connection, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION, "room-id", &key, &identity, "0", "566965776572", "-", "0"], now).unwrap();
     }
-    assert_eq!(room.handshake_v4(7, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION, "room-id", "viewer-key-7", "viewer-id-7", "0", "566965776572", "-"], now), Err("WATCH_FULL"));
+    assert_eq!(room.handshake_v4(7, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION, "room-id", "viewer-key-7", "viewer-id-7", "0", "566965776572", "-", "0"], now), Err("WATCH_FULL"));
     for connection in [1, 5] {
         assert_eq!(command(&mut room, connection, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
     }
@@ -3011,6 +3014,7 @@ fn watch_room(
             "1",
             "5761746368",
             pass,
+            "0",
         ],
         now,
     )
@@ -3143,6 +3147,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
             avatar: "0",
             name_hex: "4775657374",
             extensions: &[],
+            sunflower_trophy: 0,
         },
         password_hex: "7077",
     };
@@ -3151,7 +3156,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "44");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "45");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -3314,11 +3319,11 @@ fn score_mode_four_step_prep_rush_wave_and_defeat_pending_leaderboard() {
         state.speedrun.enabled = true;
     }
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
-        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
+        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
     }), now).unwrap();
     state.admit(2, super::RoomAdmission::Join {
         profile: super::MemberProfile {
-            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032",
+            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
         },
         password_hex: "-",
     }, now).unwrap();
@@ -3442,7 +3447,7 @@ fn score_mode_p4_endless_victory_awards_7slot_mowers_and_remaining_asset_score()
         state.speedrun.enabled = true;
     }
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
-        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
+        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
     }), now).unwrap();
     #[cfg(feature = "online-server")]
     {
@@ -3647,7 +3652,7 @@ fn score_p4_loading(wallet: i32, hosted: bool) -> (RoomState, Instant, u64) {
         let settings = RoomSettings::hosted_with_mode(2, 1, true, crate::stage::GameMode::Score, "4e", "-").unwrap();
         let mut state = RoomState::new("room-id".into(), settings, now);
         state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
-            extensions: &[], key: "host-key", identity: "host-id", avatar: "0", name_hex: "486f7374",
+            extensions: &[], key: "host-key", identity: "host-id", avatar: "0", name_hex: "486f7374", sunflower_trophy: 0,
         }), now).unwrap();
         (state, now)
     } else {
@@ -3771,11 +3776,11 @@ fn pact_transmutation_replicates_once_to_both_seats_and_viewer() {
         state.speedrun.enabled = true;
     }
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
-        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
+        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
     }), now).unwrap();
     state.admit(2, super::RoomAdmission::Join {
         profile: super::MemberProfile {
-            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032",
+            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
         },
         password_hex: "-",
     }, now).unwrap();
@@ -3848,7 +3853,7 @@ fn parse_sync_rev(reply: &str) -> Option<u64> {
 #[test]
 fn sync_rev_short_circuit_and_discrete_change_invalidation() {
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
-    state.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key", "guest-id", "1", "4775657374", "-"], now).unwrap();
+    state.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0"], now).unwrap();
     watch_room(&mut state, 3, "obs-key", "obs-id", "-", now).unwrap();
     for c in [1, 2, 3] {
         command(&mut state, c, "CHAT SYNC", now);
@@ -3897,7 +3902,7 @@ fn sync_rev_short_circuit_and_discrete_change_invalidation() {
 #[test]
 fn sync_consecutive_identical_oneshot_events_never_swallowed() {
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
-    state.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key", "guest-id", "1", "4775657374", "-"], now).unwrap();
+    state.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0"], now).unwrap();
     assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
     assert_eq!(command(&mut state, 1, "START", now), "OK\n");
     for c in [1, 2] {
@@ -3957,11 +3962,11 @@ fn sync_dynamic_clocks_short_circuit_and_expiry_invalidates() {
     let settings = RoomSettings::parse(&["2", "1", "27015", "1", "53636f7265", "-", "1"]).unwrap();
     let mut state = RoomState::with_game_config("score-room".into(), settings, now, cfg);
     state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
-        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031",
+        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
     }), now).unwrap();
     state.admit(2, super::RoomAdmission::Join {
         profile: super::MemberProfile {
-            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032",
+            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
         },
         password_hex: "-",
     }, now).unwrap();
@@ -4055,11 +4060,11 @@ fn sync_bandwidth_four_scenarios_benchmark() {
         settings.game_mode = if mode == 1 { crate::stage::GameMode::Score } else { crate::stage::GameMode::Race };
         let mut state = RoomState::with_game_config("benchroom00000000000000000000001".into(), settings, now, cfg);
         state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
-            extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "506c6179657231",
+            extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "506c6179657231", sunflower_trophy: 0,
         }), now).unwrap();
         state.admit(2, super::RoomAdmission::Join {
             profile: super::MemberProfile {
-                extensions: &[], key: "k2", identity: "id2", avatar: "1", name_hex: "506c6179657232",
+                extensions: &[], key: "k2", identity: "id2", avatar: "1", name_hex: "506c6179657232", sunflower_trophy: 0,
             },
             password_hex: "-",
         }, now).unwrap();
@@ -4251,4 +4256,133 @@ fn sync_bandwidth_four_scenarios_benchmark() {
         assert!(r.hits > 1000, "{} hit rate too low: {}/{}", r.name, r.hits, r.ticks);
         assert!(r.ws_after * 4 < r.ws_before, "{} did not achieve >=75% reduction", r.name);
     }
+}
+
+#[test]
+fn sunflower_trophy_lan_v45_lifecycle_and_coop_sync() {
+    let now = Instant::now();
+    let settings = RoomSettings::parse(&["2", "1", "27015", "-", "-"]).unwrap();
+    let mut room = RoomState::new("room-sf".into(), settings, now);
+
+    // Invalid trophy (>= 3) rejected on HOST, JOIN, WATCH
+    assert_eq!(
+        room.handshake_v4(
+            1,
+            true,
+            "host-secret",
+            &["HOST", ROOM_HANDSHAKE_VERSION, "room-sf", "host-secret", "host-key", "host-id", "0", "486f7374", "3"],
+            now,
+        ),
+        Err("INVALID")
+    );
+    room.handshake_v4(
+        1,
+        true,
+        "host-secret",
+        &["HOST", ROOM_HANDSHAKE_VERSION, "room-sf", "host-secret", "host-key", "host-id", "0", "486f7374", "2"],
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        room.handshake_v4(
+            2,
+            false,
+            "host-secret",
+            &["JOIN", ROOM_HANDSHAKE_VERSION, "room-sf", "guest-key", "guest-id", "1", "4775657374", "-", "3"],
+            now,
+        ),
+        Err("INVALID")
+    );
+    room.handshake_v4(
+        2,
+        false,
+        "host-secret",
+        &["JOIN", ROOM_HANDSHAKE_VERSION, "room-sf", "guest-key", "guest-id", "1", "4775657374", "-", "1"],
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        room.handshake_v4(
+            3,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, "room-sf", "obs-key", "obs-id", "2", "4f6273", "-", "4"],
+            now,
+        ),
+        Err("INVALID")
+    );
+    room.handshake_v4(
+        3,
+        false,
+        "host-secret",
+        &["WATCH", ROOM_HANDSHAKE_VERSION, "room-sf", "obs-key", "obs-id", "2", "4f6273", "-", "2"],
+        now,
+    )
+    .unwrap();
+
+    for c in [1, 2, 3] {
+        assert_eq!(command(&mut room, c, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    let sync0 = command(&mut room, 1, "SYNC", now);
+    assert!(sync0.contains("MEMBER 1 1 1 0 0 486f7374 TROPHY 2 SEAT_MODIFIERS "), "sync0={sync0}");
+    assert!(sync0.contains("MEMBER 2 2 1 0 1 4775657374 TROPHY 1 SEAT_MODIFIERS "), "sync0={sync0}");
+    assert!(sync0.contains("COOP_SEAT 1 1 0 0 0 0 - TROPHY 0\n"), "sync0={sync0}");
+
+    // Seat swap preserves sunflower_trophy
+    assert_eq!(command(&mut room, 1, "SWAP 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "SWAPREPLY 1 1", now), "OK\n");
+    let sync_swapped = command(&mut room, 1, "SYNC", now);
+    assert!(sync_swapped.contains("MEMBER 1 2 1 0 1 4775657374 TROPHY 1 SEAT_MODIFIERS "), "swapped={sync_swapped}");
+    assert!(sync_swapped.contains("MEMBER 2 1 1 0 0 486f7374 TROPHY 2 SEAT_MODIFIERS "), "swapped={sync_swapped}");
+
+    // Observer (tier 2) requests 2P coop on seat 1 (member 2, tier 1) -> inherits TROPHY 2
+    assert_eq!(command(&mut room, 3, "COOP_INVITE 1 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 3", now), "OK\n");
+    let sync_coop = command(&mut room, 1, "SYNC", now);
+    assert!(sync_coop.contains("COOP_SEAT 1 1 3 1 0 2 4f6273 TROPHY 2\n"), "coop={sync_coop}");
+
+    // Reconnect preserves both member & partner sunflower_trophy
+    room.disconnect(3, now);
+    room.handshake_v4(4, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION, "room-sf", "obs-key"], now).unwrap();
+    assert_eq!(command(&mut room, 4, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    let sync_resumed = command(&mut room, 1, "SYNC", now);
+    assert!(sync_resumed.contains("COOP_SEAT 1 1 3 1 0 2 4f6273 TROPHY 2\n"), "resumed={sync_resumed}");
+
+    // Departed 2P emits TROPHY 0
+    room.member_mut(1).partner.as_mut().unwrap().coop_departed = true;
+    let sync_dep = command(&mut room, 1, "SYNC", now);
+    assert!(sync_dep.contains("COOP_SEAT 1 1 3 1 0 2 4f6273 TROPHY 0\n"), "departed={sync_dep}");
+
+    // Online hosted room (port == None): COOP_SEAT emits TROPHY <0..2> before <qq_tok> <qq_rev> (both with and without QQ avatar)
+    let hosted_settings = RoomSettings::hosted(2, 1, "4f6e6c696e65", "-").unwrap();
+    let mut online = RoomState::new("online-sf".into(), hosted_settings, now);
+    online.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &[], key: "hk", identity: "hi", avatar: "0", name_hex: "486f7374", sunflower_trophy: 1,
+    }), now).unwrap();
+    online.admit(2, super::RoomAdmission::Join {
+        profile: super::MemberProfile {
+            extensions: &[], key: "pk", identity: "pi", avatar: "1", name_hex: "5032", sunflower_trophy: 2,
+        },
+        password_hex: "-",
+    }, now).unwrap();
+    for c in [1, 2] {
+        assert_eq!(command(&mut online, c, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    let online_empty_coop = command(&mut online, 1, "SYNC", now);
+    assert!(online_empty_coop.contains("COOP_SEAT 1 1 0 0 0 0 - TROPHY 0 - 0\n"), "empty={online_empty_coop}");
+
+    assert_eq!(command(&mut online, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut online, 2, "COOP_REPLY 1 1", now), "OK\n");
+    let online_no_qq = command(&mut online, 1, "SYNC", now);
+    assert!(online_no_qq.contains("COOP_SEAT 1 1 2 1 0 1 5032 TROPHY 2 - 0\n"), "no_qq={online_no_qq}");
+
+    let p = online.member_mut(1).partner.as_mut().unwrap();
+    p.avatar_token = Some("qqtok123".into());
+    p.avatar_rev = 7;
+    let online_with_qq = command(&mut online, 1, "SYNC", now);
+    assert!(online_with_qq.contains("COOP_SEAT 1 1 2 1 0 1 5032 TROPHY 2 qqtok123 7\n"), "with_qq={online_with_qq}");
+
+    online.member_mut(1).partner.as_mut().unwrap().coop_departed = true;
+    let online_dep_qq = command(&mut online, 1, "SYNC", now);
+    assert!(online_dep_qq.contains("COOP_SEAT 1 1 2 1 0 1 5032 TROPHY 0 qqtok123 7\n"), "dep_qq={online_dep_qq}");
 }

@@ -10,6 +10,7 @@ fn join(r: &mut RoomState, id: u64, uid: String, name: &str, ext: &[u64], now: I
         identity: &key,
         avatar: "1",
         name_hex: name,
+        sunflower_trophy: 0,
     };
     let a = if id == 1 {
         RoomAdmission::Host(profile)
@@ -668,7 +669,7 @@ fn explicit_watch_never_pairs_a_returning_partner() {
     ).unwrap();
     join(&mut r, 1, cp.seats[0].last_client_uid.clone(), "41", &EXT, now);
     let profile = MemberProfile {
-        extensions: &EXT, key: "player-2", identity: "player-2", avatar: "1", name_hex: "42",
+        extensions: &EXT, key: "player-2", identity: "player-2", avatar: "1", name_hex: "42", sunflower_trophy: 0,
     };
     r.admit_online(2, RoomAdmission::Watch { profile, password_hex: "-" },
         cp.seats[0].coop_partner_uid.clone(), now).unwrap();
