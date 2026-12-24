@@ -216,7 +216,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 43);
+    assert_eq!(VERSION, 44);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -797,7 +797,7 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
-    assert_eq!(VERSION, 43);
+    assert_eq!(VERSION, 44);
     let mut partner = Peer::authenticated(&url).await;
     let mut other = Peer::authenticated(&url).await;
     assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");
@@ -1059,6 +1059,161 @@ async fn online_v43_sunflower_trophy_create_join_watch_and_reject_invalid() {
         sync2.lines().any(|line| line.starts_with("COOP_SEAT 2 1 ") && line.ends_with(" TROPHY 2 - 0")),
         "sync2={sync2}"
     );
+
+    service.abort();
+}
+
+#[tokio::test]
+async fn observer_waiting_room_full_lifecycle_sync_wake_and_v2_frames() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let settings =
+        Settings::parse(br#"{"server_password":"server-secret","spectate_enabled":true}"#).unwrap();
+    let service = tokio::spawn(super::serve(listener, settings));
+    let game_url = format!("ws://{address}/game");
+    let spectate_url = format!("ws://{address}/spectate");
+
+    let mut host = Peer::authenticated(&game_url).await;
+    let mut observer = Peer::authenticated(&game_url).await;
+
+    let mut req = create("obs-flow-host");
+    req["capacity"] = json!(1);
+    req["allow_spectate"] = json!(true);
+    req["room_password_hex"] = json!("-");
+    let created = host.request(req).await;
+    assert_eq!(created["type"], "joined");
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    // 1) Observer joins directly into observer seat while room is still in Waiting.
+    let mut watch_req = join(&room_id, "obs-flow-watcher", "-");
+    watch_req["watch"] = json!(true);
+    assert_eq!(observer.request(watch_req).await["type"], "joined");
+    let wait_sync = observer.command("SYNC").await;
+    assert!(wait_sync.contains("WATCH_SELF 1\n"), "wait_sync={wait_sync}");
+    assert!(wait_sync.contains("ROOM W "), "wait_sync={wait_sync}");
+
+    // 2) Host starts match -> Phase::Loading (L). Observer SYNC carries STAGE, HELD_AUGMENTS, STATE (seat 0).
+    assert_eq!(host.command("START").await, "OK\n");
+    let load_sync = observer.command("SYNC").await;
+    assert!(load_sync.contains("ROOM L 1 "), "load_sync={load_sync}");
+    assert!(load_sync.contains("STAGE 1 "), "load_sync={load_sync}");
+    assert!(load_sync.contains("HELD_AUGMENTS 1 "), "load_sync={load_sync}");
+    assert!(load_sync.contains("STATE 0 0 R 0 1"), "load_sync={load_sync}");
+    assert_eq!(observer.command("LOAD 1").await, "ERR WATCH_ROLE\n");
+
+    // 3) Both host and observer bind /spectate right as match enters Choosing (C).
+    assert_eq!(host.command("LOAD 1").await, "OK\n");
+    assert_eq!(host.command("PLANT_PREVIEW 1 1 0 1 2").await, "OK\n");
+    let draft_sync = observer.command("SYNC").await;
+    assert!(draft_sync.contains("ROOM C 1 "), "draft_sync={draft_sync}");
+    assert!(draft_sync.contains("PLANT_PREVIEW 1 "), "draft_sync={draft_sync}");
+    assert!(draft_sync.contains("AUGMENT 1 "), "draft_sync={draft_sync}");
+    assert!(draft_sync.contains("STATE 0 0 R 0 1"), "draft_sync={draft_sync}");
+
+    assert_eq!(host.command("LOADOUT_PREVIEW 1 8 0,1,2 0,49,1,49").await, "OK\n");
+    let choose_sync = observer.command("SYNC").await;
+    assert!(choose_sync.contains("ROOM C 1 "), "choose_sync={choose_sync}");
+    assert!(choose_sync.contains("AUGMENT 1 "), "choose_sync={choose_sync}");
+    assert!(choose_sync.contains("LOADOUT 8 0,1,2 0,49,1,49"), "choose_sync={choose_sync}");
+    assert!(choose_sync.contains("STATE 0 0 R 0 1"), "choose_sync={choose_sync}");
+    assert_eq!(observer.command("PICK 1").await, "ERR WATCH_ROLE\n");
+
+    let ticket_req = json!({"type": "spectate_ticket", "match_id": 1});
+    let host_ticket = host.request(ticket_req.clone()).await;
+    let obs_ticket = observer.request(ticket_req).await;
+    let mut pub_ws = Peer::connect(&spectate_url).await;
+    let mut obs_ws = Peer::connect(&spectate_url).await;
+    assert_eq!(pub_ws.request(json!({"type": "bind", "ticket": host_ticket["ticket"]})).await["type"], "bound");
+    assert_eq!(obs_ws.request(json!({"type": "bind", "ticket": obs_ticket["ticket"]})).await["type"], "bound");
+
+    // Initial publish notice before observer subscribes has max_fps = 0.
+    let initial_pub: Value = serde_json::from_str(pub_ws.next_message().await.to_text().unwrap()).unwrap();
+    assert_eq!(initial_pub["type"], "publish");
+    assert_eq!(initial_pub["max_fps"], 0);
+    let _obs_init = obs_ws.next_message().await;
+
+    // Observer subscribes to seat 1 (Watch + V2 CursorSub RC) during Choosing.
+    obs_ws
+        .0
+        .send(Message::text(r#"{"type":"watch","seat":1,"generation":1}"#))
+        .await
+        .unwrap();
+    let rc = crate::sync_v2::CursorSubV2 {
+        target_seat: 1,
+        switch_gen: 1,
+        have_epoch: 0,
+        have_seq: 0,
+        flags: 0,
+    }
+    .encode();
+    obs_ws.0.send(Message::binary(rc.to_vec())).await.unwrap();
+
+    // Host immediately receives publish wake (max_fps > 0) during Choosing!
+    let wake_pub: Value = serde_json::from_str(pub_ws.next_message().await.to_text().unwrap()).unwrap();
+    assert_eq!(wake_pub["type"], "publish");
+    assert!(wake_pub["max_fps"].as_u64().unwrap() > 0, "wake_pub={wake_pub}");
+
+    // Host sends CoopIntro binary frame (Mutator Reveal / Seed Chooser preview) -> observer receives it!
+    let intro_payload = b"CF\x0aobserver-mutator-reveal".to_vec();
+    pub_ws.0.send(Message::binary(intro_payload.clone())).await.unwrap();
+    let Message::Binary(intro_rx) = obs_ws.next_message().await else {
+        panic!("expected CoopIntro frame on observer /spectate");
+    };
+    assert_eq!(intro_rx[0], 1);
+    assert_eq!(intro_rx[9], 1);
+    assert_eq!(&intro_rx[18..], intro_payload.as_slice());
+
+    // 4) Host finishes augment & picks -> Choosing -> Playing (same match_id = 1).
+    let tier = choose_sync
+        .lines()
+        .find(|line| line.starts_with("AUGMENT "))
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(4)
+        .unwrap();
+    assert_eq!(host.command(&format!("AUGMENT 1 1 {tier} 1 0 3 -")).await, "OK\n");
+    assert_eq!(host.command("PICK 1").await, "OK\n");
+    let play_sync = observer.command("SYNC").await;
+    assert!(play_sync.contains("ROOM P 1 "), "play_sync={play_sync}");
+    assert!(play_sync.contains("STATE 1 0 R 0 1"), "play_sync={play_sync}");
+
+    // 5) Host immediately sends RelaySync v2 I-Frame (seq=1) + P-Frame (seq=2) -> observer receives both with 0 drops!
+    let mk_v2 = |seq: u32, base: u32| {
+        crate::sync_v2::encode_single_frame_raw(
+            base == 0,
+            0,
+            0,
+            1,
+            seq,
+            base,
+            seq * 3,
+            &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap()
+    };
+    let iframe = mk_v2(1, 0);
+    let pframe = mk_v2(2, 1);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    pub_ws.0.send(Message::binary(iframe)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    pub_ws.0.send(Message::binary(pframe)).await.unwrap();
+
+    let mut received_seqs = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while received_seqs.len() < 2 && tokio::time::Instant::now() < deadline {
+        let msg = obs_ws.next_message().await;
+        if let Message::Binary(bin) = msg {
+            // Online /spectate wraps frames in 18-byte envelope; V2 payload starts at offset 18.
+            let body = if bin.len() > 18 && bin[0] == 1 { &bin[18..] } else { &bin[..] };
+            if body.starts_with(b"RS") {
+                for f in crate::sync_v2::unpack_sync_bundle(body).unwrap() {
+                    let hdr = crate::sync_v2::RelaySyncHeaderV2::parse(f).unwrap();
+                    received_seqs.push(hdr.frame_seq);
+                }
+            }
+        }
+    }
+    assert_eq!(received_seqs, vec![1, 2], "observer must receive Stage 1 V2 I-frame and P-frame immediately");
 
     service.abort();
 }

@@ -58,8 +58,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-// Active LAN room handshake version ("45"); corresponds to online protocol VERSION = 43.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "45";
+// Active LAN room handshake version ("46"); corresponds to online protocol VERSION = 44.
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "46";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -3535,12 +3535,15 @@ impl RoomState {
         self.phase == Phase::Playing || (self.settings.game_mode == GameMode::Score && self.phase == Phase::Prep)
     }
 
+    pub(crate) fn spectate_phase(&self) -> bool {
+        self.combat.is_some() && !matches!(self.phase, Phase::Waiting | Phase::Closed)
+    }
+
     #[cfg(feature = "online-server")]
     pub(crate) fn spectate_attendance(&self) -> Option<(u64, [Option<u64>; VIEWER_SEATS])> {
-        self.teammate_phase().then(|| {
+        self.spectate_phase().then(|| {
             let players = std::array::from_fn(|index| {
                 self.viewer_member(index)
-                    .filter(|_| self.phase != Phase::Prep || index < PLAYER_SEATS)
                     .filter(|m| self.run.as_ref().is_none_or(|r| supports_extensions(&m.extensions, &r.extensions, (PLAYER_SEATS..PARTNER_VIEWER_OFFSET).contains(&index))))
                     .and_then(|member| member.connection)
             });

@@ -4,9 +4,9 @@
 
 | 协议 / 通道 | 现行生效版本 | 说明 |
 | --- | --- | --- |
-| 公网主协议（`/game`、`/spectate`） | `43` | 权威主协议版本，要求客户端与服务端一致 |
-| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"45"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
-| 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用 |
+| 公网主协议（`/game`、`/spectate`） | `44` | 权威主协议版本，要求客户端与服务端一致 |
+| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"46"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
+| 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用（`EnvTerrainData` 含全泳池漂流木、酸雨、Y 字水道与载台、下雪溜冰扩展字段） |
 | 合作选卡开场（`CoopIntro`） | `10` | 合作通道协议 `1`，选卡/开场继续保留轻量 `CoopIntro v10` |
 | 兼容回退观战快照（历史） | `37` | 仅在显式回退至传统观战帧链路时使用（默认已被 `RelaySync v2` 替代） |
 
@@ -28,10 +28,10 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 45 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
-| 新成员 | `JOIN 45 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 45 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
-| 观战 | `WATCH 45 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 46 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
+| 新成员 | `JOIN 46 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 46 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
+| 观战 | `WATCH 46 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
 服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_plants/explorer/` 下所有文件计算 FNV-1a 64 位指纹。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6，使用普僵占位。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
@@ -178,7 +178,7 @@
 
 ### 普通观战 v37（历史兼容格式；战斗期默认已被 RelaySync v2 替代）
 
-现行生效版本以文首总表为准（公网主协议 `42`、LAN 握手 `"44"`、战斗默认 `RelaySync v2`、合作开场 `10`、合作控制 `1`）。历史普通观战快照载荷 `v37`（原随公网 `40` / LAN `42` 演进，现仅用于 `-legacy-sync-v1` 回退）要求同版本；独立观战与队友互看共用完整帧，旧合作战斗帧版本 `9` 已在战斗期由 `RelaySync v2` 替代。
+现行生效版本以文首总表为准（公网主协议 `44`、LAN 握手 `"46"`、战斗默认 `RelaySync v2`、合作开场 `10`、合作控制 `1`）。历史普通观战快照载荷 `v37`（原随公网 `40` / LAN `42` 演进，现仅用于 `-legacy-sync-v1` 回退）要求同版本；独立观战与队友互看共用完整帧，旧合作战斗帧版本 `9` 已在战斗期由 `RelaySync v2` 替代。
 
 - 原帧以 `0x25` 开始，含版本字节最多 32768 B。仅当压缩流加 4 B 严格小于原帧时使用 `0xA5 | codec_id:u8=1 | raw_len:u16 LE | zlib流`，压缩级别为 Z_BEST_SPEED。解压长度必须等于声明值，内部仍含原帧版本。
 - 固定头音频计数后依次追加小端 `frame_seq:u32` 与 `capture_ms:u32`，分别为从 1 开始的产出序号和采集端单调毫秒低 32 位。LAN 在同一订阅中并行重组最新序号及前一序号，完成后淘汰已交付及更早的分片。
@@ -220,9 +220,9 @@ V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIF
 
 僵尸投递格式为 `ZOMBIE source id kind row body helmet chill [freeze_meter_bp freeze_immune_ticks]`，阳光为 `SUN source id amount`。接收端生成一枚对应点数的阳光，在草坪生成后按来源座位及 ID 去重。新突破会使相关草坪的旧清场报告失效。
 
-## 公网云存档与观战控制（历史演进：自公网 v33 引入，现行公网 `43` / LAN `"45"`）
+## 公网云存档与观战控制（历史演进：自公网 v33 引入，现行公网 `44` / LAN `"46"`）
 
-仅适用于公网 `/game`（该特性自公网 v33 引入；现行公网主协议版本为 `43`，局域网握手版本为 `"45"`）。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
+仅适用于公网 `/game`（该特性自公网 v33 引入；现行公网主协议版本为 `44`，局域网握手版本为 `"46"`）。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
 
 ### WebSocket JSON
 

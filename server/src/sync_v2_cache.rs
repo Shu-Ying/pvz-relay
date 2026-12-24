@@ -137,6 +137,7 @@ pub struct SeatSyncCache {
     anon_subscribers: usize,
     next_sub_id: u64,
     gop_generation: u64,
+    publish_generation: u64,
 }
 
 impl SeatSyncCache {
@@ -155,6 +156,7 @@ impl SeatSyncCache {
             anon_subscribers: 0,
             next_sub_id: 1,
             gop_generation: 0,
+            publish_generation: 0,
         }
     }
 
@@ -180,6 +182,10 @@ impl SeatSyncCache {
 
     pub fn gop_generation(&self) -> u64 {
         self.gop_generation
+    }
+
+    pub fn publish_generation(&self) -> u64 {
+        self.publish_generation
     }
 
     pub fn anchor_seq(&self) -> Option<u32> {
@@ -219,8 +225,8 @@ impl SeatSyncCache {
         self.gop_generation = self.gop_generation.wrapping_add(1);
     }
 
-    /// Clear publisher-owned stream state when a publisher disconnects, WITHOUT
-    /// clearing live 2P or spectator subscription references.
+    /// Clear publisher-owned stream state at publisher disconnect or match/stage
+    /// boundaries WITHOUT clearing live 2P or spectator subscription references.
     pub fn clear_publish_state(&mut self) {
         self.clear_frames();
         self.chain_broken = false;
@@ -229,6 +235,7 @@ impl SeatSyncCache {
         self.awaiting_natural_anchor_until = None;
         self.epoch_id = 0;
         self.last_req_iframe_at = None;
+        self.publish_generation = self.publish_generation.wrapping_add(1);
     }
 
     /// Full seat reset (match boundary / room teardown): clears both publish state
@@ -460,6 +467,7 @@ pub struct ViewerSyncCursor {
     pub last_epoch: u16,
     pub last_sent_seq: u32,
     pub needs_resync: bool,
+    last_publish_generation: u64,
     skipped_oversized_gop: Option<u64>,
 }
 
@@ -472,6 +480,7 @@ impl ViewerSyncCursor {
             last_epoch: 0,
             last_sent_seq: 0,
             needs_resync: true,
+            last_publish_generation: 0,
             skipped_oversized_gop: None,
         }
     }
@@ -504,6 +513,7 @@ impl ViewerSyncCursor {
             // HotDeltaResume: anchor already held by viewer; only send tail > have_seq.
             self.last_epoch = sub.have_epoch;
             self.last_sent_seq = sub.have_seq;
+            self.last_publish_generation = cache.publish_generation();
             self.needs_resync = false;
         } else {
             self.last_epoch = 0;
@@ -531,6 +541,7 @@ impl ViewerSyncCursor {
         {
             self.last_epoch = nack.epoch_id;
             self.last_sent_seq = nack.last_good_seq;
+            self.last_publish_generation = cache.publish_generation();
             self.needs_resync = false;
         } else {
             self.needs_resync = true;
@@ -542,6 +553,7 @@ impl ViewerSyncCursor {
             return false;
         };
         !self.needs_resync
+            && self.last_publish_generation == cache.publish_generation()
             && self.last_epoch == cache.epoch_id()
             && frame_seq_in_range(self.last_sent_seq, anchor_seq, head_seq)
     }
@@ -591,6 +603,7 @@ impl ViewerSyncCursor {
         let total_bytes: usize = packets.iter().map(|p| p.len()).sum();
         self.last_epoch = cache.epoch_id();
         self.last_sent_seq = slice[take - 1].header.frame_seq;
+        self.last_publish_generation = cache.publish_generation();
         self.needs_resync = false;
         self.skipped_oversized_gop = None;
         CursorDispatch::Send {
@@ -789,6 +802,7 @@ impl ViewerSyncCursor {
         }
         self.last_epoch = cache.epoch_id();
         self.last_sent_seq = last_seq;
+        self.last_publish_generation = cache.publish_generation();
         self.needs_resync = false;
         self.skipped_oversized_gop = None;
         (
@@ -828,6 +842,15 @@ impl RoomSyncV2Cache {
         self.seats.get_mut(seat_idx)
     }
 
+    /// Clear publisher-owned cache state across all seats while preserving live
+    /// subscriber tokens (e.g. persistent Coop 2P `/coop/frame` subscriptions).
+    pub fn reset_publish_state_all(&mut self) {
+        for seat in &mut self.seats {
+            seat.clear_publish_state();
+        }
+    }
+
+    /// Full room teardown reset: clears publish state and all subscriber tokens.
     pub fn reset_all(&mut self) {
         for seat in &mut self.seats {
             seat.reset_seat();

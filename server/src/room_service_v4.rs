@@ -1302,12 +1302,98 @@ impl RoomState {
             reply.push('\n');
             writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
             writeln!(reply, "GAME_MODE {}", self.settings.game_mode.as_u8()).expect("string writer");
+            if let Some(run) = &self.run {
+                let stage = run.current_stage();
+                let (yeti_wave, yeti_seat) = run
+                    .yeti_event
+                    .map_or((0, 0), |event| (event.wave_index, event.target_seat));
+                let ref_seat = self
+                    .members
+                    .get(seat.saturating_sub(1))
+                    .and_then(Option::as_ref)
+                    .or_else(|| self.members.iter().flatten().next());
+                let wave_count = run
+                    .seats
+                    .get(seat.saturating_sub(1))
+                    .and_then(Option::as_ref)
+                    .or_else(|| run.seats.iter().flatten().next())
+                    .map_or(0, |seat_stage| seat_stage.waves.len());
+                let plant_picks = ref_seat.map_or(0, |m| m.plant_picks);
+                let augment_rounds = ref_seat.map_or(0, |m| m.augments.len());
+                writeln!(
+                    reply,
+                    "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    self.match_id,
+                    run.stage_index + 1,
+                    run.stages.len(),
+                    stage.map as u8,
+                    stage.map.rows(),
+                    u8::from(run.mutators.active_mutator_id() == Some(super::LIGHTNING_NIGHT)),
+                    run.stage_participants,
+                    wave_count,
+                    yeti_wave,
+                    yeti_seat,
+                    run.lightning_seq,
+                    plant_picks,
+                    augment_rounds,
+                    run.mutators.active_mutator_id().unwrap_or("-"),
+                    crate::stage::stage_progress(&run.stages, run.stage_index),
+                    self.lightning_night.min_interval_ms,
+                    self.lightning_night.max_interval_ms,
+                    self.lightning_night.flash_ms,
+                    self.lightning_night.local_flash_ms,
+                    if run.snow_ticks != 0 { run.lightning_remaining.as_millis().div_ceil(10) } else { 0 },
+                    run.snow_columns,
+                )
+                .expect("string writer");
+                if let Some(boss) = &run.boss {
+                    writeln!(reply, "{}", boss.sync_line(self.match_id, seat)).expect("string writer");
+                }
+            }
             if self.settings.game_mode == GameMode::Score {
                 self.append_score_sync_lines(None, &mut reply);
+            }
+            self.append_enemy_hexes(seat, false, now, &mut reply);
+            let hex_cfg = self.corruption_config();
+            if self.phase == Phase::Choosing {
+                for member in self.members.iter().flatten() {
+                    if let Some((round, seeds)) = &member.plant_preview {
+                        write!(reply, "PLANT_PREVIEW {} {} {} {}", self.match_id, member.id, round, member.plant_picks)
+                            .expect("string writer");
+                        for seed in seeds {
+                            write!(reply, " {seed}").expect("string writer");
+                        }
+                        reply.push('\n');
+                    }
+                    append_held_augments(&mut reply, self.match_id, member);
+                    append_augment_drafts(&mut reply, self.match_id, member);
+                    append_personal_corruptions(&mut reply, self.match_id, member, &hex_cfg);
+                }
+            } else if matches!(self.phase, Phase::Loading(_) | Phase::Prep | Phase::Playing) {
+                for member in self.members.iter().flatten() {
+                    append_held_augments(&mut reply, self.match_id, member);
+                    append_personal_corruptions(&mut reply, self.match_id, member, &hex_cfg);
+                }
             }
             #[cfg(feature = "online-server")]
             self.append_cloud(&mut reply, seat, viewer, true);
             self.append_finish(true, now, &mut reply);
+            if let Some(combat) = &self.combat {
+                let roster: String = self
+                    .members
+                    .iter()
+                    .map(|slot| match slot {
+                        Some(member) if member.online() => '1',
+                        Some(_) => '0',
+                        None => '-',
+                    })
+                    .collect();
+                let connected = !roster.contains('0');
+                let ready = connected && matches!(self.phase, Phase::Playing | Phase::Finished { .. });
+                let paused = self.phase == Phase::Playing && (!connected || combat.is_paused());
+                writeln!(reply, "STATE {} {} {result} 0 {roster}", u8::from(ready), u8::from(paused))
+                    .expect("string writer");
+            }
             reply.push_str("OK\n");
             return reply;
         }

@@ -17,7 +17,9 @@ use crate::sync_v2_cache::{
     is_retrograde_switch_gen,
 };
 
-use super::super::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, Phase, RoomError, RoomState, VIEWER_SEATS};
+#[cfg(test)]
+use super::super::Phase;
+use super::super::{PARTNER_VIEWER_OFFSET, PLAYER_SEATS, RoomError, RoomState, VIEWER_SEATS};
 
 const SEATS: usize = VIEWER_SEATS;
 const LAN_V2_QUEUE_CAP: usize = 64;
@@ -246,18 +248,53 @@ impl SpectateHub {
     }
 
     fn synchronize(&mut self, state: &RoomState, now: Instant) {
-        let active = if state.teammate_phase() {
+        let active = if state.spectate_phase() {
             state.match_id
         } else {
             0
         };
         if self.match_id != active {
             self.match_id = active;
-            self.members.fill_with(|| None);
+            for idx in 0..self.members.len() {
+                if let Some(mut removed) = self.members[idx].take()
+                    && let Some((old_seat, token)) = removed.v2_sub.take()
+                    && let Some(c) = self.sync_v2.seat_mut(usize::from(old_seat))
+                {
+                    c.unsubscribe(token, now);
+                }
+            }
             self.source_sequences.fill(0);
-            self.sync_v2.reset_all();
+            self.sync_v2.reset_publish_state_all();
             for peer in self.coop.values_mut() {
-                peer.v2_sub = None;
+                if !peer.session.is_current() {
+                    if let Some((old_seat, token)) = peer.v2_sub.take()
+                        && let Some(c) = self.sync_v2.seat_mut(old_seat)
+                    {
+                        c.unsubscribe(token, now);
+                    }
+                    continue;
+                }
+                if peer.session.role() == crate::coop::Role::P2 {
+                    let seat = peer.session.seat();
+                    if peer.v2_sub.is_none()
+                        && let Some(c) = self.sync_v2.seat_mut(seat)
+                    {
+                        let (token, _) = c.subscribe(now);
+                        peer.v2_sub = Some((seat, token));
+                    }
+                    peer.cursor.apply_cursor_sub(
+                        CursorSubV2 {
+                            target_seat: (seat + 1) as u8,
+                            switch_gen: peer.cursor.switch_gen.wrapping_add(1).max(1),
+                            have_epoch: 0,
+                            have_seq: 0,
+                            flags: 0,
+                        },
+                        None,
+                    );
+                    peer.pending.clear();
+                    peer.sending = None;
+                }
             }
         }
         for (index, route) in self.members.iter_mut().enumerate() {
@@ -359,9 +396,6 @@ impl SpectateHub {
             .filter(|&value| value != 0)
             .ok_or("INVALID")?;
         let requested = target.parse::<usize>().map_err(|_| "SEAT")?;
-        if state.phase == Phase::Prep && seat > super::super::PLAYER_SEATS {
-            return Err("SEAT");
-        }
         let source = super::super::spectate_source(seat - 1, requested)?;
         let target = source.and_then(|index| {
             let member = state.members.get(index)?.as_ref()?;
@@ -482,7 +516,36 @@ impl SpectateHub {
             let mut wake_req: Option<(usize, crate::sync_v2::ReqIframeV2)> = None;
             let entry = self.coop.entry(token);
             let client = match entry {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    let client = entry.into_mut();
+                    if client.address == address
+                        && client.session.is_current()
+                        && client.session.role() == Role::P2
+                        && client.v2_sub.is_none()
+                    {
+                        let seat = client.session.seat();
+                        if let Some(cache) = self.sync_v2.seat_mut(seat) {
+                            let (sub_token, req) = cache.subscribe(now);
+                            client.v2_sub = Some((seat, sub_token));
+                            if let Some(req) = req {
+                                wake_req = Some((seat, req));
+                            }
+                        }
+                        if client.cursor.target_seat != Some(seat as u8) {
+                            client.cursor.apply_cursor_sub(
+                                CursorSubV2 {
+                                    target_seat: (seat + 1) as u8,
+                                    switch_gen: client.cursor.switch_gen.wrapping_add(1).max(1),
+                                    have_epoch: 0,
+                                    have_seq: 0,
+                                    flags: 0,
+                                },
+                                None,
+                            );
+                        }
+                    }
+                    client
+                }
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     let Some(session) = state.coop_hub.bind(&crate::game_config::hex(&token), Channel::Frame, now) else { return };
                     if session.role() == Role::Spectator { return; }
@@ -1290,4 +1353,282 @@ fn lan_f8_udp_rc_before_tcp_spectate_rebinds_subscription_without_leak() {
     hub.publish_v2(2, iframe_seat2, t2 + Duration::from_millis(5));
     assert!(hub.sync_v2.seat(2).unwrap().has_anchor(), "seat 2 I-frame must be accepted after UDP-before-TCP switch");
     assert!(!hub.members[viewer_idx].as_ref().unwrap().v2_queue.is_empty());
+}
+
+#[test]
+fn lan_coop_choosing_to_playing_and_cross_stage_keeps_2p_subscription() {
+    use crate::coop::{Channel, Role};
+    use crate::spectate_wire::{COOP_HEARTBEAT, COOP_UPLOAD};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    // Start in Choosing phase (teammate_phase() == false -> hub.match_id == 0).
+    state.phase = Phase::Choosing;
+    state.update_coop(now);
+    let mut hub = SpectateHub::new();
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let host_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let guest_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let host_addr = host_sock.local_addr().unwrap();
+    let guest_addr = guest_sock.local_addr().unwrap();
+
+    let decode_token = |hex: &str| -> [u8; TOKEN_BYTES] {
+        let mut out = [0u8; TOKEN_BYTES];
+        for i in 0..TOKEN_BYTES {
+            out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
+    };
+    let host_tok = decode_token(&state.coop_hub.issue(3, 3, Role::P1, Channel::Frame, state.match_id, now).unwrap());
+    let guest_tok = decode_token(&state.coop_hub.issue(4, 3, Role::P2, Channel::Frame, state.match_id, now).unwrap());
+
+    let send_hb = |hub: &mut SpectateHub, state: &RoomState, tok: [u8; TOKEN_BYTES], addr, ts| {
+        let mut pkt = vec![COOP_HEARTBEAT];
+        pkt.extend(tok);
+        hub.receive_coop(state, &pkt, addr, ts);
+    };
+    let send_v2 = |hub: &mut SpectateHub, state: &RoomState, tok: [u8; TOKEN_BYTES], addr, seq: u32, wire: &[u8], ts| {
+        let mut pkt = vec![COOP_UPLOAD];
+        pkt.extend(tok);
+        pkt.extend(seq.to_le_bytes());
+        pkt.extend([0u8, 1u8]);
+        pkt.extend(wire);
+        hub.receive_coop(state, &pkt, addr, ts);
+    };
+
+    // 1) Both P1 and P2 bind UDP /coop/frame during Choosing (spectate_phase() is active -> match_id > 0).
+    hub.synchronize(&state, now);
+    send_hb(&mut hub, &state, host_tok, host_addr, now);
+    send_hb(&mut hub, &state, guest_tok, guest_addr, now);
+    assert_eq!(hub.match_id, state.match_id);
+    assert!(hub.coop[&guest_tok].v2_sub.is_some());
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1);
+
+    // 2) Choosing -> Playing: synchronize keeps match_id and P2's v2_sub intact without dropping.
+    let t1 = now + Duration::from_millis(50);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t1);
+    assert_eq!(hub.match_id, state.match_id);
+    assert!(hub.coop[&guest_tok].v2_sub.is_some(), "LAN Choosing -> Playing must keep P2 v2_sub");
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1);
+
+    let mk_v2 = |epoch: u16, seq: u32, base: u32| {
+        crate::sync_v2::encode_single_frame_raw(
+            base == 0, 0, 2, epoch, seq, base, seq * 3,
+            &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap()
+    };
+
+    // 3) P1 uploads Stage 1 I-Frame (seq=1) and P-Frame (seq=2) -> accepted & delivered to P2.
+    send_v2(&mut hub, &state, host_tok, host_addr, 1, &mk_v2(1, 1, 0), t1 + Duration::from_millis(10));
+    send_v2(&mut hub, &state, host_tok, host_addr, 2, &mk_v2(1, 2, 1), t1 + Duration::from_millis(40));
+    assert!(hub.sync_v2.seat(2).unwrap().has_anchor(), "Stage 1 I-frame must not be RejectedNoDemand");
+    let CoopDownload::Sync(d1) = hub.coop.get_mut(&guest_tok).unwrap().next_download(&hub.sync_v2).unwrap() else {
+        panic!("expected Stage 1 V2 frame 1 for LAN 2P");
+    };
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&d1).unwrap().frame_seq, 1);
+    let CoopDownload::Sync(d2) = hub.coop.get_mut(&guest_tok).unwrap().next_download(&hub.sync_v2).unwrap() else {
+        panic!("expected Stage 1 V2 frame 2 for LAN 2P");
+    };
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&d2).unwrap().frame_seq, 2);
+
+    // 4) Cross-stage: Stage 2 starts (match_id increments & Choosing) -> publish state cleared, P2 subscription kept.
+    let t2 = t1 + Duration::from_millis(100);
+    state.match_id += 1;
+    state.phase = Phase::Choosing;
+    hub.synchronize(&state, t2);
+    assert_eq!(hub.match_id, state.match_id);
+    assert!(!hub.sync_v2.seat(2).unwrap().has_anchor());
+    assert!(hub.coop[&guest_tok].v2_sub.is_some());
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1);
+
+    // 5) Verify Entry::Occupied defensive re-subscribe if v2_sub were ever cleared.
+    if let Some((seat, tok)) = hub.coop.get_mut(&guest_tok).unwrap().v2_sub.take() {
+        hub.sync_v2.seat_mut(seat).unwrap().unsubscribe(tok, t2);
+    }
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 0);
+    send_hb(&mut hub, &state, guest_tok, guest_addr, t2 + Duration::from_millis(10));
+    assert!(hub.coop[&guest_tok].v2_sub.is_some(), "COOP_HEARTBEAT Occupied path must restore missing v2_sub");
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1);
+
+    // 6) Stage 2 Choosing -> Playing: P1 sends Stage 2 I-Frame reusing same (epoch=1, seq=1) -> P2 receives it immediately!
+    let t3 = t2 + Duration::from_millis(50);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t3);
+    assert_eq!(hub.sync_v2.seat(2).unwrap().subscriber_count(), 1);
+    send_v2(&mut hub, &state, host_tok, host_addr, 3, &mk_v2(1, 1, 0), t3 + Duration::from_millis(10));
+    assert!(hub.sync_v2.seat(2).unwrap().has_anchor());
+    let CoopDownload::Sync(d3) = hub.coop.get_mut(&guest_tok).unwrap().next_download(&hub.sync_v2).unwrap() else {
+        panic!("expected Stage 2 V2 anchor for LAN 2P");
+    };
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&d3).unwrap().frame_seq, 1);
+}
+
+#[test]
+fn lan_observer_full_lifecycle_stays_active_and_rejects_writes() {
+    use super::super::{Phase, ROOM_HANDSHAKE_VERSION};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    // Add an external observer (connection 99).
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, &room_id, "obs-key-99", "obs-id-99", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+    let mut hub = SpectateHub::new();
+    hub.socket = Some(UdpSocket::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap());
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    // 1) Choosing (Draft/Loadout): observer SYNC includes STAGE/ENEMY_HEX/STATE, writes rejected, SPECTATE allowed.
+    state.phase = Phase::Choosing;
+    let sync_choosing = state.command(99, &["SYNC"], now);
+    assert!(sync_choosing.contains("WATCH_SELF 1\n"), "{sync_choosing}");
+    assert!(sync_choosing.contains("STAGE "), "{sync_choosing}");
+    assert!(sync_choosing.contains("STATE "), "{sync_choosing}");
+    assert_eq!(state.command(99, &["PICK", "1"], now), "ERR WATCH_ROLE\n");
+    assert_eq!(
+        state.command(99, &["AUGMENT", "1", "1", "1", "1", "0", "1", "haste", "haste", "power", "damage"], now),
+        "ERR WATCH_ROLE\n"
+    );
+    assert_eq!(state.command(99, &["ENEMY_HEX_VOTE", "1", "0"], now), "ERR WATCH_ROLE\n");
+    let m1 = state.match_id.to_string();
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], now).unwrap();
+    let spec_choosing = hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m1, "1", "1"], now);
+    assert!(spec_choosing.is_ok(), "observer SPECTATE must succeed in Choosing: {spec_choosing:?}");
+    let viewer_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let viewer_addr = viewer_sock.local_addr().unwrap();
+    let mut hb = vec![HEARTBEAT];
+    hb.extend(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token);
+    hub.lan_sender(&hb, viewer_addr, now);
+
+    // 2) Prep -> Playing -> StageClear: match_id unchanged -> observer subscription stays intact with zero reconnect!
+    let t1 = now + Duration::from_millis(20);
+    state.phase = Phase::Prep;
+    hub.synchronize(&state, t1);
+    assert!(hub.members[super::super::PLAYER_SEATS].is_some(), "observer must stay subscribed in Prep");
+    assert_eq!(state.command(99, &["PREP_READY", "1"], t1), "ERR WATCH_ROLE\n");
+
+    let t2 = t1 + Duration::from_millis(20);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t2);
+    assert!(hub.members[super::super::PLAYER_SEATS].is_some(), "observer must stay subscribed in Playing");
+    let iframe = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 0, 1, 1, 0, 10, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    hub.publish_v2(0, iframe, t2 + Duration::from_millis(5));
+    assert!(hub.sync_v2.seat(0).unwrap().has_anchor());
+    assert!(!hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().v2_queue.is_empty());
+
+    let t3 = t2 + Duration::from_millis(20);
+    state.phase = Phase::Finished {
+        until: t3 + Duration::from_secs(5),
+        result: 'V',
+    };
+    hub.synchronize(&state, t3);
+    assert!(hub.members[super::super::PLAYER_SEATS].is_some(), "observer must stay subscribed in StageClear");
+
+    // 3) Stage 2 Choosing -> Playing: new match_id, observer immediately re-subscribes and receives Stage 2 frames.
+    let t4 = t3 + Duration::from_millis(20);
+    state.match_id += 1;
+    state.phase = Phase::Choosing;
+    hub.synchronize(&state, t4);
+    assert_eq!(hub.match_id, state.match_id);
+    let m2 = state.match_id.to_string();
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m2, "0", "2"], t4).unwrap();
+    let spec_s2 = hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m2, "1", "2"], t4);
+    assert!(spec_s2.is_ok(), "observer SPECTATE must succeed on Stage 2 Choosing: {spec_s2:?}");
+    let mut hb2 = vec![HEARTBEAT];
+    hb2.extend(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token);
+    hub.lan_sender(&hb2, viewer_addr, t4);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t4 + Duration::from_millis(20));
+    let iframe2 = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 0, 1, 1, 0, 10, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    hub.publish_v2(0, iframe2, t4 + Duration::from_millis(25));
+    assert!(!hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().v2_queue.is_empty());
+}
+
+#[test]
+fn lan_observer_waiting_room_to_loading_choosing_playing_wakes_p1_and_delivers_v2() {
+    use super::super::{Phase, ROOM_HANDSHAKE_VERSION};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    // Reset to Waiting, admit observer directly in Waiting room, then walk Loading -> Choosing -> Playing.
+    state.phase = Phase::Waiting;
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, &room_id, "obs-wait-99", "obs-wait-id", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+    let sync_wait = state.command(99, &["SYNC"], now);
+    assert!(sync_wait.contains("WATCH_SELF 1\n"), "{sync_wait}");
+    assert!(sync_wait.contains("ROOM W "), "{sync_wait}");
+
+    let mut hub = SpectateHub::new();
+    hub.socket = Some(UdpSocket::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap());
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let m1 = state.match_id.to_string();
+
+    // 1) Loading (L): observer SYNC has STAGE + HELD_AUGMENTS + STATE; SPECTATE succeeds and wakes seat 1 demand!
+    let t1 = now + Duration::from_millis(20);
+    state.phase = Phase::Loading(t1 + Duration::from_secs(5));
+    let sync_load = state.command(99, &["SYNC"], t1);
+    assert!(sync_load.contains("ROOM L "), "{sync_load}");
+    assert!(sync_load.contains("STAGE "), "{sync_load}");
+    assert!(sync_load.contains("HELD_AUGMENTS "), "{sync_load}");
+    assert!(sync_load.contains("STATE 0 0 R 0 "), "{sync_load}");
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], t1).unwrap();
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m1, "1", "1"], t1).unwrap();
+    let viewer_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let viewer_addr = viewer_sock.local_addr().unwrap();
+    let mut hb = vec![HEARTBEAT];
+    hb.extend(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token);
+    hub.lan_sender(&hb, viewer_addr, t1);
+    // Seat 1 re-queries SPECTATE in Loading -> MUST see demand=1 immediately!
+    let p1_reply_load = hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], t1).unwrap();
+    assert!(p1_reply_load.contains(" 1 ") && p1_reply_load.ends_with(" lan\n"), "p1_reply_load={p1_reply_load}");
+
+    // 2) Choosing (C): observer sees plant draft & loadout; P1 still has demand=1; subscription persists without reset.
+    let t2 = t1 + Duration::from_millis(20);
+    state.phase = Phase::Choosing;
+    if let Some(host_member) = state.members[0].as_mut() {
+        host_member.picked = false;
+        host_member.loadout_preview = None;
+    }
+    hub.synchronize(&state, t2);
+    assert_eq!(state.command(1, &["PLANT_PREVIEW", &m1, "1", "0", "1", "2"], t2), "OK\n");
+    let sync_draft = state.command(99, &["SYNC"], t2);
+    assert!(sync_draft.contains("PLANT_PREVIEW "), "{sync_draft}");
+    assert_eq!(state.command(1, &["LOADOUT_PREVIEW", &m1, "8", "0,1,2", "0,49,1,49"], t2), "OK\n");
+    let sync_choose = state.command(99, &["SYNC"], t2);
+    assert!(sync_choose.contains("LOADOUT 8 0,1,2 0,49,1,49"), "{sync_choose}");
+    let p1_reply_choose = hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], t2).unwrap();
+    assert!(p1_reply_choose.contains(" 1 ") && p1_reply_choose.ends_with(" lan\n"), "p1_reply_choose={p1_reply_choose}");
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+
+    // 3) Playing (P): P1 sends V2 I-frame + P-frame -> NOT RejectedNoDemand, queued immediately for observer!
+    let t3 = t2 + Duration::from_millis(20);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t3);
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+    let mk_v2 = |seq: u32, base: u32| {
+        crate::sync_v2::encode_single_frame_raw(
+            base == 0, 0, 0, 1, seq, base, seq * 3, &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap()
+    };
+    hub.publish_v2(0, mk_v2(1, 0), t3 + Duration::from_millis(5));
+    hub.publish_v2(0, mk_v2(2, 1), t3 + Duration::from_millis(35));
+    assert!(hub.sync_v2.seat(0).unwrap().has_anchor());
+    assert_eq!(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().v2_queue.len(), 2);
 }

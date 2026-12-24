@@ -363,15 +363,31 @@ impl Hub {
             true
         });
         if match_changed {
+            let now = Instant::now();
             let mut room = self.room.lock().unwrap();
-            room.sync_v2.reset_all();
+            for seat in 0..room.participants.len() {
+                let keep = attendance.match_id != 0
+                    && room.participants[seat]
+                        .as_ref()
+                        .is_some_and(|p| p.matches(seat, attendance));
+                if !keep {
+                    room.detach_participant_sub(seat, now);
+                    if let Some(participant) = room.participants[seat].as_mut() {
+                        participant.v2_control.clear();
+                        participant.v2_publisher = false;
+                    }
+                } else if let Some(participant) = room.participants[seat].as_mut() {
+                    participant.v2_cursor.needs_resync = true;
+                    participant.v2_cursor.last_epoch = 0;
+                    participant.v2_cursor.last_sent_seq = 0;
+                    participant.v2_control.clear();
+                }
+            }
+            room.sync_v2.reset_publish_state_all();
             for ctrl in &mut room.coop_p1_control {
                 ctrl.clear();
             }
-            for participant in room.participants.iter_mut().flatten() {
-                participant.v2_sub = None;
-                participant.v2_control.clear();
-            }
+            room.refresh_demand(attendance);
         }
     }
 
@@ -403,6 +419,11 @@ impl Hub {
         };
         match result {
             IngestResult::AcceptedIFrame | IngestResult::AcceptedPFrame => {
+                if matches!(result, IngestResult::AcceptedIFrame)
+                    && let Some(ctrl) = room.coop_p1_control.get_mut(seat)
+                {
+                    ctrl.clear();
+                }
                 for (idx, viewer) in room.participants.iter().enumerate() {
                     if let Some(viewer) = viewer
                         && viewer.matches(idx, attendance)

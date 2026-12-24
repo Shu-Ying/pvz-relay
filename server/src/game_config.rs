@@ -697,3 +697,20 @@ fn multiplayer_body_hp_and_sunflower_trophy_config_defaults_and_bounds() {
     .unwrap();
     assert_eq!(negative.multiplayer_body_health_bonus_per_extra_seat(), 0.0);
 }
+
+#[test]
+fn jack_in_the_box_config_matches_shipped_and_example() {
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    for cfg in [&shipped, &example] {
+        let mechanics = &cfg.values["zombie_mechanics"];
+        assert_eq!(mechanics["jack_countdown_ticks"], 110);
+        assert_eq!(mechanics["jack_rush_speed_multiplier"], 1.65);
+        assert_eq!(mechanics["jack_forced_health_percent"], 30);
+        assert_eq!(mechanics["jack_risk_start_tiles"], 2);
+        assert_eq!(mechanics["jack_risk_check_ticks"], 25);
+        assert_eq!(mechanics["jack_risk_start_bp"], 100);
+        assert_eq!(mechanics["jack_risk_step_bp"], 100);
+        assert_eq!(mechanics["jack_risk_max_bp"], 3500);
+    }
+}

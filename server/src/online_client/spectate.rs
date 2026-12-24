@@ -379,28 +379,47 @@ impl Spectate {
         }
     }
 
-    async fn take_upload(&self, session: Session, after: Instant) -> (Bytes, Duration) {
-        sleep_until(after).await;
+    async fn take_upload(
+        &self,
+        session: Session,
+        v2_after: Instant,
+        legacy_after: Instant,
+    ) -> (Bytes, Duration, bool) {
         loop {
+            let mut wait_until: Option<Instant> = None;
             {
                 let mut buffers = self.buffers.lock().unwrap();
                 if buffers.connected && self.desire.borrow().session == session {
                     if let Some(bytes) = buffers.v2_control_upload.pop_front() {
-                        return (bytes, Duration::ZERO);
+                        return (bytes, Duration::ZERO, false);
                     }
                     let now = Instant::now();
                     buffers.expire_v2_uploads(now);
-                    if let Some((_, bytes)) = buffers.v2_upload.pop_front() {
-                        let interval = buffers.limits.interval(bytes.len());
-                        return (bytes, interval);
-                    }
-                    if let Some(bytes) = buffers.upload.take() {
-                        let interval = buffers.limits.interval(bytes.len());
-                        return (bytes, interval);
+                    if !buffers.v2_upload.is_empty() {
+                        if now >= v2_after {
+                            let (_, bytes) = buffers.v2_upload.pop_front().unwrap();
+                            let interval = buffers.limits.interval(bytes.len());
+                            return (bytes, interval, true);
+                        }
+                        wait_until = Some(v2_after);
+                    } else if buffers.upload.is_some() {
+                        if now >= legacy_after {
+                            let bytes = buffers.upload.take().unwrap();
+                            let interval = buffers.limits.interval(bytes.len());
+                            return (bytes, interval, true);
+                        }
+                        wait_until = Some(legacy_after);
                     }
                 }
             }
-            self.upload_available.notified().await;
+            if let Some(deadline) = wait_until {
+                tokio::select! {
+                    _ = sleep_until(deadline) => {}
+                    _ = self.upload_available.notified() => {}
+                }
+            } else {
+                self.upload_available.notified().await;
+            }
         }
     }
 
@@ -496,7 +515,7 @@ impl Spectate {
             }
             let spacing = pacing.spacing(limits);
             self.set_limits(session, limits, spacing);
-            let next_upload = byte_deadline.max(last_upload + Duration::from_millis(spacing.into()));
+            let legacy_upload = byte_deadline.max(last_upload + Duration::from_millis(spacing.into()));
             let wake = probe.pending.map_or(next_ping, |sent| sent + Duration::from_millis(201));
             tokio::select! {
                 _ = sleep_until(wake) => {
@@ -536,12 +555,17 @@ impl Spectate {
                     }
                 }
                 changed = desire.changed() => changed.map_err(|_| UNAVAILABLE)?,
-                (frame, interval) = self.take_upload(session, next_upload) => {
-                    last_upload = Instant::now();
+                (frame, interval, counts_as_frame) = self.take_upload(session, byte_deadline, legacy_upload) => {
+                    let sent_at = Instant::now();
+                    if counts_as_frame {
+                        last_upload = sent_at;
+                    }
                     send_message(socket, Message::Binary(frame)).await?;
                     let now = Instant::now();
-                    byte_deadline = now + interval;
-                    probe.observe_write(now, now - last_upload, &mut pacing);
+                    if counts_as_frame {
+                        byte_deadline = now + interval;
+                        probe.observe_write(now, now - sent_at, &mut pacing);
+                    }
                 }
                 _ = sleep_until(read_deadline) => return Err(TIMEOUT),
             }

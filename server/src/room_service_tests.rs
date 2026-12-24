@@ -3156,7 +3156,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "45");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "46");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -4385,4 +4385,70 @@ fn sunflower_trophy_lan_v45_lifecycle_and_coop_sync() {
     online.member_mut(1).partner.as_mut().unwrap().coop_departed = true;
     let online_dep_qq = command(&mut online, 1, "SYNC", now);
     assert!(online_dep_qq.contains("COOP_SEAT 1 1 2 1 0 1 5032 TROPHY 0 qqtok123 7\n"), "dep_qq={online_dep_qq}");
+}
+
+#[cfg(feature = "online-server")]
+#[test]
+fn online_observer_full_lifecycle_attendance_and_write_rejection() {
+    let (mut state, now) = two_coop_lawns();
+    // Admit an external observer (connection 88).
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            88,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, &room_id, "obs-key-88", "obs-id-88", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+
+    let check_observer_present = |state: &RoomState, expected_match: u64, label: &str| {
+        let (mid, players) = state
+            .spectate_attendance()
+            .unwrap_or_else(|| panic!("spectate_attendance must be Some in {label}"));
+        assert_eq!(mid, expected_match, "match_id mismatch in {label}");
+        assert_eq!(players[super::PLAYER_SEATS], Some(88), "observer must be present in {label}");
+    };
+
+    // Loading -> Choosing -> Prep -> Playing -> StageClear -> Stage 2 Choosing -> Playing
+    let m1 = state.match_id;
+    state.phase = Phase::Loading(now + Duration::from_secs(10));
+    check_observer_present(&state, m1, "Stage 1 Loading");
+
+    state.phase = Phase::Choosing;
+    check_observer_present(&state, m1, "Stage 1 Choosing");
+    let sync_c = command(&mut state, 88, "SYNC", now);
+    assert!(sync_c.contains("WATCH_SELF 1\n") && sync_c.contains("STAGE ") && sync_c.contains("STATE "), "{sync_c}");
+    assert_eq!(command(&mut state, 88, "PICK 1", now), "ERR WATCH_ROLE\n");
+    assert_eq!(command(&mut state, 88, "AUGMENT 1 1 1 1 0 1 haste haste power damage", now), "ERR WATCH_ROLE\n");
+    assert_eq!(command(&mut state, 88, "ENEMY_HEX_VOTE 1 0", now), "ERR WATCH_ROLE\n");
+
+    state.phase = Phase::Prep;
+    check_observer_present(&state, m1, "Stage 1 Prep");
+    assert_eq!(command(&mut state, 88, "PREP_READY 1", now), "ERR WATCH_ROLE\n");
+
+    state.phase = Phase::Playing;
+    check_observer_present(&state, m1, "Stage 1 Playing");
+    assert_eq!(command(&mut state, 88, "M 1 GIFT 1 1", now), "ERR WATCH_ROLE\n");
+
+    state.phase = Phase::Finished {
+        until: now + Duration::from_secs(5),
+        result: 'V',
+    };
+    check_observer_present(&state, m1, "Stage 1 StageClear");
+
+    // Cross-stage to Stage 2
+    state.match_id += 1;
+    let m2 = state.match_id;
+    state.phase = Phase::Choosing;
+    check_observer_present(&state, m2, "Stage 2 Choosing");
+
+    state.phase = Phase::Playing;
+    check_observer_present(&state, m2, "Stage 2 Playing");
+
+    // Only returning to Waiting clears spectate_attendance.
+    state.phase = Phase::Waiting;
+    state.combat = None;
+    assert!(state.spectate_attendance().is_none(), "Waiting must clear spectate_attendance");
 }

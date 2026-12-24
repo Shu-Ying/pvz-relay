@@ -91,10 +91,20 @@ pub const PROJ_PORTAL: u16 = 1 << 6;
 pub const PROJ_GROUND: u16 = 1 << 7;
 pub const PROJ_TIDAL: u16 = 1 << 8;
 pub const PROJ_ALLOW_HOLD: u16 = 1 << 9;
+pub const PROJ_COB_ARTILLERY: u16 = 1 << 10;
+pub const PROJ_FAMILY_METEOR: u16 = 1 << 11;
+pub const PROJ_ICE_LANCE: u16 = 1 << 12;
+pub const PROJ_SPORE_WAVE: u16 = 1 << 13;
+pub const PROJ_REFLECTED: u16 = 1 << 14;
+pub const PROJ_GOLD_STAR: u16 = 1 << 15;
 pub const WEATHER_NONE: u8 = 0;
 pub const WEATHER_SNOW: u8 = 1;
 pub const WEATHER_LIGHTNING: u8 = 2;
 pub const WEATHER_FOG: u8 = 4;
+pub const WEATHER_FULL_POOL: u8 = 1 << 3;
+pub const WEATHER_ACID_RAIN: u8 = 1 << 4;
+pub const WEATHER_WATERWAY: u8 = 1 << 5;
+pub const WEATHER_SNOW_DETAILS: u8 = 1 << 6;
 pub const SPRITE_BOSS_POSE: u8 = 1;
 pub const SPRITE_GROUND: u8 = 2;
 pub const SPRITE_ABSOLUTE_FRAME: u8 = 4;
@@ -638,6 +648,15 @@ pub struct EnvScoreData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DriftwoodEntry {
+    pub x_q4: i16,
+    pub y_q4: i16,
+    pub angle_q7: i16,
+    pub kind: u8,
+    pub value: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnvTerrainData {
     pub bg_type: u8,
     pub weather_kind: u8,
@@ -646,6 +665,18 @@ pub struct EnvTerrainData {
     pub fog_offset_q4: i16,
     pub fog_alpha: [[u8; 7]; 9],
     pub ice_lanes: Vec<IceLaneEntry>,
+    pub driftwood: Vec<DriftwoodEntry>,
+    pub acid_shade: u8,
+    pub acid_ticks_left: u16,
+    pub waterway_flags: u8,
+    pub waterway_pool_mask: [u16; 5],
+    pub waterway_track_pos: [u8; 2],
+    pub waterway_track_owner: [u8; 2],
+    pub snow_frozen_pool: u8,
+    pub snow_phase: u16,
+    pub snow_fade: u8,
+    pub snow_slide_ticks: u8,
+    pub snow_slide_columns: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1190,6 +1221,40 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
                     out.extend_from_slice(column);
                 }
             }
+            if t.weather_kind & WEATHER_FULL_POOL != 0 {
+                if t.driftwood.len() > 64 {
+                    return Err(SyncDecodeError::CountOutOfBounds);
+                }
+                out.push(t.driftwood.len() as u8);
+                for dw in &t.driftwood {
+                    out.extend_from_slice(&dw.x_q4.to_le_bytes());
+                    out.extend_from_slice(&dw.y_q4.to_le_bytes());
+                    out.extend_from_slice(&dw.angle_q7.to_le_bytes());
+                    out.push(dw.kind);
+                    out.push(dw.value);
+                }
+            }
+            if t.weather_kind & WEATHER_ACID_RAIN != 0 {
+                out.push(t.acid_shade);
+                out.extend_from_slice(&t.acid_ticks_left.to_le_bytes());
+            }
+            if t.weather_kind & WEATHER_WATERWAY != 0 {
+                out.push(t.waterway_flags);
+                for row_mask in &t.waterway_pool_mask {
+                    out.extend_from_slice(&row_mask.to_le_bytes());
+                }
+                if t.waterway_flags & 1 != 0 {
+                    out.extend_from_slice(&t.waterway_track_pos);
+                    out.extend_from_slice(&t.waterway_track_owner);
+                }
+            }
+            if t.weather_kind & WEATHER_SNOW_DETAILS != 0 {
+                out.push(t.snow_frozen_pool);
+                out.extend_from_slice(&t.snow_phase.to_le_bytes());
+                out.push(t.snow_fade);
+                out.push(t.snow_slide_ticks);
+                out.extend_from_slice(&t.snow_slide_columns.to_le_bytes());
+            }
         }
         if let Some(sl) = &env.slots {
             if sl.slots.len() > 12 {
@@ -1579,6 +1644,43 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                         *alpha = r.u8()?;
                     }
                 }
+            }
+            if weather_kind & WEATHER_FULL_POOL != 0 {
+                let dw_count = usize::from(r.u8()?);
+                if dw_count > 64 {
+                    return Err(SyncDecodeError::CountOutOfBounds);
+                }
+                terrain.driftwood.reserve(dw_count);
+                for _ in 0..dw_count {
+                    terrain.driftwood.push(DriftwoodEntry {
+                        x_q4: r.i16()?,
+                        y_q4: r.i16()?,
+                        angle_q7: r.i16()?,
+                        kind: r.u8()?,
+                        value: r.u8()?,
+                    });
+                }
+            }
+            if weather_kind & WEATHER_ACID_RAIN != 0 {
+                terrain.acid_shade = r.u8()?;
+                terrain.acid_ticks_left = r.u16()?;
+            }
+            if weather_kind & WEATHER_WATERWAY != 0 {
+                terrain.waterway_flags = r.u8()?;
+                for row_mask in &mut terrain.waterway_pool_mask {
+                    *row_mask = r.u16()?;
+                }
+                if terrain.waterway_flags & 1 != 0 {
+                    terrain.waterway_track_pos = [r.u8()?, r.u8()?];
+                    terrain.waterway_track_owner = [r.u8()?, r.u8()?];
+                }
+            }
+            if weather_kind & WEATHER_SNOW_DETAILS != 0 {
+                terrain.snow_frozen_pool = r.u8()?;
+                terrain.snow_phase = r.u16()?;
+                terrain.snow_fade = r.u8()?;
+                terrain.snow_slide_ticks = r.u8()?;
+                terrain.snow_slide_columns = r.u16()?;
             }
             env.terrain = Some(terrain);
         }
@@ -2417,4 +2519,47 @@ fn cursor_sub_target_domain() {
         let sub = CursorSubV2 { target_seat, switch_gen: 3, have_epoch: 1, have_seq: 9, flags: 0 };
         assert_eq!(CursorSubV2::decode(&sub.encode()).is_ok(), target_seat <= 4);
     }
+}
+
+#[test]
+fn mutator_terrain_full_pool_waterway_acid_rain_snow_roundtrip() {
+    let mut payload = SyncFramePayloadV2::default();
+    let terrain = EnvTerrainData {
+        bg_type: 2,
+        weather_kind: WEATHER_SNOW
+            | WEATHER_LIGHTNING
+            | WEATHER_FOG
+            | WEATHER_FULL_POOL
+            | WEATHER_ACID_RAIN
+            | WEATHER_WATERWAY
+            | WEATHER_SNOW_DETAILS,
+        dark_alpha: 180,
+        fog_left: 5,
+        fog_offset_q4: 640,
+        fog_alpha: [[128; 7]; 9],
+        ice_lanes: vec![IceLaneEntry { row: 2, min_x_q4: 3200 }],
+        driftwood: vec![
+            DriftwoodEntry { x_q4: 6400, y_q4: 3200, angle_q7: 6, kind: 0, value: 42 },
+            DriftwoodEntry { x_q4: 5120, y_q4: 3360, angle_q7: -12, kind: 1, value: 2 },
+        ],
+        acid_shade: 39,
+        acid_ticks_left: 412,
+        waterway_flags: 1,
+        waterway_pool_mask: [0, 0x01F0, 0x001F, 0x01F0, 0],
+        waterway_track_pos: [120, 120],
+        waterway_track_owner: [1, 0],
+        snow_frozen_pool: 1,
+        snow_phase: 1234,
+        snow_fade: 30,
+        snow_slide_ticks: 18,
+        snow_slide_columns: 0x0055,
+    };
+    payload.env_hud = Some(EnvHudSection {
+        terrain: Some(terrain.clone()),
+        ..Default::default()
+    });
+    let wire = encode_single_frame_raw(true, 0, 0, 1, 1, 0, 500, &payload).unwrap();
+    let (hdr, decoded) = decode_single_frame(&wire).unwrap();
+    assert!(hdr.is_iframe());
+    assert_eq!(decoded.env_hud.unwrap().terrain.unwrap(), terrain);
 }

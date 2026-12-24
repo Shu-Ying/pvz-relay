@@ -503,3 +503,85 @@ fn superseded_p1_coop_guard_drop_preserves_new_p1_anchor() {
     assert_eq!(shared.seat_subscriber_count(0), 1);
     shared.unregister_coop_v2_subscriber(0, p2_tok, t0 + Duration::from_millis(30));
 }
+
+#[test]
+fn coop_v2_choosing_to_playing_and_cross_stage_keeps_2p_subscription_and_wakes_broken_chain() {
+    let t0 = Instant::now();
+    let shared = Arc::new(super::spectate::Hub::new());
+    let coop_hub = coop::Hub::default();
+    let mut seats = [coop::Seat::default(); 4];
+    seats[0] = coop::Seat { primary: Some(1), partner: Some(2), partner_id: Some(2) };
+    coop_hub.update(1, seats, t0);
+    let ticket = coop_hub.issue(2, 1, Role::P2, Channel::Frame, 1, t0).unwrap();
+    let guest = coop_hub.bind(&ticket, Channel::Frame, t0).unwrap();
+
+    // 1) 2P connects /coop/frame during Choosing (attendance.match_id == 0).
+    let (p2_tok, _) = shared.register_coop_v2_subscriber(0, t0).unwrap();
+    let mut cursor = ViewerSyncCursor::new(ViewerTier::CoopPartner);
+    shared.apply_coop_v2_cursor_sub(partner_subscription(&guest), &mut cursor);
+    assert_eq!(shared.seat_subscriber_count(0), 1);
+
+    // 2) Choosing -> Playing (match_id 0 -> 1): set_attendance MUST keep 2P's live subscription.
+    let mut att1 = super::spectate::Attendance::default();
+    att1.match_id = 1;
+    att1.players[0] = Some(1);
+    shared.set_attendance(att1);
+    assert_eq!(shared.seat_subscriber_count(0), 1, "Choosing -> Playing must preserve live 2P subscription");
+
+    let mk_frame = |epoch: u16, seq: u32, base: u32| {
+        crate::sync_v2::encode_single_frame_raw(
+            base == 0, 0, 0, epoch, seq, base, seq * 3,
+            &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap()
+    };
+
+    // 3) P1 sends Stage 1 I-Frame (seq=1) and P-Frame (seq=2) -> accepted (not RejectedNoDemand) & delivered.
+    let t1 = t0 + Duration::from_millis(20);
+    assert!(shared.ingest_v2_shared_demanded(0, mk_frame(1, 1, 0).into(), t1).is_none());
+    assert!(shared.seat_has_anchor(0), "Stage 1 I-frame must be accepted after set_attendance");
+    assert!(shared.ingest_v2_shared_demanded(0, mk_frame(1, 2, 1).into(), t1 + Duration::from_millis(30)).is_none());
+    let (d1, _) = shared.poll_coop_v2_bounded(0, &mut cursor, 48 * 1024, |_| true);
+    let CursorDispatch::Send { packets: p1, .. } = d1 else {
+        panic!("expected Stage 1 frames for 2P");
+    };
+    let subs1 = crate::sync_v2::unpack_sync_bundle(&p1[0]).unwrap();
+    let seqs1: Vec<u32> = subs1.iter().map(|s| crate::sync_v2::RelaySyncHeaderV2::parse(s).unwrap().frame_seq).collect();
+    assert_eq!(seqs1, vec![1, 2]);
+
+    // 4) Cross-stage: Stage Clear -> Choosing (match_id 1 -> 0) clears old frames but keeps 2P subscription.
+    shared.set_attendance(super::spectate::Attendance::default());
+    assert!(!shared.seat_has_anchor(0), "match_id=0 transition must clear old stage frames");
+    assert_eq!(shared.seat_subscriber_count(0), 1, "cross-stage Choosing must keep 2P subscription");
+
+    // 5) Stage 2 Choosing -> Playing (match_id 0 -> 2).
+    let mut att2 = super::spectate::Attendance::default();
+    att2.match_id = 2;
+    att2.players[0] = Some(1);
+    shared.set_attendance(att2);
+    assert_eq!(shared.seat_subscriber_count(0), 1);
+
+    // 6) If P1 sends a P-frame first without an anchor, BrokenChain MUST immediately emit ReqIframeV2 (no 2s GOP wait).
+    let t2 = t1 + Duration::from_millis(100);
+    let req = shared.ingest_v2_shared_demanded(0, mk_frame(1, 2, 1).into(), t2);
+    assert_eq!(
+        req,
+        Some(crate::sync_v2::ReqIframeV2 { seat_index: 0, expected_epoch: 1 }),
+        "P-frame without anchor on Stage 2 must trigger immediate ReqIframeV2"
+    );
+
+    // 7) P1 sends Stage 2 I-Frame reusing same (epoch=1, seq=1) -> accepted & dispatched to 2P's existing cursor!
+    let t3 = t2 + Duration::from_millis(20);
+    assert!(shared.ingest_v2_shared_demanded(0, mk_frame(1, 1, 0).into(), t3).is_none());
+    assert!(shared.seat_has_anchor(0));
+    let (d2, _) = shared.poll_coop_v2_bounded(0, &mut cursor, 48 * 1024, |_| true);
+    let CursorDispatch::Send { packets: p2, is_full_gop, .. } = d2 else {
+        panic!("expected Stage 2 anchor frame for 2P even with same epoch/seq");
+    };
+    assert!(is_full_gop);
+    assert_eq!(crate::sync_v2::RelaySyncHeaderV2::parse(&p2[0]).unwrap().frame_seq, 1);
+
+    // 8) Clean unregister drops subscriber count back to zero.
+    shared.unregister_coop_v2_subscriber(0, p2_tok, t3 + Duration::from_millis(10));
+    assert_eq!(shared.seat_subscriber_count(0), 0);
+}
