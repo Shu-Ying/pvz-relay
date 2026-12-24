@@ -131,12 +131,20 @@ jobs:
           key: vcpkg-windows-x64-${{ env.VCPKG_TC }}-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json') }}
           restore-keys: |
             vcpkg-windows-x64-${{ env.VCPKG_TC }}-
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-downloads
+          key: vcpkg-downloads-windows-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-downloads-windows-
       - name: Install pinned vcpkg dependencies
         shell: pwsh
         run: |
           $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg'
           $vcpkgCache = Join-Path $env:RUNNER_TEMP 'vcpkg-cache'
-          New-Item -ItemType Directory -Path $vcpkgCache -Force | Out-Null
+          $vcpkgDownloads = Join-Path $env:RUNNER_TEMP 'vcpkg-downloads'
+          New-Item -ItemType Directory -Path $vcpkgCache, $vcpkgDownloads -Force | Out-Null
           $baseline = (Get-Content -LiteralPath 'client/vcpkg-configuration.json' -Raw -Encoding UTF8 | ConvertFrom-Json).'default-registry'.baseline
           git clone https://github.com/microsoft/vcpkg.git $vcpkgRoot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -144,10 +152,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') -disableMetrics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python Tools/Scripts/seed_vcpkg_freetype.py --vcpkg-root $vcpkgRoot --downloads-dir $vcpkgDownloads
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $binarySources = "clear;files,$vcpkgCache,readwrite"
           $env:VCPKG_ROOT = $vcpkgRoot
+          $env:VCPKG_DOWNLOADS = $vcpkgDownloads
           $env:VCPKG_BINARY_SOURCES = $binarySources
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_DOWNLOADS=$vcpkgDownloads" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "VCPKG_BINARY_SOURCES=$binarySources" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $vcpkgExe = Join-Path $vcpkgRoot 'vcpkg.exe'
           $manifestRoot = (Resolve-Path -LiteralPath 'client').Path
@@ -155,7 +167,7 @@ jobs:
           $maxAttempts = 3
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             Write-Host "Installing vcpkg dependencies (attempt $attempt/$maxAttempts)..."
-            & $vcpkgExe install --triplet x64-windows-static --vcpkg-root $vcpkgRoot --x-wait-for-lock `
+            & $vcpkgExe install --triplet x64-windows-static --vcpkg-root $vcpkgRoot "--downloads-root=$vcpkgDownloads" --x-wait-for-lock `
               "--x-manifest-root=$manifestRoot" "--x-install-root=$installRoot"
             if ($LASTEXITCODE -eq 0) { break }
             if ($attempt -eq $maxAttempts) {
@@ -297,6 +309,13 @@ jobs:
           key: vcpkg-android-arm64-ndk-30.0.16248370-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json', 'client/CMake/triplets/arm64-android.cmake') }}
           restore-keys: |
             vcpkg-android-arm64-ndk-30.0.16248370-
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-downloads
+          key: vcpkg-downloads-android-${{ hashFiles('client/vcpkg.json', 'client/vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-downloads-android-
       - name: Install native build dependencies
         shell: bash
         run: |
@@ -304,12 +323,16 @@ jobs:
           rustup default stable
           sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;4.1.2'
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+          mkdir -p "$RUNNER_TEMP/vcpkg-cache" "$RUNNER_TEMP/vcpkg-downloads"
           echo "VCPKG_BINARY_SOURCES=clear;files,$RUNNER_TEMP/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
+          echo "VCPKG_DOWNLOADS=$RUNNER_TEMP/vcpkg-downloads" >> "$GITHUB_ENV"
           git clone https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
           baseline=$(jq -er '."default-registry".baseline' client/vcpkg-configuration.json)
           git -C "$RUNNER_TEMP/vcpkg" checkout --detach "$baseline"
           "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          python3 Tools/Scripts/seed_vcpkg_freetype.py --vcpkg-root "$RUNNER_TEMP/vcpkg" --downloads-dir "$RUNNER_TEMP/vcpkg-downloads"
+          rm -rf "$RUNNER_TEMP/vcpkg/downloads"
+          ln -sfn "$RUNNER_TEMP/vcpkg-downloads" "$RUNNER_TEMP/vcpkg/downloads"
           echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
       - name: Build the release variant with a disposable signer
         shell: bash
