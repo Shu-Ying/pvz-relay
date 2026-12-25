@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::{CStr, c_char},
     fmt::Write as _,
     fs,
@@ -7,10 +7,10 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ring::digest::{Context, SHA256};
@@ -219,10 +219,93 @@ pub unsafe extern "C" fn pvz_online_update_check_poll(
     written
 }
 
-fn part_path(dest: &Path) -> PathBuf {
+static NEXT_DOWNLOAD_RUN_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_download_run_id() -> u64 {
+    NEXT_DOWNLOAD_RUN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn unique_part_path(dest: &Path, run_id: u64) -> PathBuf {
     let mut os = dest.as_os_str().to_os_string();
-    os.push(".part");
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    os.push(format!(".part.{pid}.{run_id}.{nanos:08x}"));
     PathBuf::from(os)
+}
+
+fn active_downloads() -> &'static std::sync::Mutex<HashMap<PathBuf, u64>> {
+    static REGISTRY: OnceLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn register_active_download(dest: &Path, run_id: u64) {
+    let mut guard = active_downloads().lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(dest.to_path_buf(), run_id);
+}
+
+fn unregister_active_download(dest: &Path, run_id: u64) {
+    let mut guard = active_downloads().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.get(dest).copied() == Some(run_id) {
+        guard.remove(dest);
+    }
+}
+
+fn is_download_still_owned(dest: &Path, run_id: u64, cancelled: &AtomicBool) -> bool {
+    if cancelled.load(Ordering::Acquire) {
+        return false;
+    }
+    let guard = active_downloads().lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(dest).copied() == Some(run_id)
+}
+
+struct ActiveDownloadGuard {
+    dest: PathBuf,
+    run_id: u64,
+}
+
+impl ActiveDownloadGuard {
+    fn new(dest: PathBuf, run_id: u64) -> Self {
+        register_active_download(&dest, run_id);
+        Self { dest, run_id }
+    }
+}
+
+impl Drop for ActiveDownloadGuard {
+    fn drop(&mut self) {
+        unregister_active_download(&self.dest, self.run_id);
+    }
+}
+
+fn commit_part_to_dest(
+    part: &Path,
+    dest: &Path,
+    run_id: u64,
+    cancelled: &AtomicBool,
+) -> Result<(), Code> {
+    let mut guard = active_downloads().lock().unwrap_or_else(|e| e.into_inner());
+    if cancelled.load(Ordering::Acquire) || guard.get(dest).copied() != Some(run_id) {
+        drop(guard);
+        let _ = fs::remove_file(part);
+        return Err("CANCELLED");
+    }
+    let _ = fs::remove_file(dest);
+    let res = fs::rename(part, dest);
+    if guard.get(dest).copied() == Some(run_id) {
+        guard.remove(dest);
+    }
+    drop(guard);
+    if res.is_err() {
+        let _ = fs::remove_file(part);
+        return Err("IO");
+    }
+    Ok(())
+}
+
+fn update_display_high_water(display: &AtomicU64, real: u64, total: u64) {
+    let clamped = if total > 0 { real.min(total) } else { real };
+    display.fetch_max(clamped, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy)]
@@ -310,15 +393,24 @@ impl Drop for CancelOnDrop {
 
 struct AttemptProgress<'a> {
     downloaded: &'a AtomicU64,
+    display_downloaded: &'a AtomicU64,
+    total: &'a AtomicU64,
     activity: &'a AtomicU64,
     added: u64,
     committed: bool,
 }
 
 impl<'a> AttemptProgress<'a> {
-    fn new(downloaded: &'a AtomicU64, activity: &'a AtomicU64) -> Self {
+    fn new(
+        downloaded: &'a AtomicU64,
+        display_downloaded: &'a AtomicU64,
+        total: &'a AtomicU64,
+        activity: &'a AtomicU64,
+    ) -> Self {
         Self {
             downloaded,
+            display_downloaded,
+            total,
             activity,
             added: 0,
             committed: false,
@@ -327,8 +419,13 @@ impl<'a> AttemptProgress<'a> {
 
     fn add(&mut self, bytes: u64) {
         self.added += bytes;
-        self.downloaded.fetch_add(bytes, Ordering::Relaxed);
+        let real = self.downloaded.fetch_add(bytes, Ordering::Relaxed) + bytes;
         self.activity.fetch_add(bytes, Ordering::Relaxed);
+        update_display_high_water(
+            self.display_downloaded,
+            real,
+            self.total.load(Ordering::Relaxed),
+        );
     }
 
     fn commit(mut self) {
@@ -385,6 +482,7 @@ struct ProbeMeta {
 #[derive(Clone)]
 struct TransferProgress {
     downloaded: Arc<AtomicU64>,
+    display_downloaded: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     activity: Arc<AtomicU64>,
 }
@@ -470,6 +568,8 @@ async fn stream_single_to_channel(
     chunked: bool,
     tx: &mpsc::Sender<Vec<u8>>,
     downloaded: &AtomicU64,
+    display_downloaded: &AtomicU64,
+    total: &AtomicU64,
     activity: &AtomicU64,
 ) -> Result<(), Code> {
     let mut buf = vec![0_u8; READ_BUF_SIZE];
@@ -511,8 +611,9 @@ async fn stream_single_to_channel(
                     return Err(UNAVAILABLE);
                 }
                 tx.send(buf[..n].to_vec()).await.map_err(|_| "IO")?;
-                downloaded.fetch_add(n as u64, Ordering::Relaxed);
+                let real = downloaded.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
                 activity.fetch_add(n as u64, Ordering::Relaxed);
+                update_display_high_water(display_downloaded, real, total.load(Ordering::Relaxed));
                 remaining -= n as u64;
             }
             let mut ending = [0; 2];
@@ -535,8 +636,9 @@ async fn stream_single_to_channel(
                 return Err(UNAVAILABLE);
             }
             tx.send(buf[..n].to_vec()).await.map_err(|_| "IO")?;
-            downloaded.fetch_add(n as u64, Ordering::Relaxed);
+            let real = downloaded.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
             activity.fetch_add(n as u64, Ordering::Relaxed);
+            update_display_high_water(display_downloaded, real, total.load(Ordering::Relaxed));
             remaining -= n as u64;
         }
         Ok(())
@@ -547,8 +649,9 @@ async fn stream_single_to_channel(
                 return Ok(());
             }
             tx.send(buf[..n].to_vec()).await.map_err(|_| "IO")?;
-            downloaded.fetch_add(n as u64, Ordering::Relaxed);
+            let real = downloaded.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
             activity.fetch_add(n as u64, Ordering::Relaxed);
+            update_display_high_water(display_downloaded, real, total.load(Ordering::Relaxed));
         }
     }
 }
@@ -558,20 +661,23 @@ async fn download_single_stream(
     length: Option<u64>,
     chunked: bool,
     dest: PathBuf,
+    part: PathBuf,
+    run_id: u64,
+    cancelled: Arc<AtomicBool>,
     expected_sha256: String,
     progress: TransferProgress,
 ) -> Result<(), Code> {
     let TransferProgress {
         downloaded,
+        display_downloaded,
         total,
         activity,
     } = progress;
     total.store(length.unwrap_or(0), Ordering::Relaxed);
     downloaded.store(0, Ordering::Relaxed);
+    display_downloaded.store(0, Ordering::Relaxed);
 
-    let part = part_path(&dest);
     let completed = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::new(AtomicBool::new(false));
     let mut cancel_guard = CancelOnDrop::new(Arc::clone(&cancelled));
     let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(WRITE_CHANNEL_CAPACITY);
 
@@ -580,6 +686,9 @@ async fn download_single_stream(
     let writer_completed = Arc::clone(&completed);
     let writer_cancelled = Arc::clone(&cancelled);
     let writer_handle = tokio::task::spawn_blocking(move || -> Result<(), Code> {
+        if !is_download_still_owned(&writer_dest, run_id, &writer_cancelled) {
+            return Err("CANCELLED");
+        }
         if let Some(parent) = writer_dest.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -590,10 +699,11 @@ async fn download_single_stream(
         let mut file = std::io::BufWriter::with_capacity(HASH_BUF_SIZE, output);
         let mut hasher = Context::new(&SHA256);
         let mut io_failed = false;
+        let mut aborted = false;
 
         while let Some(block) = write_rx.blocking_recv() {
-            if writer_cancelled.load(Ordering::Acquire) {
-                io_failed = true;
+            if !is_download_still_owned(&writer_dest, run_id, &writer_cancelled) {
+                aborted = true;
                 break;
             }
             if file.write_all(&block).is_err() {
@@ -603,6 +713,11 @@ async fn download_single_stream(
             hasher.update(&block);
         }
 
+        if aborted || !is_download_still_owned(&writer_dest, run_id, &writer_cancelled) {
+            drop(file);
+            let _ = fs::remove_file(&writer_part);
+            return Err("CANCELLED");
+        }
         if io_failed || !writer_completed.load(Ordering::Acquire) {
             drop(file);
             let _ = fs::remove_file(&writer_part);
@@ -620,12 +735,7 @@ async fn download_single_stream(
             let _ = fs::remove_file(&writer_part);
             return Err("SHA256_MISMATCH");
         }
-        let _ = fs::remove_file(&writer_dest);
-        if fs::rename(&writer_part, &writer_dest).is_err() {
-            let _ = fs::remove_file(&writer_part);
-            return Err("IO");
-        }
-        Ok(())
+        commit_part_to_dest(&writer_part, &writer_dest, run_id, &writer_cancelled)
     });
 
     let stream_res = stream_single_to_channel(
@@ -634,6 +744,8 @@ async fn download_single_stream(
         chunked,
         &write_tx,
         &downloaded,
+        &display_downloaded,
+        &total,
         &activity,
     )
     .await;
@@ -763,6 +875,8 @@ struct ParallelCtx {
     queue: Mutex<VecDeque<(u64, u64)>>,
     write_tx: mpsc::Sender<WriteChunk>,
     downloaded: Arc<AtomicU64>,
+    display_downloaded: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
     activity: Arc<AtomicU64>,
 }
 
@@ -825,15 +939,14 @@ async fn flush_write_block(
     tx: &mpsc::Sender<WriteChunk>,
     offset: u64,
     pending: &mut Vec<u8>,
-    next_capacity: usize,
 ) -> Result<(), ChunkFailure> {
     if pending.is_empty() {
         return Ok(());
     }
-    let data = std::mem::replace(pending, Vec::with_capacity(next_capacity));
-    tx.send(WriteChunk { offset, data })
-        .await
-        .map_err(|_| ChunkFailure::Fatal("IO"))
+    let permit = tx.reserve().await.map_err(|_| ChunkFailure::Fatal("IO"))?;
+    let data = std::mem::take(pending);
+    permit.send(WriteChunk { offset, data });
+    Ok(())
 }
 
 async fn fetch_and_stream_chunk(
@@ -920,9 +1033,14 @@ async fn fetch_and_stream_chunk(
         return Err(ChunkFailure::Fatal(INVALID_RESPONSE));
     };
 
-    let mut progress = AttemptProgress::new(&ctx.downloaded, &ctx.activity);
+    let mut progress = AttemptProgress::new(
+        &ctx.downloaded,
+        &ctx.display_downloaded,
+        &ctx.total,
+        &ctx.activity,
+    );
     let mut read_buf = vec![0_u8; READ_BUF_SIZE];
-    let mut pending = Vec::with_capacity(WRITE_BLOCK_MAX.min(expected_len as usize));
+    let mut pending = Vec::new();
     let mut pending_offset = start;
     let mut write_offset = start;
     let mut remaining = expected_len;
@@ -981,15 +1099,16 @@ async fn fetch_and_stream_chunk(
                         force_refresh: false,
                     });
                 }
+                if pending.is_empty() {
+                    pending = Vec::with_capacity(WRITE_BLOCK_MAX.min(remaining as usize));
+                }
                 pending.extend_from_slice(&read_buf[..n]);
                 chunk_rem -= n as u64;
                 remaining -= n as u64;
                 write_offset += n as u64;
                 progress.add(n as u64);
                 if pending.len() >= WRITE_BLOCK_MAX {
-                    let next_cap = WRITE_BLOCK_MAX.min(remaining as usize);
-                    flush_write_block(&ctx.write_tx, pending_offset, &mut pending, next_cap)
-                        .await?;
+                    flush_write_block(&ctx.write_tx, pending_offset, &mut pending).await?;
                     pending_offset = write_offset;
                 }
             }
@@ -1025,19 +1144,21 @@ async fn fetch_and_stream_chunk(
                     force_refresh: false,
                 });
             }
+            if pending.is_empty() {
+                pending = Vec::with_capacity(WRITE_BLOCK_MAX.min(remaining as usize));
+            }
             pending.extend_from_slice(&read_buf[..n]);
             remaining -= n as u64;
             write_offset += n as u64;
             progress.add(n as u64);
             if pending.len() >= WRITE_BLOCK_MAX {
-                let next_cap = WRITE_BLOCK_MAX.min(remaining as usize);
-                flush_write_block(&ctx.write_tx, pending_offset, &mut pending, next_cap).await?;
+                flush_write_block(&ctx.write_tx, pending_offset, &mut pending).await?;
                 pending_offset = write_offset;
             }
         }
     }
 
-    flush_write_block(&ctx.write_tx, pending_offset, &mut pending, 0).await?;
+    flush_write_block(&ctx.write_tx, pending_offset, &mut pending).await?;
     progress.commit();
     Ok(())
 }
@@ -1101,11 +1222,22 @@ fn verify_sha256_and_commit(
     part: PathBuf,
     dest: PathBuf,
     expected_sha256: String,
+    run_id: u64,
+    cancelled: &AtomicBool,
 ) -> Result<(), Code> {
+    if !is_download_still_owned(&dest, run_id, cancelled) {
+        let _ = fs::remove_file(&part);
+        return Err("CANCELLED");
+    }
     let mut file = fs::File::open(&part).map_err(|_| "IO")?;
     let mut hasher = Context::new(&SHA256);
     let mut buf = vec![0_u8; HASH_BUF_SIZE];
     loop {
+        if !is_download_still_owned(&dest, run_id, cancelled) {
+            drop(file);
+            let _ = fs::remove_file(&part);
+            return Err("CANCELLED");
+        }
         let n = file.read(&mut buf).map_err(|_| "IO")?;
         if n == 0 {
             break;
@@ -1114,40 +1246,48 @@ fn verify_sha256_and_commit(
     }
     drop(file);
 
+    if !is_download_still_owned(&dest, run_id, cancelled) {
+        let _ = fs::remove_file(&part);
+        return Err("CANCELLED");
+    }
+
     let actual = hex_encode(hasher.finish().as_ref());
     if !actual.eq_ignore_ascii_case(&expected_sha256) {
         let _ = fs::remove_file(&part);
         return Err("SHA256_MISMATCH");
     }
-    let _ = fs::remove_file(&dest);
-    if fs::rename(&part, &dest).is_err() {
-        let _ = fs::remove_file(&part);
-        return Err("IO");
-    }
-    Ok(())
+    commit_part_to_dest(&part, &dest, run_id, cancelled)
 }
 
 async fn download_parallel(
     original_url: Url,
     meta: ProbeMeta,
     dest: PathBuf,
+    part: PathBuf,
+    run_id: u64,
+    cancelled: Arc<AtomicBool>,
     expected_sha256: String,
     progress: TransferProgress,
     config: DownloadConfig,
 ) -> Result<(), Code> {
     let TransferProgress {
         downloaded,
+        display_downloaded,
         total,
         activity,
     } = progress;
     let total_len = meta.total;
     total.store(total_len, Ordering::Relaxed);
     downloaded.store(0, Ordering::Relaxed);
+    display_downloaded.store(0, Ordering::Relaxed);
 
-    let part = part_path(&dest);
     let prep_part = part.clone();
     let prep_dest = dest.clone();
+    let prep_cancelled = Arc::clone(&cancelled);
     let part_file = tokio::task::spawn_blocking(move || -> Result<fs::File, Code> {
+        if !is_download_still_owned(&prep_dest, run_id, &prep_cancelled) {
+            return Err("CANCELLED");
+        }
         if let Some(parent) = prep_dest.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1160,27 +1300,33 @@ async fn download_parallel(
             let _ = fs::remove_file(&prep_part);
             return Err("IO");
         }
+        if !is_download_still_owned(&prep_dest, run_id, &prep_cancelled) {
+            drop(file);
+            let _ = fs::remove_file(&prep_part);
+            return Err("CANCELLED");
+        }
         Ok(file)
     })
     .await
     .map_err(|_| "IO")??;
 
     let completed = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::new(AtomicBool::new(false));
     let mut cancel_guard = CancelOnDrop::new(Arc::clone(&cancelled));
     let (write_tx, mut write_rx) = mpsc::channel::<WriteChunk>(WRITE_CHANNEL_CAPACITY);
 
     let writer_part = part.clone();
+    let writer_dest = dest.clone();
     let writer_completed = Arc::clone(&completed);
     let writer_cancelled = Arc::clone(&cancelled);
     let writer_handle = tokio::task::spawn_blocking(move || -> Result<(), Code> {
         let mut file = part_file;
         let mut cursor: Option<u64> = None;
         let mut io_failed = false;
+        let mut aborted = false;
 
         while let Some(chunk) = write_rx.blocking_recv() {
-            if writer_cancelled.load(Ordering::Acquire) {
-                io_failed = true;
+            if !is_download_still_owned(&writer_dest, run_id, &writer_cancelled) {
+                aborted = true;
                 break;
             }
             let Some(end) = chunk.offset.checked_add(chunk.data.len() as u64) else {
@@ -1202,6 +1348,11 @@ async fn download_parallel(
             cursor = Some(end);
         }
 
+        if aborted || !is_download_still_owned(&writer_dest, run_id, &writer_cancelled) {
+            drop(file);
+            let _ = fs::remove_file(&writer_part);
+            return Err("CANCELLED");
+        }
         if io_failed || !writer_completed.load(Ordering::Acquire) {
             drop(file);
             let _ = fs::remove_file(&writer_part);
@@ -1233,6 +1384,8 @@ async fn download_parallel(
         queue: Mutex::new(chunks),
         write_tx,
         downloaded: Arc::clone(&downloaded),
+        display_downloaded: Arc::clone(&display_downloaded),
+        total: Arc::clone(&total),
         activity,
     });
 
@@ -1289,9 +1442,11 @@ async fn download_parallel(
     }
 
     downloaded.store(total_len, Ordering::Relaxed);
+    display_downloaded.fetch_max(total_len, Ordering::Relaxed);
     let verify_part = part.clone();
+    let verify_cancelled = Arc::clone(&cancelled);
     match tokio::task::spawn_blocking(move || {
-        verify_sha256_and_commit(verify_part, dest, expected_sha256)
+        verify_sha256_and_commit(verify_part, dest, expected_sha256, run_id, &verify_cancelled)
     })
     .await
     {
@@ -1307,36 +1462,65 @@ fn update_url_allowed(url: &Url) -> bool {
     url.scheme() == "https" && url.host().is_some() && url.username().is_empty() && url.password().is_none()
 }
 
-async fn download_and_verify_with_config(
+async fn download_and_verify_with_config_run(
     url: Url,
     dest: PathBuf,
+    part: PathBuf,
+    run_id: u64,
+    cancelled: Arc<AtomicBool>,
     expected_sha256: String,
-    downloaded: Arc<AtomicU64>,
-    total: Arc<AtomicU64>,
-    activity: Arc<AtomicU64>,
+    progress: TransferProgress,
     config: DownloadConfig,
 ) -> Result<String, Code> {
-    let progress = TransferProgress {
-        downloaded,
-        total,
-        activity,
-    };
-    let part = part_path(&dest);
+    let _active_guard = ActiveDownloadGuard::new(dest.clone(), run_id);
     let outcome = probe_download_target(url.clone(), config).await?;
     let result = match outcome {
         ProbeOutcome::Parallel(meta) => {
-            download_parallel(url, meta, dest, expected_sha256, progress, config).await
+            download_parallel(
+                url,
+                meta,
+                dest,
+                part.clone(),
+                run_id,
+                cancelled,
+                expected_sha256,
+                progress,
+                config,
+            )
+            .await
         }
         ProbeOutcome::SingleStreamReady {
             reader,
             length,
             chunked,
         } => {
-            download_single_stream(*reader, length, chunked, dest, expected_sha256, progress).await
+            download_single_stream(
+                *reader,
+                length,
+                chunked,
+                dest,
+                part.clone(),
+                run_id,
+                cancelled,
+                expected_sha256,
+                progress,
+            )
+            .await
         }
         ProbeOutcome::FallbackSingleStream => {
             let (reader, length, chunked) = open_single_stream(url, config).await?;
-            download_single_stream(reader, length, chunked, dest, expected_sha256, progress).await
+            download_single_stream(
+                reader,
+                length,
+                chunked,
+                dest,
+                part.clone(),
+                run_id,
+                cancelled,
+                expected_sha256,
+                progress,
+            )
+            .await
         }
     };
 
@@ -1347,22 +1531,35 @@ async fn download_and_verify_with_config(
     Ok("OK\n".to_owned())
 }
 
-async fn download_and_verify(
+#[cfg(test)]
+async fn download_and_verify_with_config(
     url: Url,
     dest: PathBuf,
     expected_sha256: String,
     downloaded: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     activity: Arc<AtomicU64>,
+    config: DownloadConfig,
 ) -> Result<String, Code> {
-    download_and_verify_with_config(
-        url,
-        dest,
-        expected_sha256,
+    let run_id = next_download_run_id();
+    let part = unique_part_path(&dest, run_id);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let display_downloaded = Arc::new(AtomicU64::new(0));
+    let progress = TransferProgress {
         downloaded,
+        display_downloaded,
         total,
         activity,
-        DownloadConfig::PRODUCTION,
+    };
+    download_and_verify_with_config_run(
+        url,
+        dest,
+        part,
+        run_id,
+        cancelled,
+        expected_sha256,
+        progress,
+        config,
     )
     .await
 }
@@ -1371,8 +1568,11 @@ pub struct UpdateDownload {
     result: Option<oneshot::Receiver<String>>,
     ready: Option<String>,
     task: Option<JoinHandle<()>>,
+    dest_path: Option<PathBuf>,
     part_file: Option<PathBuf>,
-    downloaded: Arc<AtomicU64>,
+    run_id: u64,
+    cancelled: Arc<AtomicBool>,
+    display_downloaded: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
 }
 
@@ -1382,29 +1582,48 @@ impl UpdateDownload {
             result: None,
             ready: Some(error_line(code)),
             task: None,
+            dest_path: None,
             part_file: None,
-            downloaded: Arc::new(AtomicU64::new(0)),
+            run_id: 0,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            display_downloaded: Arc::new(AtomicU64::new(0)),
             total: Arc::new(AtomicU64::new(0)),
         }
     }
 
     fn start(url: Url, dest: PathBuf, expected_sha256: String) -> Result<Self, Code> {
         let (sender, result) = oneshot::channel();
+        let run_id = next_download_run_id();
+        let part = unique_part_path(&dest, run_id);
+        let cancelled = Arc::new(AtomicBool::new(false));
         let downloaded = Arc::new(AtomicU64::new(0));
+        let display_downloaded = Arc::new(AtomicU64::new(0));
         let total = Arc::new(AtomicU64::new(0));
         let activity = Arc::new(AtomicU64::new(0));
-        let part = part_path(&dest);
-        let dl_downloaded = Arc::clone(&downloaded);
-        let dl_total = Arc::clone(&total);
-        let dl_activity = Arc::clone(&activity);
+
+        // Establish ownership synchronously before spawning so rapid cancel+retry
+        // immediately invalidates any in-flight blocking task from an older run.
+        register_active_download(&dest, run_id);
+
+        let progress = TransferProgress {
+            downloaded,
+            display_downloaded: Arc::clone(&display_downloaded),
+            total: Arc::clone(&total),
+            activity: Arc::clone(&activity),
+        };
+        let dl_dest = dest.clone();
+        let dl_part = part.clone();
+        let dl_cancelled = Arc::clone(&cancelled);
         let task = runtime()?.spawn(async move {
-            let transfer = download_and_verify(
+            let transfer = download_and_verify_with_config_run(
                 url,
-                dest,
+                dl_dest,
+                dl_part,
+                run_id,
+                Arc::clone(&dl_cancelled),
                 expected_sha256,
-                dl_downloaded,
-                dl_total,
-                Arc::clone(&dl_activity),
+                progress,
+                DownloadConfig::PRODUCTION,
             );
             tokio::pin!(transfer);
             // Keep the same request alive while even a slow connection makes progress.
@@ -1413,8 +1632,9 @@ impl UpdateDownload {
                 if let Ok(result) = timeout(DOWNLOAD_IDLE_WINDOW, transfer.as_mut()).await {
                     break result;
                 }
-                let current = dl_activity.load(Ordering::Relaxed);
+                let current = activity.load(Ordering::Relaxed);
                 if current == previous {
+                    dl_cancelled.store(true, Ordering::Release);
                     break Err(TIMEOUT);
                 }
                 previous = current;
@@ -1425,8 +1645,11 @@ impl UpdateDownload {
             result: Some(result),
             ready: None,
             task: Some(task),
+            dest_path: Some(dest),
             part_file: Some(part),
-            downloaded,
+            run_id,
+            cancelled,
+            display_downloaded,
             total,
         })
     }
@@ -1434,6 +1657,10 @@ impl UpdateDownload {
 
 impl Drop for UpdateDownload {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(dest) = &self.dest_path {
+            unregister_active_download(dest, self.run_id);
+        }
         if let Some(task) = &self.task {
             task.abort();
         }
@@ -1494,11 +1721,14 @@ pub unsafe extern "C" fn pvz_online_update_download_progress(
     let Some(dl) = (unsafe { dl.as_ref() }) else {
         return;
     };
+    let tot = dl.total.load(Ordering::Relaxed);
     if !downloaded.is_null() {
-        unsafe { *downloaded = dl.downloaded.load(Ordering::Relaxed) };
+        let shown = dl.display_downloaded.load(Ordering::Relaxed);
+        let clamped = if tot > 0 { shown.min(tot) } else { shown };
+        unsafe { *downloaded = clamped };
     }
     if !total.is_null() {
-        unsafe { *total = dl.total.load(Ordering::Relaxed) };
+        unsafe { *total = tot };
     }
 }
 
@@ -1606,6 +1836,25 @@ mod download_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn has_any_part_file(dest: &Path) -> bool {
+        let Some(parent) = dest.parent() else {
+            return false;
+        };
+        let Some(name) = dest.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let prefix = format!("{name}.part");
+        let Ok(entries) = fs::read_dir(parent) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|f| f == prefix || f.starts_with(&format!("{prefix}.")))
+        })
     }
 
     fn test_loopback_url_allowed(url: &Url) -> bool {
@@ -1804,7 +2053,7 @@ mod download_tests {
         assert_eq!(downloaded.load(Ordering::Relaxed), total_len);
         assert!(range_requests.load(Ordering::Relaxed) >= 12);
         assert!(max_concurrent.load(Ordering::Relaxed) >= 2);
-        assert!(!part_path(&dest).exists());
+        assert!(!has_any_part_file(&dest));
         assert_eq!(fs::read(&dest).unwrap(), *payload);
 
         // Also verify production threshold (>= 4 MiB) triggers parallel path cleanly.
@@ -1867,7 +2116,7 @@ mod download_tests {
         assert_eq!(big_reqs.load(Ordering::Relaxed), 2); // 4 MiB + 1 MiB
         assert_eq!(big_total.load(Ordering::Relaxed), big_payload.len() as u64);
         assert_eq!(big_dl.load(Ordering::Relaxed), big_payload.len() as u64);
-        assert!(!part_path(&big_dest).exists());
+        assert!(!has_any_part_file(&big_dest));
         assert_eq!(fs::read(&big_dest).unwrap(), *big_payload);
     }
 
@@ -1914,7 +2163,7 @@ mod download_tests {
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         assert_eq!(dl1.load(Ordering::Relaxed), payload.len() as u64);
         assert_eq!(tot1.load(Ordering::Relaxed), payload.len() as u64);
-        assert!(!part_path(&dest1).exists());
+        assert!(!has_any_part_file(&dest1));
         assert_eq!(fs::read(&dest1).unwrap(), *payload);
 
         // Case 2: Probe returns 416 -> falls back to non-Range GET.
@@ -2142,7 +2391,7 @@ mod download_tests {
         assert!(max_seen.load(Ordering::Relaxed) <= total_len);
         assert_eq!(downloaded.load(Ordering::Relaxed), total_len);
         assert_eq!(total.load(Ordering::Relaxed), total_len);
-        assert!(!part_path(&dest).exists());
+        assert!(!has_any_part_file(&dest));
         assert_eq!(fs::read(&dest).unwrap(), *payload);
     }
 
@@ -2189,7 +2438,7 @@ mod download_tests {
         server1.abort();
         assert_eq!(err1, "SHA256_MISMATCH");
         assert!(!dest1.exists());
-        assert!(!part_path(&dest1).exists());
+        assert!(!has_any_part_file(&dest1));
 
         // Case 2: ETag changes mid-download -> INVALID_RESPONSE and .part deleted.
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2236,7 +2485,7 @@ mod download_tests {
         server2.abort();
         assert_eq!(err2, INVALID_RESPONSE);
         assert!(!dest2.exists());
-        assert!(!part_path(&dest2).exists());
+        assert!(!has_any_part_file(&dest2));
     }
 
     #[tokio::test]
@@ -2346,5 +2595,274 @@ mod download_tests {
             parallel_elapsed < single_elapsed / 2,
             "expected parallel ({parallel_elapsed:?}) to be >2x faster than single ({single_elapsed:?})"
         );
+    }
+
+    #[tokio::test]
+    async fn cancel_and_immediate_retry_same_dest_is_isolated() {
+        let dir = TempDirGuard::new("cancel_retry_iso");
+        let dest = dir.path("same_version.apk");
+        let (payload_a, sha_a) = make_payload(512 * 1024);
+        let (payload_b, sha_b) = make_payload(512 * 1024 + 4096);
+
+        // 1. Direct verify_sha256_and_commit race: stale run A must not touch run B's .part or committed dest.
+        let run_a = next_download_run_id();
+        let part_a = unique_part_path(&dest, run_a);
+        let cancelled_a = Arc::new(AtomicBool::new(false));
+        register_active_download(&dest, run_a);
+        fs::write(&part_a, &*payload_a).unwrap();
+
+        // Cancel A and immediately start B on the same dest.
+        cancelled_a.store(true, Ordering::Release);
+        unregister_active_download(&dest, run_a);
+
+        let run_b = next_download_run_id();
+        let part_b = unique_part_path(&dest, run_b);
+        let cancelled_b = Arc::new(AtomicBool::new(false));
+        register_active_download(&dest, run_b);
+        fs::write(&part_b, &*payload_b).unwrap();
+        assert_ne!(part_a, part_b);
+
+        // Stale A tries to verify and commit -> must fail CANCELLED and only delete part_a.
+        let stale_res = verify_sha256_and_commit(
+            part_a.clone(),
+            dest.clone(),
+            sha_a.clone(),
+            run_a,
+            &cancelled_a,
+        );
+        assert_eq!(stale_res, Err("CANCELLED"));
+        assert!(!part_a.exists());
+        assert!(part_b.exists());
+
+        // Active B verifies and commits cleanly.
+        verify_sha256_and_commit(part_b.clone(), dest.clone(), sha_b.clone(), run_b, &cancelled_b)
+            .unwrap();
+        assert!(!part_b.exists());
+        assert_eq!(fs::read(&dest).unwrap(), *payload_b);
+
+        // Even if an uncancelled stale run with superseded run_id tries to commit after B finished,
+        // ownership check blocks it and preserves B's final dest.
+        let part_stale = unique_part_path(&dest, run_a);
+        fs::write(&part_stale, &*payload_a).unwrap();
+        let uncancelled_stale = AtomicBool::new(false);
+        assert_eq!(
+            verify_sha256_and_commit(
+                part_stale.clone(),
+                dest.clone(),
+                sha_a.clone(),
+                run_a,
+                &uncancelled_stale,
+            ),
+            Err("CANCELLED")
+        );
+        assert!(!part_stale.exists());
+        assert_eq!(fs::read(&dest).unwrap(), *payload_b);
+
+        // 2. End-to-end async cancel mid-download + immediate retry on same dest.
+        let dest2 = dir.path("retry_live.apk");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_a = Arc::clone(&payload_a);
+        let srv_b = Arc::clone(&payload_b);
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let da = Arc::clone(&srv_a);
+                let db = Arc::clone(&srv_b);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(socket);
+                    let Some((path, Some((start, end)))) = read_request_head(&mut reader).await else {
+                        return;
+                    };
+                    let (data, slow) = if path == "/a" { (&da, true) } else { (&db, false) };
+                    let slice = &data[start as usize..=end as usize];
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nETag: \"{path}\"\r\nContent-Length: {}\r\n\r\n",
+                        data.len(),
+                        slice.len()
+                    );
+                    if reader.get_mut().write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if slow && !(start == 0 && end == 0) {
+                        for block in slice.chunks(16 * 1024) {
+                            sleep(Duration::from_millis(25)).await;
+                            if reader.get_mut().write_all(block).await.is_err() {
+                                return;
+                            }
+                        }
+                    } else {
+                        let _ = reader.get_mut().write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let cfg = test_config(128 * 1024, 64 * 1024, 64 * 1024);
+        let run1 = next_download_run_id();
+        let part1 = unique_part_path(&dest2, run1);
+        let cancel1 = Arc::new(AtomicBool::new(false));
+        let dl1 = Arc::new(AtomicU64::new(0));
+        let progress1 = TransferProgress {
+            downloaded: Arc::clone(&dl1),
+            display_downloaded: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(0)),
+            activity: Arc::new(AtomicU64::new(0)),
+        };
+        let url_a = Url::parse(&format!("http://{addr}/a")).unwrap();
+        let url_b = Url::parse(&format!("http://{addr}/b")).unwrap();
+        register_active_download(&dest2, run1);
+        let task1 = tokio::spawn(download_and_verify_with_config_run(
+            url_a,
+            dest2.clone(),
+            part1.clone(),
+            run1,
+            Arc::clone(&cancel1),
+            sha_a,
+            progress1,
+            cfg,
+        ));
+
+        // Wait until task1 has made partial progress, then cancel and immediately start task2.
+        for _ in 0..200 {
+            if dl1.load(Ordering::Relaxed) > 0 {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        cancel1.store(true, Ordering::Release);
+        unregister_active_download(&dest2, run1);
+        task1.abort();
+
+        let run2 = next_download_run_id();
+        let part2 = unique_part_path(&dest2, run2);
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let progress2 = TransferProgress {
+            downloaded: Arc::new(AtomicU64::new(0)),
+            display_downloaded: Arc::new(AtomicU64::new(0)),
+            total: Arc::new(AtomicU64::new(0)),
+            activity: Arc::new(AtomicU64::new(0)),
+        };
+        let reply2 = download_and_verify_with_config_run(
+            url_b,
+            dest2.clone(),
+            part2,
+            run2,
+            cancel2,
+            sha_b,
+            progress2,
+            cfg,
+        )
+        .await
+        .unwrap();
+        let _ = task1.await;
+        server.abort();
+
+        assert_eq!(reply2, "OK\n");
+        assert_eq!(fs::read(&dest2).unwrap(), *payload_b);
+        assert!(!has_any_part_file(&dest2));
+    }
+
+    #[tokio::test]
+    async fn chunk_retry_display_progress_is_strictly_monotonic_and_bounded() {
+        let dir = TempDirGuard::new("monotonic_retry");
+        let (payload, sha) = make_payload(1_024 * 1024); // 1 MiB -> 16 chunks of 64 KiB
+        let total_len = payload.len() as u64;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/retry.apk", listener.local_addr().unwrap())).unwrap();
+
+        let dropped_chunks = Arc::new(AtomicUsize::new(0));
+        let srv_payload = Arc::clone(&payload);
+        let srv_dropped = Arc::clone(&dropped_chunks);
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let data = Arc::clone(&srv_payload);
+                let dropped = Arc::clone(&srv_dropped);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(socket);
+                    let Some((_path, Some((start, end)))) = read_request_head(&mut reader).await else {
+                        return;
+                    };
+                    let slice = &data[start as usize..=end as usize];
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nETag: \"mono-v1\"\r\nContent-Length: {}\r\n\r\n",
+                        data.len(),
+                        slice.len()
+                    );
+                    if reader.get_mut().write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if start == 0 && end == 0 {
+                        let _ = reader.get_mut().write_all(slice).await;
+                        return;
+                    }
+                    // Fail the first 3 chunk transfers halfway to trigger AttemptProgress rollback + retry.
+                    if dropped.fetch_add(1, Ordering::Relaxed) < 3 {
+                        let _ = reader.get_mut().write_all(&slice[..slice.len() / 2]).await;
+                        return;
+                    }
+                    let _ = reader.get_mut().write_all(slice).await;
+                });
+            }
+        });
+
+        let dest = dir.path("monotonic.apk");
+        let run_id = next_download_run_id();
+        let part = unique_part_path(&dest, run_id);
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let display_downloaded = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(0));
+        let activity = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let mon_disp = Arc::clone(&display_downloaded);
+        let mon_done = Arc::clone(&done);
+        let monitor = tokio::spawn(async move {
+            let mut prev = 0_u64;
+            while !mon_done.load(Ordering::Acquire) {
+                let cur = mon_disp.load(Ordering::Relaxed);
+                assert!(
+                    cur >= prev,
+                    "displayed progress regressed: prev={prev}, cur={cur}"
+                );
+                assert!(
+                    cur <= total_len,
+                    "displayed progress exceeded total: cur={cur}, total={total_len}"
+                );
+                prev = cur;
+                tokio::task::yield_now().await;
+            }
+            let final_disp = mon_disp.load(Ordering::Relaxed);
+            assert!(final_disp >= prev && final_disp <= total_len);
+        });
+
+        let progress = TransferProgress {
+            downloaded: Arc::clone(&downloaded),
+            display_downloaded: Arc::clone(&display_downloaded),
+            total: Arc::clone(&total),
+            activity,
+        };
+        let reply = download_and_verify_with_config_run(
+            url,
+            dest.clone(),
+            part,
+            run_id,
+            Arc::new(AtomicBool::new(false)),
+            sha,
+            progress,
+            test_config(256 * 1024, 64 * 1024, 64 * 1024),
+        )
+        .await
+        .unwrap();
+        done.store(true, Ordering::Release);
+        monitor.await.unwrap();
+        server.abort();
+
+        assert_eq!(reply, "OK\n");
+        assert!(dropped_chunks.load(Ordering::Relaxed) >= 3);
+        assert_eq!(downloaded.load(Ordering::Relaxed), total_len);
+        assert_eq!(display_downloaded.load(Ordering::Relaxed), total_len);
+        assert_eq!(total.load(Ordering::Relaxed), total_len);
+        assert!(!has_any_part_file(&dest));
+        assert_eq!(fs::read(&dest).unwrap(), *payload);
     }
 }

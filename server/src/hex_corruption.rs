@@ -14,6 +14,78 @@ pub const CORRUPT_GLOBAL_DR: &str = "global_damage_reduction";
 pub const CORRUPT_EXPLOSION_RESIST: &str = "explosion_resistance";
 pub const MULTIPLICATIVE_START: usize = 7;
 
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+pub(crate) fn resolve_multiplicative_bp(bps: &[i32], cap_bp: i32) -> i32 {
+    let cap_bp = cap_bp.clamp(0, 10_000);
+    if cap_bp == 0 || bps.is_empty() {
+        return 0;
+    }
+    let mut sorted = Vec::with_capacity(bps.len());
+    for &raw in bps {
+        let bp = raw.clamp(0, 10_000) as u32;
+        if bp == 10_000 {
+            return cap_bp;
+        }
+        if bp > 0 {
+            sorted.push(bp);
+        }
+    }
+    if sorted.is_empty() {
+        return 0;
+    }
+    sorted.sort_unstable();
+
+    let mut num: u64 = 1;
+    let mut den: u64 = 1;
+    let mut exact = true;
+    const MAX_DEN: u64 = u64::MAX / 10;
+    for &bp in &sorted {
+        let mut factor = 10_000u64 - u64::from(bp);
+        let mut base = 10_000u64;
+        let g0 = gcd_u64(factor, base);
+        factor /= g0;
+        base /= g0;
+        let g1 = gcd_u64(num, base);
+        let g2 = gcd_u64(den, factor);
+        let next_num = num / g1;
+        let next_den = den / g2;
+        let nf = factor / g2;
+        let df = base / g1;
+        if next_den > MAX_DEN / df || next_num > u64::MAX / nf {
+            exact = false;
+            break;
+        }
+        num = next_num * nf;
+        den = next_den * df;
+    }
+    if exact {
+        let mut q: u64 = 0;
+        let mut r: u64 = den - num;
+        for _ in 0..4 {
+            r *= 10;
+            q = q * 10 + r / den;
+            r %= den;
+        }
+        if r >= (den + 1) / 2 {
+            q += 1;
+        }
+        return q.min(cap_bp as u64) as i32;
+    }
+    let mut rem = 1.0f64;
+    for &bp in &sorted {
+        rem *= 1.0 - f64::from(bp) / 10_000.0;
+    }
+    (((1.0 - rem) * 10_000.0).round() as i32).clamp(0, cap_bp)
+}
+
 // Keep index 4 ("lethal_relay") as a retired tombstone so "steel_reinforcement" stays locked on bit 5.
 pub const PRISMATIC_AFFIXES: [&str; 6] = [
     "damage_cap",
@@ -547,7 +619,7 @@ impl HexCorruptionConfig {
     }
     pub fn resolve(&self, entries: &[PersonalCorruptionEntry]) -> Effective {
         let mut e = Effective::default();
-        let mut rem_ratio = [1.0f64; 2];
+        let mut mult_bps: [Vec<i32>; 2] = [Vec::new(), Vec::new()];
         for (id, t) in entries
             .iter()
             .chain(&self.team)
@@ -556,7 +628,7 @@ impl HexCorruptionConfig {
         {
             match self.effect(id, t) {
                 Some(Effect::StatModifier(i, v)) if i >= MULTIPLICATIVE_START => {
-                    rem_ratio[i - MULTIPLICATIVE_START] *= 1.0 - (v as f64) / 10_000.0;
+                    mult_bps[i - MULTIPLICATIVE_START].push(v);
                 }
                 Some(Effect::StatModifier(i, v)) => e.stats[i] = (e.stats[i] + v).min(self.caps[i]),
                 Some(Effect::MechanismTrait(m)) => e.mask |= m,
@@ -565,7 +637,7 @@ impl HexCorruptionConfig {
         }
         for k in 0..2 {
             let idx = MULTIPLICATIVE_START + k;
-            e.stats[idx] = (((1.0 - rem_ratio[k]) * 10_000.0).round() as i32).clamp(0, self.caps[idx]);
+            e.stats[idx] = resolve_multiplicative_bp(&mult_bps[k], self.caps[idx]);
         }
         e
     }
@@ -1251,6 +1323,18 @@ mod tests {
         assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 2), entry(CORRUPT_GLOBAL_DR, 3)]).stats[7], 2350);
         assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 3), entry(CORRUPT_GLOBAL_DR, 2)]).stats[7], 2350);
         assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 3), entry(CORRUPT_GLOBAL_DR, 3)]).stats[7], 2500);
+
+        // 1b. Order invariance on half-bp boundary: 5% + 5% + 10% = exact 1877.5 bp -> 1878 bp in all 3 permutations
+        for perm in [[500, 500, 1000], [500, 1000, 500], [1000, 500, 500]] {
+            assert_eq!(resolve_multiplicative_bp(&perm, 2500), 1878);
+        }
+        for tiers in [[1u8, 1, 2], [1, 2, 1], [2, 1, 1]] {
+            let items: Vec<_> = tiers.into_iter().map(|t| entry(CORRUPT_GLOBAL_DR, t)).collect();
+            assert_eq!(cfg.resolve(&items).stats[7], 1878);
+        }
+        for perm in [[1200, 1200, 2200], [1200, 2200, 1200], [2200, 1200, 1200]] {
+            assert_eq!(resolve_multiplicative_bp(&perm, 5500), 3960);
+        }
 
         // 2. Standard stacking verification points for explosion_resistance (1200/2200/3500, cap 5500)
         assert_eq!(cfg.resolve(&[entry(CORRUPT_EXPLOSION_RESIST, 1), entry(CORRUPT_EXPLOSION_RESIST, 1)]).stats[8], 2256);

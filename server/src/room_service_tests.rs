@@ -4570,6 +4570,18 @@ fn imp_and_classic_plain_armor_relay_validation_and_secondhand_mask() {
     let ducky_shield = "M 1 BREACH 9 10 2 270 420 0 0 0 1300 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 0 0 1 0 VALUE 200 0 HEX 270 420 0 1300 2 1990 20 0 0 0 0 0 5";
     assert_eq!(command(&mut state, 1, ducky_shield, now), "REJECT 9\n");
 
+    // Enraged plain zombies carrying a newspaper shield (shield_type=2, is_enraged=1) must be rejected,
+    // while carrying an iron door (shield_type=1, is_enraged=1) remains valid.
+    for (idx, kind) in [0u32, 2, 4, 6].into_iter().enumerate() {
+        let seq = 20 + idx;
+        let bad = format!(
+            "M 1 BREACH {seq} {kind} 2 270 0 0 0 0 180 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 2 1 VALUE 100 0 HEX 270 0 0 180 1 450 10 0 0 0 0 0 4"
+        );
+        assert_eq!(command(&mut state, 1, &bad, now), format!("REJECT {seq}\n"));
+    }
+    let enraged_door = "M 1 BREACH 24 0 2 270 0 0 0 0 1300 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 1 1 VALUE 100 0 HEX 270 0 0 1300 1 1570 10 0 0 0 0 0 4";
+    assert_eq!(command(&mut state, 1, enraged_door, now), "BREACHED 24\n");
+
     let sync = command(&mut state, 2, "SYNC", now);
     assert!(sync.contains("HEX 270 1700 0 0 1 1970 10 0 0 0 0 0 1\n"), "{sync}");
     assert!(sync.contains("HEX 270 420 1700 180 2 2570 20 0 0 0 0 0 7\n"), "{sync}");
