@@ -413,7 +413,7 @@ impl Default for ElementState {
 }
 
 impl ElementState {
-    fn is_valid(self, source_seat: SeatId) -> bool {
+    fn is_valid(self, seat_count: usize) -> bool {
         const MAX_SCALED_DAMAGE: u64 = i32::MAX as u64 * DAMAGE_SCALE;
         if self.kind > ELEMENT_POISON
             || self.gauge_bp > 10_000
@@ -421,9 +421,8 @@ impl ElementState {
             || self.poison_extended_ticks > MAX_POISON_EXTENSION
             || !matches!(self.trigger_plant, -1..=48 | 53 | 75..=79)
             || self.owner != -1
-                && (self.owner < 1
-                    || self.owner > 4
-                    || self.kind != ELEMENT_ICE && self.owner as SeatId > source_seat)
+                && !usize::try_from(self.owner)
+                    .is_ok_and(|owner| (1..=seat_count.min(4)).contains(&owner))
             || self.dot_remaining_scaled > MAX_SCALED_DAMAGE
             || self.dot_rate_scaled > MAX_SCALED_DAMAGE
             || u64::from(self.dot_carry_scaled) >= DAMAGE_SCALE
@@ -800,7 +799,7 @@ impl Room {
             || !valid_throw
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000
-            || !zombie.element.is_valid(id.seat)
+            || !zombie.element.is_valid(self.seats.len())
             || zombie.reactions.is_some_and(|reactions| !reactions.is_valid())
             || zombie.personal_corruption.is_some_and(|p| !p.is_valid())
             || zombie.armor.is_some_and(|armor| !armor.is_valid(

@@ -756,3 +756,183 @@ fn legacy_cloud_checkpoint_with_retired_relay_hexes_and_bit4_resumes_cleanly() {
     rr_ar.start_resumed_run(now).unwrap();
     assert!(rr_ar.run.as_ref().unwrap().active_enemy_hexes.contains(&"armor_relay"));
 }
+
+#[test]
+fn resumed_room_state_and_restore_build_survive_heavy_four_seat_payload() {
+    let now = Instant::now();
+    let cfg = GameConfig::empty();
+
+    // Case 1: 2-seat Stage 3 checkpoint with 5 hexes + 2 personal corruptions per seat.
+    let mut cp2 = sample().checkpoint;
+    cp2.capacity = 2;
+    cp2.stage_participants = 2;
+    cp2.stage_index = 2;
+    cp2.yeti_event = None;
+    cp2.seats.truncate(2);
+    cp2.results_rows = (0..2)
+        .map(|idx| SavedResultRow {
+            seat_index: idx,
+            name: format!("{:02x}", b'A' + idx as u8),
+            opted_in: true,
+            damage: 500,
+            sun: 250,
+            cards: 10,
+        })
+        .collect();
+    let stage3_hexes = [
+        "damage",
+        "haste",
+        "sun-boost",
+        "extra-sun-producer",
+        "double_magazine",
+    ];
+    for (idx, seat) in cp2.seats.iter_mut().enumerate() {
+        seat.seat_index = idx;
+        seat.coop_partner_uid = None;
+        seat.coop_partner_nickname = None;
+        seat.build.bonus_slot_index = -1;
+        seat.held_augments = stage3_hexes
+            .iter()
+            .map(|id| HeldAugment {
+                tier: 2,
+                id: (*id).into(),
+                from_transmutation: false,
+            })
+            .collect();
+        seat.personal_corruptions = vec![
+            crate::hex_corruption::PersonalCorruptionEntry {
+                id: crate::hex_corruption::CORRUPT_HP.into(),
+                tier: 1,
+            },
+            crate::hex_corruption::PersonalCorruptionEntry {
+                id: crate::hex_corruption::CORRUPT_ARMOR.into(),
+                tier: 2,
+            },
+        ];
+    }
+    cp2.validate(&cfg).unwrap();
+    // Full summary for pvz_ops PUT retains personal_corruptions.
+    let full_summary2 = cp2.summary(&cfg);
+    assert_eq!(full_summary2.seats[0].personal_corruptions.len(), 2);
+
+    let mut r2 = RoomState::from_checkpoint(
+        "room2".into(),
+        empty(now).settings,
+        now,
+        cfg.clone(),
+        cp2.clone(),
+        "STG3-2P00".into(),
+    )
+    .unwrap();
+    for (i, s) in cp2.seats.iter().enumerate() {
+        join(&mut r2, (i + 1) as u64, s.last_client_uid.clone(), "57464246", &EXT, now);
+    }
+    let sync2 = cmd(&mut r2, 1, "SYNC", now);
+    let rs_line2 = sync2.lines().find(|l| l.starts_with("ROOM_STATE ")).expect("ROOM_STATE line");
+    assert!(
+        !rs_line2.contains("personal_corruptions"),
+        "ROOM_STATE preview must omit unused personal_corruptions: {rs_line2}"
+    );
+    let parsed2: serde_json::Value = serde_json::from_str(&rs_line2["ROOM_STATE ".len()..]).unwrap();
+    assert_eq!(parsed2["is_resumed_room"], true);
+    assert_eq!(parsed2["save_seat_preview"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed2["save_seat_preview"][0]["core_hexes"].as_array().unwrap().len(), 5);
+    assert!(rs_line2.len() < 65536);
+
+    // Case 2: Heavy 4-seat Stage 6 checkpoint (10 hexes + 40 unlocked plants + corruptions per seat).
+    let mut cp4 = sample().checkpoint;
+    cp4.capacity = 4;
+    cp4.stage_participants = 4;
+    cp4.stage_index = 5;
+    cp4.yeti_event = None;
+    let heavy_hexes = [
+        "damage",
+        "haste",
+        "power",
+        "sun-boost",
+        "extra-sun-producer",
+        "double_magazine",
+        "flower-discount",
+        "cattail-magic",
+        "rapid-fire",
+        "bonk-master",
+    ];
+    let forty_seeds: Vec<i32> = (0..40).collect();
+    let template_seat = cp4.seats[0].clone();
+    cp4.seats = (0..4)
+        .map(|idx| {
+            let mut s = template_seat.clone();
+            s.seat_index = idx;
+            s.last_client_uid = uid();
+            s.last_nickname = format!("HeavyPlayer{idx}");
+            s.coop_partner_uid = None;
+            s.coop_partner_nickname = None;
+            s.build.owned_seeds = forty_seeds.clone();
+            s.build.base_seed_slots = 10;
+            s.build.bonus_slot_index = -1;
+            s.held_augments = heavy_hexes
+                .iter()
+                .map(|id| HeldAugment {
+                    tier: 2,
+                    id: (*id).into(),
+                    from_transmutation: false,
+                })
+                .collect();
+            s.personal_corruptions = vec![crate::hex_corruption::PersonalCorruptionEntry {
+                id: crate::hex_corruption::CORRUPT_HP.into(),
+                tier: 2,
+            }];
+            s
+        })
+        .collect();
+    cp4.results_rows = (0..4)
+        .map(|idx| SavedResultRow {
+            seat_index: idx,
+            name: format!("{:02x}", b'A' + idx as u8),
+            opted_in: true,
+            damage: 1000,
+            sun: 500,
+            cards: 20,
+        })
+        .collect();
+    cp4.validate(&cfg).unwrap();
+
+    let mut r4 = RoomState::from_checkpoint(
+        "room4".into(),
+        empty(now).settings,
+        now,
+        cfg.clone(),
+        cp4.clone(),
+        "HVY4-STG6".into(),
+    )
+    .unwrap();
+    for (i, s) in cp4.seats.iter().enumerate() {
+        join(&mut r4, (i + 1) as u64, s.last_client_uid.clone(), "41", &EXT, now);
+    }
+    let sync4 = cmd(&mut r4, 1, "SYNC", now);
+    let rs_line4 = sync4.lines().find(|l| l.starts_with("ROOM_STATE ")).expect("ROOM_STATE line");
+    assert!(
+        rs_line4.len() > 1024 && rs_line4.len() < 65536,
+        "4-seat heavy ROOM_STATE should exercise >1024B and stay <64KiB, len={}",
+        rs_line4.len()
+    );
+    assert!(!rs_line4.contains("personal_corruptions"));
+    let parsed4: serde_json::Value = serde_json::from_str(&rs_line4["ROOM_STATE ".len()..]).unwrap();
+    assert_eq!(parsed4["save_seat_preview"].as_array().unwrap().len(), 4);
+
+    // Mark non-host seats ready, start resumed run, and verify RESTORE_BUILD round-trip for heavy seat.
+    for id in 2..=4u64 {
+        assert_eq!(cmd(&mut r4, id, "READY 1", now), "OK\n");
+    }
+    r4.start_resumed_run(now).unwrap();
+    let restore_sync = cmd(&mut r4, 1, "SYNC", now);
+    let rb_line = restore_sync
+        .lines()
+        .find(|l| l.starts_with("RESTORE_BUILD 1 "))
+        .expect("RESTORE_BUILD line");
+    assert!(rb_line.len() < 65536, "RESTORE_BUILD len={}", rb_line.len());
+    let rb_val: serde_json::Value = serde_json::from_str(&rb_line["RESTORE_BUILD 1 ".len()..]).unwrap();
+    assert_eq!(rb_val["owned_seeds"].as_array().unwrap().len(), 40);
+    assert_eq!(rb_val["held_augments"].as_array().unwrap().len(), 10);
+    assert_eq!(rb_val["skip_stage_rewards"], true);
+}

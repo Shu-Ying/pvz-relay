@@ -130,7 +130,7 @@ struct SavedSeatSummary {
     card_slot_limit: u8,
     unlocked_plant_count: usize,
     core_hexes: Vec<HeldAugment>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     personal_corruptions: Vec<crate::hex_corruption::PersonalCorruptionEntry>,
 }
 #[derive(Serialize)]
@@ -624,7 +624,10 @@ impl RoomState {
     ) {
         let cloud = &self.cloud;
         if self.phase == Phase::Waiting && let Some(cp) = &cloud.pending_resume {
-            let summary = cp.summary(&self.game_config);
+            let mut summary = cp.summary(&self.game_config);
+            for s in &mut summary.seats {
+                s.personal_corruptions.clear();
+            }
             let recommended = cp
                 .seats
                 .iter()
@@ -964,11 +967,7 @@ impl RoomState {
         } else {
             self.lightning_night.next_interval()
         };
-        let rows = if run.mutators.active_mutator_id() == Some(COLUMN_LIKE_YOU_SEE_EM) {
-            5
-        } else {
-            run.current_stage().map.rows()
-        };
+        let rows = run.current_stage().map.rows();
         let mut combat = Room::with_game_config(&vec![rows; cp.capacity], self.game_config.clone(), &run.extensions)
             .map_err(|_| INVALID)?;
         for (i, m) in self.members.iter().enumerate() {

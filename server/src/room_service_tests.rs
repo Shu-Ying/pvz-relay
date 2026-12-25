@@ -4601,3 +4601,118 @@ fn imp_and_classic_plain_armor_relay_validation_and_secondhand_mask() {
     assert!(upstream_sync.contains("ZOMBIE 2 10 24 2 270 2600 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 3 0 0 0 0 CHARM 1 1 2 0 405 50 25 3400 0 0 0\n"), "{upstream_sync}");
     assert!(upstream_sync.contains("ZOMBIE 2 11 4 2 270 2200 0 0 0 2000 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 2 3 2600 1 0 CHARM 1 1 2 0 405 50 25 2600 3400 2600 0\n"), "{upstream_sync}");
 }
+
+#[test]
+fn column_like_you_see_em_forces_roof_five_rows_in_sync_and_breach() {
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-", "0"]);
+    join(&mut state, 2, "guest-key", "guest-id", "-", now).unwrap();
+    watch_room(&mut state, 3, "obs-key", "obs-id", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+
+    // Advance directly to Normal Stage 3 (stage_index = 2), whose base map is 6-row StageMap::Pool,
+    // and force the stage mutator registry to deterministically roll `column_like_you_see_em`.
+    state.stage_mutator_registry = vec![crate::stage_mutator::StageMutatorEntry {
+        id: crate::stage::COLUMN_LIKE_YOU_SEE_EM.into(),
+        base_weight: 100.0,
+        min_stage: 3,
+        max_stage: 100,
+        enabled: true,
+    }];
+    {
+        let run = state.run.as_mut().unwrap();
+        assert_eq!(run.stages[2].map, crate::stage::StageMap::Pool);
+        run.stage_index = 2;
+        run.mutators = crate::stage_mutator::StageMutators::new(
+            &state.stage_mutator_registry,
+            crate::stage::Difficulty::Normal,
+        );
+        run.mutators.mutator_miss_streak = 2;
+    }
+    state.prepare_stage(now, false, 12345);
+    {
+        let run = state.run.as_ref().unwrap();
+        assert_eq!(run.mutators.active_mutator_id(), Some(crate::stage::COLUMN_LIKE_YOU_SEE_EM));
+        assert_eq!(run.current_stage().map, crate::stage::StageMap::Roof);
+        assert_eq!(run.current_stage().map.rows(), 5);
+    }
+
+    let match_id = state.match_id;
+    assert_eq!(command(&mut state, 1, &format!("LOAD {match_id}"), now), "OK\n");
+    assert_eq!(command(&mut state, 2, &format!("LOAD {match_id}"), now), "OK\n");
+
+    // Both player SYNC and observer SYNC must report map=4 (Roof) and rows=5 for Stage 3.
+    let expected_stage_prefix = format!("STAGE {match_id} 3 7 4 5 0 2 20 ");
+    for conn in [1u64, 2, 3] {
+        let sync = command(&mut state, conn, "SYNC", now);
+        let stage_line = sync.lines().find(|l| l.starts_with("STAGE ")).expect("STAGE line");
+        assert!(
+            stage_line.starts_with(&expected_stage_prefix)
+                && stage_line.contains(" column_like_you_see_em "),
+            "conn={conn} expected Roof/5 column_like_you_see_em STAGE line, got: {stage_line}"
+        );
+    }
+
+    // Complete choosing phase to enter Playing (skip enemy hex vote for test determinism).
+    state.run.as_mut().unwrap().enemy_hex_tier = None;
+    for seat in 1..=2 {
+        for slot in &mut state.member_mut(seat).augments {
+            slot.draft.status = 3;
+        }
+    }
+    assert_eq!(command(&mut state, 1, &format!("PICK {match_id}"), now), "OK\n");
+    assert_eq!(command(&mut state, 2, &format!("PICK {match_id}"), now), "OK\n");
+    assert!(state.phase == super::Phase::Playing);
+
+    // Rows 0..=4 must BREACH cleanly from Seat 1 to Seat 2; row 5 must be rejected as out-of-bounds.
+    for row in 0..5u8 {
+        let seq = u64::from(row) + 1;
+        let breach = format!(
+            "M {match_id} BREACH {seq} 0 {row} 175 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0"
+        );
+        assert_eq!(command(&mut state, 1, &breach, now), format!("BREACHED {seq}\n"));
+    }
+    let bad_row = format!(
+        "M {match_id} BREACH 6 0 5 175 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0"
+    );
+    assert_eq!(command(&mut state, 1, &bad_row, now), "REJECT 6\n");
+}
+
+#[test]
+fn upstream_bounced_fire_or_poison_zombie_can_breach_seat_one() {
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-", "0"]);
+    join(&mut state, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "LOAD 1", now), "OK\n");
+    for c in [1u64, 2] {
+        let tier = state.member(c as usize).augments[0].tier;
+        assert_eq!(command(&mut state, c, &format!("AUGMENT 1 1 {tier} 1 0 0 - haste power production"), now), "OK\n");
+        assert_eq!(command(&mut state, c, &format!("AUGMENT 1 1 {tier} 2 0 1 haste haste power production"), now), "OK\n");
+        assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+    }
+
+    // Seat 2 applies Fire (kind=2, owner=2) and bounces an Imp upstream to Seat 1 via Umbrella Leaf.
+    let bounce_fire = "M 1 BREACH 1 24 2 200 0 0 0 0 0 0 ELEMENT 2 1 10000 200 0 0 1000000 18 2 5000 0 0 0 0 ARMOR 0 0 0 0 0 0 THROW umbrella 5 1 0 0";
+    assert_eq!(command(&mut state, 2, bounce_fire, now), "BREACHED 1\n");
+    let seat1_sync = command(&mut state, 1, "SYNC", now);
+    assert!(seat1_sync.contains("ZOMBIE 2 1 24 "), "{seat1_sync}");
+    assert_eq!(command(&mut state, 1, "M 1 ACKZ 2 1", now), "OK\n");
+
+    // Seat 1 now breaches that bounced Imp back downstream while Seat 2's Fire (owner=2) is still active.
+    let rebreach_fire = "M 1 BREACH 1 24 2 180 0 0 0 0 0 0 ELEMENT 2 1 10000 150 0 0 750000 18 2 5000 0 0 0 0 ARMOR 0 0 0 0 0 0 THROW none 0 1 0 0";
+    assert_eq!(command(&mut state, 1, rebreach_fire, now), "BREACHED 1\n");
+
+    // Same for Poison (kind=3, owner=2) bounced upstream and re-breached from Seat 1.
+    let rebreach_poison = "M 1 BREACH 2 24 2 180 0 0 0 0 0 0 ELEMENT 3 1 10000 500 0 0 1000000 8 2 2000 0 0 0 0 ARMOR 0 0 0 0 0 0 THROW none 0 1 0 0";
+    assert_eq!(command(&mut state, 1, rebreach_poison, now), "BREACHED 2\n");
+
+    // Out-of-range seat owner (owner=3 in a 2-seat room) must still be rejected.
+    let invalid_owner = "M 1 BREACH 3 24 2 180 0 0 0 0 0 0 ELEMENT 2 1 10000 150 0 0 750000 18 3 5000 0 0 0 0 ARMOR 0 0 0 0 0 0";
+    assert_eq!(command(&mut state, 1, invalid_owner, now), "REJECT 3\n");
+
+    // Out-of-range ICECAST flat_damage must return REJECT <seq> (never ERR INVALID that jams client pending).
+    state.member_mut(1).has_glacial_epoch = true;
+    assert_eq!(command(&mut state, 1, "M 1 ICECAST 77 100 99 0", now), "REJECT 77\n");
+}

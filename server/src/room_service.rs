@@ -459,6 +459,8 @@ impl RunState {
             stage.map = StageMap::Roof;
         } else if self.mutators.active_mutator_id() == Some(FULL_POOL) {
             stage.map = StageMap::Pool;
+        } else if self.mutators.active_mutator_id() == Some(COLUMN_LIKE_YOU_SEE_EM) {
+            stage.map = StageMap::Roof;
         }
         stage
     }
@@ -1832,10 +1834,20 @@ impl RoomState {
                     let sequence = sequence.parse().map_err(|_| "INVALID")?;
                     let id = BreachId { seat, sequence };
                     let sender = self.member(seat);
-                    let damage_bonus = bonus.parse::<i32>().ok()
-                        .filter(|bonus| (0..=10_000).contains(bonus)).ok_or("INVALID")?;
-                    let flat_damage = flat.parse::<u8>().ok()
-                        .filter(|flat| matches!(flat, 0 | 40)).ok_or("INVALID")?;
+                    let Some(damage_bonus) = bonus
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|bonus| (0..=10_000).contains(bonus))
+                    else {
+                        return Ok(format!("REJECT {sequence}\n"));
+                    };
+                    let Some(flat_damage) = flat
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|flat| matches!(flat, 0 | 40))
+                    else {
+                        return Ok(format!("REJECT {sequence}\n"));
+                    };
                     let cast = IceCast {
                         damage_bonus,
                         flat_damage,
