@@ -2347,7 +2347,7 @@ fn boss_zomboss_head_down_cap_interrupt_and_finished_guard() {
     assert_eq!(boss.hp, boss.max_hp - cap);
     // Duplicate/stale seq is rejected.
     assert!(!boss.apply_damage(1, 1, 100, 5, &mut rng));
-    // Seat 2's in-flight damage from action_seq=5 cannot bypass the 25% bend cap.
+    // Seat 2's in-flight damage from action_seq=5 cannot bypass the 20% bend cap.
     assert!(boss.apply_damage(2, 1, 9000, 5, &mut rng));
     assert_eq!(boss.hp, boss.max_hp - cap);
 
@@ -3156,7 +3156,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "46");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "47");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -3242,7 +3242,7 @@ fn score_mode_transmutation_locks_slot_pollution_and_reserve_injects_sun_immedia
     assert_eq!(state.member(1).stage_sun_budget, sun_before + 150);
     let sync = command(&mut state, 1, "SYNC", now);
     assert!(sync.contains(&format!("STAGE_SUN 1 {}", sun_before + 150)), "{sync}");
-    assert!(sync.contains("PERSONAL_CORRUPTIONS 1 1 15 0 0 0 0 0 0 0 1:corrupt_hp"), "{sync}");
+    assert!(sync.contains("PERSONAL_CORRUPTIONS 1 1 15 0 0 0 0 0 0 0 0 0 1:corrupt_hp"), "{sync}");
 }
 
 #[test]
@@ -3299,14 +3299,20 @@ fn breach_and_zombie_relay_preserve_phex_and_high_armor_without_double_scaling()
         assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
     }
     // Seat 1 has stacked personal corruption (+43% HP, +50% armor -> Cone 420 * 1.50 = 630 > base 420)
-    // and relays a normal zombie with HEX + PHEX to Seat 2.
-    let breach = "M 1 BREACH 1 0 2 386 630 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 0 0 0 0 VALUE 200 10 HEX 386 630 0 0 2 1016 120 0 0 0 0 0 PHEX 43 50 18 38 22 5";
+    // and relays a normal zombie with HEX (incl. 3-bit secondhand_armor_mask) + 8-field PHEX to Seat 2.
+    let breach = "M 1 BREACH 1 0 2 386 630 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 0 0 0 0 VALUE 200 10 HEX 386 630 0 0 2 1016 120 0 0 0 0 0 5 PHEX 43 50 18 38 22 5 1900 3916";
     assert_eq!(command(&mut state, 1, breach, now), "BREACHED 1\n");
     let seat2_sync = command(&mut state, 2, "SYNC", now);
     assert!(
-        seat2_sync.contains("VALUE 200 10 HEX 386 630 0 0 2 1016 120 0 0 0 0 0 PHEX 43 50 18 38 22 5\n"),
+        seat2_sync.contains("VALUE 200 10 HEX 386 630 0 0 2 1016 120 0 0 0 0 0 5 PHEX 43 50 18 38 22 5 1900 3916\n"),
         "Seat 2 must receive exact carried HEX + PHEX without re-scaling: {seat2_sync}"
     );
+    // secondhand_armor_mask > 7 must be rejected.
+    let bad_mask = "M 1 BREACH 2 0 2 386 630 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 0 0 0 0 VALUE 200 10 HEX 386 630 0 0 2 1016 120 0 0 0 0 0 8 PHEX 43 50 18 38 22 5 1900 3916";
+    assert_eq!(command(&mut state, 1, bad_mask, now), "REJECT 2\n");
+    // Out-of-range bp (> 10000) in PHEX must be rejected.
+    let bad_bp = "M 1 BREACH 3 0 2 386 630 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 0 0 0 0 VALUE 200 10 HEX 386 630 0 0 2 1016 120 0 0 0 0 0 0 PHEX 43 50 18 38 22 5 10001 0";
+    assert_eq!(command(&mut state, 1, bad_bp, now), "REJECT 3\n");
 }
 
 #[test]
@@ -4451,4 +4457,135 @@ fn online_observer_full_lifecycle_attendance_and_write_rejection() {
     state.phase = Phase::Waiting;
     state.combat = None;
     assert!(state.spectate_attendance().is_none(), "Waiting must clear spectate_attendance");
+}
+
+#[test]
+fn flower_discount_rejects_silver_and_accepts_gold_and_prismatic() {
+    let (mut room, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    for id in [1, 2] {
+        assert_eq!(command(&mut room, id, "LOAD 1", now), "OK\n");
+    }
+    let host = room.member_mut(1);
+    host.augments[0].tier = 1;
+    host.augments[0].draft.slots = std::array::from_fn(|_| super::HexSlotState::clean(1));
+    for tier in [2u8, 3, 3] {
+        host.augments.push(super::AugmentSlot {
+            tier,
+            source: super::AugmentSource::StageClear,
+            draft: super::AugmentDraft {
+                slots: std::array::from_fn(|_| super::HexSlotState::clean(tier)),
+                ..Default::default()
+            },
+        });
+    }
+
+    // Tier 1 (Silver): direct candidate and transmutation reward must be rejected.
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 1 0 0 - flower-discount", now), "ERR INVALID\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 1 1 1 0 0 - stats haste production", now), "OK\n");
+    // Reroll slot rejects flower-discount in tier-1 slot, accepts in tier-2 and tier-3 slots.
+    assert_eq!(
+        command(&mut room, 1, "AUGMENT_REROLL 1 1 2 0 flower-discount - -", now),
+        "ERR INVALID\n"
+    );
+    let reroll_ok = command(&mut room, 1, "AUGMENT_REROLL 1 1 2 0 reserve flower-discount flower-discount", now);
+    assert!(reroll_ok.ends_with("OK\n"), "{reroll_ok}");
+
+    // Tier 2 (Gold): direct candidate and selection accepted.
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 2 1 0 0 - flower-discount stats", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 2 2 2 0 1 flower-discount flower-discount stats", now), "OK\n");
+
+    // Tier 3 (Prismatic): direct candidate and selection accepted.
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 3 3 1 0 0 - flower-discount stats", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 3 3 2 0 1 flower-discount flower-discount stats", now), "OK\n");
+
+    // Prismatic transmutation: 1:flower-discount rejected, 2:flower-discount and 3:flower-discount accepted.
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 4 3 1 0 0 - transmutation", now), "OK\n");
+    assert_eq!(
+        command(&mut room, 1, "AUGMENT 1 4 3 2 0 1 transmutation transmutation 1:flower-discount", now),
+        "ERR INVALID\n"
+    );
+    assert_eq!(
+        command(&mut room, 1, "AUGMENT 1 4 3 2 0 1 transmutation transmutation 2:flower-discount", now),
+        "OK\n"
+    );
+
+    // Also verify 3:flower-discount transmutation output is accepted on a fresh round.
+    room.member_mut(1).augments.push(super::AugmentSlot {
+        tier: 3,
+        source: super::AugmentSource::StageClear,
+        draft: super::AugmentDraft {
+            slots: std::array::from_fn(|_| super::HexSlotState::clean(3)),
+            ..Default::default()
+        },
+    });
+    assert_eq!(command(&mut room, 1, "AUGMENT 1 5 3 1 0 0 - transmutation", now), "OK\n");
+    assert_eq!(
+        command(&mut room, 1, "AUGMENT 1 5 3 2 0 1 transmutation transmutation 3:flower-discount", now),
+        "OK\n"
+    );
+}
+
+#[test]
+fn imp_and_classic_plain_armor_relay_validation_and_secondhand_mask() {
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-", "0"]);
+    join(&mut state, 2, "guest-key", "guest-id", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "LOAD 1", now), "OK\n");
+    for c in [1u64, 2] {
+        let tier = state.member(c as usize).augments[0].tier;
+        assert_eq!(command(&mut state, c, &format!("AUGMENT 1 1 {tier} 1 0 0 - haste power production"), now), "OK\n");
+        assert_eq!(command(&mut state, c, &format!("AUGMENT 1 1 {tier} 2 0 1 haste haste power production"), now), "OK\n");
+        assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+    }
+
+    // 1. ZOMBIE_IMP (kind 24) carrying picked-up Cone (1), Pail (2), and Football (3) with secondhand mask 1.
+    for (idx, (helm_type, helm_hp)) in [(1u8, 420u32), (2, 1300), (3, 1700)].into_iter().enumerate() {
+        let seq = idx + 1;
+        let cmd = format!(
+            "M 1 BREACH {seq} 24 2 270 {helm_hp} 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR {helm_type} 0 0 0 0 VALUE 100 0 HEX 270 {helm_hp} 0 0 1 {} 10 0 0 0 0 0 1",
+            270 + helm_hp
+        );
+        assert_eq!(command(&mut state, 1, &cmd, now), format!("BREACHED {seq}\n"));
+    }
+    // Imp with extra helm or 2-class shield must be rejected.
+    let imp_extra = "M 1 BREACH 4 24 2 270 420 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 1 420 0 0 VALUE 100 0 HEX 270 420 420 0 1 1110 10 0 0 0 0 0 3";
+    assert_eq!(command(&mut state, 1, imp_extra, now), "REJECT 4\n");
+    let imp_shield = "M 1 BREACH 5 24 2 270 0 0 0 0 1300 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 1 0 VALUE 100 0 HEX 270 0 0 1300 1 1570 10 0 0 0 0 0 4";
+    assert_eq!(command(&mut state, 1, imp_shield, now), "REJECT 5\n");
+
+    // 2. Classic plain zombies (Cone=2, Pail=4, Door=6) carrying layered 2 helms + 1 shield with secondhand mask 7.
+    for (idx, kind) in [2u32, 4, 6].into_iter().enumerate() {
+        let seq = idx + 6;
+        let cmd = format!(
+            "M 1 BREACH {seq} {kind} 2 270 420 0 0 0 180 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 3 1700 2 0 VALUE 200 0 HEX 270 420 1700 180 2 2570 20 0 0 0 0 0 7"
+        );
+        assert_eq!(command(&mut state, 1, &cmd, now), format!("BREACHED {seq}\n"));
+    }
+    // Ducky Tube (kind 10) carrying a 2-class shield must still be rejected.
+    let ducky_shield = "M 1 BREACH 9 10 2 270 420 0 0 0 1300 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 0 0 1 0 VALUE 200 0 HEX 270 420 0 1300 2 1990 20 0 0 0 0 0 5";
+    assert_eq!(command(&mut state, 1, ducky_shield, now), "REJECT 9\n");
+
+    let sync = command(&mut state, 2, "SYNC", now);
+    assert!(sync.contains("HEX 270 1700 0 0 1 1970 10 0 0 0 0 0 1\n"), "{sync}");
+    assert!(sync.contains("HEX 270 420 1700 180 2 2570 20 0 0 0 0 0 7\n"), "{sync}");
+
+    // 3. Upstream charmed zombies (seat 2 -> seat 1, Branch B: CHARM carries armor without HEX).
+    // Charmed Imp (kind 24) with picked-up Football helm scaled up to +100% Caliber A cap (hp 2600 / max 3400).
+    let charmed_imp = "M 1 BREACH 10 24 2 270 2600 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 3 0 0 0 0 0 CHARM 1 1 2 0 405 50 25 3400 0 0 0";
+    assert_eq!(command(&mut state, 2, charmed_imp, now), "BREACHED 10\n");
+    // Charmed classic Pail (kind 4) with picked-up dual helm + door shield (+100% cap).
+    let charmed_pail = "M 1 BREACH 11 4 2 270 2200 0 0 0 2000 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 2 3 2600 1 0 0 CHARM 1 1 2 0 405 50 25 2600 3400 2600 0";
+    assert_eq!(command(&mut state, 2, charmed_pail, now), "BREACHED 11\n");
+    // Charmed Imp carrying illegal extra helm or shield must still be rejected.
+    let charmed_imp_bad = "M 1 BREACH 12 24 2 270 420 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 1 1 420 0 0 0 CHARM 1 1 2 0 405 50 25 420 420 0 0";
+    assert_eq!(command(&mut state, 2, charmed_imp_bad, now), "REJECT 12\n");
+
+    let upstream_sync = command(&mut state, 1, "SYNC", now);
+    assert!(upstream_sync.contains("ZOMBIE 2 10 24 2 270 2600 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 3 0 0 0 0 CHARM 1 1 2 0 405 50 25 3400 0 0 0\n"), "{upstream_sync}");
+    assert!(upstream_sync.contains("ZOMBIE 2 11 4 2 270 2200 0 0 0 2000 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 2 3 2600 1 0 CHARM 1 1 2 0 405 50 25 2600 3400 2600 0\n"), "{upstream_sync}");
 }

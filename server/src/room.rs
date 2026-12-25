@@ -213,6 +213,7 @@ pub struct EnemyHexCarry {
     pub barrier_ticks: u16,
     pub lethal_buffed: bool,
     pub repair_ticks: u16,
+    pub secondhand_armor_mask: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +266,7 @@ impl ArmorState {
                 || hex.initial_points > 32
                 || !(hex.body_max..=max_body_limit.saturating_add(max_armor_limit.saturating_mul(3))).contains(&hex.initial_max)
                 || hex.age > 4_800 || hex.barrier_hp > 500 || hex.barrier_ticks > 400 || hex.repair_ticks >= 300
+                || hex.secondhand_armor_mask > 7
                 || (hex.barrier_hp > 0 && (!hex.barrier_triggered || hex.barrier_ticks == 0))
             {
                 return false;
@@ -292,11 +294,14 @@ impl ArmorState {
             let pct = 100u32.saturating_add(extra_global_pct.max(personal_armor_pct));
             ((u64::from(base) * u64::from(pct) + 50) / 100).min(u64::from(max_armor_limit)) as u32
         };
-        if matches!(kind, ZOMBIE_NORMAL | ZOMBIE_DUCKY_TUBE) {
+        if matches!(
+            kind,
+            ZOMBIE_NORMAL | ZOMBIE_TRAFFIC_CONE | ZOMBIE_PAIL | ZOMBIE_DOOR | ZOMBIE_DUCKY_TUBE
+        ) {
             let max_armor = |base: u32, carried: fn(EnemyHexCarry) -> u32| {
                 if base == 0 { 0 }
                 else if let Some(hex) = self.enemy_hex { carried(hex) }
-                else if charm_armor.is_some() { scaled_armor_cap(base, 25) }
+                else if charm_armor.is_some() { scaled_armor_cap(base, 100) }
                 else { scaled_armor_cap(base, 0) }
             };
             return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_armor(max, |hex| hex.helm_max))
@@ -305,11 +310,22 @@ impl ArmorState {
                 && (kind != ZOMBIE_DUCKY_TUBE || (shield_hp == 0 && !self.is_enraged))
                 && (self.shield_type != 2 || !self.is_enraged);
         }
+        if kind == ZOMBIE_IMP {
+            let max_helm = |base: u32| {
+                if base == 0 { 0 }
+                else if let Some(hex) = self.enemy_hex { hex.helm_max }
+                else if charm_armor.is_some() { scaled_armor_cap(base, 100) }
+                else { scaled_armor_cap(base, 0) }
+            };
+            return helms.get(usize::from(self.helm_type)).is_some_and(|&max| helm_hp <= max_helm(max))
+                && self.extra_helm_hp == 0
+                && shield_hp == 0
+                && !self.is_enraged;
+        }
 
         let special_helm_limit = match (kind, self.helm_type) {
             (ZOMBIE_WALLNUT_HEAD, 8) => Some(scaled_armor_cap(config.int(&["armor", "helm", "8"], 1300, 1, 8000) as u32, 25)),
             (ZOMBIE_TALLNUT_HEAD, 9) => Some(scaled_armor_cap(config.int(&["armor", "helm", "9"], 2600, 1, 8000) as u32, 25)),
-            (ZOMBIE_IMP, 2) if charm_armor.is_some() => Some(scaled_armor_cap(helms[2], 25)),
             _ => None,
         };
         if special_helm_limit.is_some_and(|limit| {

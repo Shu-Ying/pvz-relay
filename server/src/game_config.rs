@@ -372,6 +372,23 @@ impl GameConfig {
         (seconds * 1000.0).round() as u64
     }
 
+    /// Duration of a plain (no-ball) HeadDown window.
+    /// Missing values default to 10.0 seconds; out-of-range values clamp to [5.0, 20.0].
+    pub fn bend_only_duration_ms(&self) -> u64 {
+        let seconds = self
+            .value(&["boss_zomboss", "bendOnlyDurationSec"])
+            .and_then(Value::as_f64)
+            .unwrap_or(10.0)
+            .clamp(5.0, 20.0);
+        (seconds * 1000.0).round() as u64
+    }
+
+    /// Whether elemental charge buildup can interrupt a charging ball in Phase 3.
+    /// Missing or non-boolean values default to false.
+    pub fn allow_element_interrupt_in_phase3(&self) -> bool {
+        self.boolean(&["boss_zomboss", "allowElementInterruptInPhase3"], false)
+    }
+
     pub fn wire(&self) -> String {
         let mut wire = format!("GAMECFG {} {}\n", self.hash, self.json.len());
         for chunk in self.json.chunks(480) {
@@ -552,6 +569,66 @@ fn min_bend_remaining_defaults_to_six_seconds_and_clamps() {
             GameConfig::parse(bytes.as_bytes())
                 .unwrap()
                 .min_bend_remaining_ms(),
+            expected,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn bend_only_duration_and_phase3_interrupt_defaults_and_bounds() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert_eq!(empty.bend_only_duration_ms(), 10000);
+    assert!(!empty.allow_element_interrupt_in_phase3());
+
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    let example = GameConfig::parse(include_bytes!("../game_config.example.json")).unwrap();
+    for cfg in [&shipped, &example] {
+        assert_eq!(cfg.bend_only_duration_ms(), 10000);
+        assert!(!cfg.allow_element_interrupt_in_phase3());
+        assert_eq!(cfg.min_bend_remaining_ms(), 6000);
+    }
+
+    let custom = GameConfig::parse(
+        br#"{"boss_zomboss":{"bendOnlyDurationSec":12.5,"allowElementInterruptInPhase3":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(custom.bend_only_duration_ms(), 12500);
+    assert!(custom.allow_element_interrupt_in_phase3());
+
+    for (raw, expected) in [
+        ("-3", 5000),
+        ("0", 5000),
+        ("4.9", 5000),
+        ("5.0", 5000),
+        ("20.0", 20000),
+        ("20.1", 20000),
+        ("99", 20000),
+        ("null", 10000),
+        ("\"10\"", 10000),
+    ] {
+        let bytes = format!(r#"{{"boss_zomboss":{{"bendOnlyDurationSec":{raw}}}}}"#);
+        assert_eq!(
+            GameConfig::parse(bytes.as_bytes())
+                .unwrap()
+                .bend_only_duration_ms(),
+            expected,
+            "{raw}"
+        );
+    }
+
+    for (raw, expected) in [
+        ("true", true),
+        ("false", false),
+        ("null", false),
+        ("1", false),
+        ("\"true\"", false),
+    ] {
+        let bytes = format!(r#"{{"boss_zomboss":{{"allowElementInterruptInPhase3":{raw}}}}}"#);
+        assert_eq!(
+            GameConfig::parse(bytes.as_bytes())
+                .unwrap()
+                .allow_element_interrupt_in_phase3(),
             expected,
             "{raw}"
         );

@@ -75,10 +75,11 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
                     write!(reply, " {}", armor.initial_armor_experience).expect("string writer");
                 }
                 if let Some(hex) = armor.enemy_hex.filter(|_| matches!(wire, CombatWire::Room)) {
-                    write!(reply, " HEX {} {} {} {} {} {} {} {} {} {} {} {}",
+                    write!(reply, " HEX {} {} {} {} {} {} {} {} {} {} {} {} {}",
                         hex.body_max, hex.helm_max, hex.extra_max, hex.shield_max,
                         hex.initial_points, hex.initial_max, hex.age, u8::from(hex.barrier_triggered),
-                        hex.barrier_hp, hex.barrier_ticks, u8::from(hex.lethal_buffed), hex.repair_ticks)
+                        hex.barrier_hp, hex.barrier_ticks, u8::from(hex.lethal_buffed), hex.repair_ticks,
+                        hex.secondhand_armor_mask)
                         .expect("string writer");
                 }
             }
@@ -88,13 +89,15 @@ pub(crate) fn append_deliveries(room: &mut Room, seat: SeatId, reply: &mut Strin
             {
                 write!(
                     reply,
-                    " PHEX {} {} {} {} {} {}",
+                    " PHEX {} {} {} {} {} {} {} {}",
                     phex.hp_bonus_pct,
                     phex.armor_bonus_pct,
                     phex.speed_bonus_pct,
                     phex.bite_bonus_pct,
                     phex.elem_resist_pct,
-                    phex.prismatic_mask
+                    phex.prismatic_mask,
+                    phex.global_dr_bp,
+                    phex.explosive_resist_bp
                 )
                 .expect("string writer");
             }
@@ -182,7 +185,7 @@ fn split_personal_corruption<'a, 'b>(
         return None;
     }
     let (prefix, fields) = tail.split_at(index);
-    let ["PHEX", hp, armor, speed, bite, elem, mask] = fields else {
+    let ["PHEX", hp, armor, speed, bite, elem, mask, global_dr_bp, explosive_resist_bp] = fields else {
         return None;
     };
     Some((
@@ -194,6 +197,8 @@ fn split_personal_corruption<'a, 'b>(
             bite_bonus_pct: bite.parse().ok()?,
             elem_resist_pct: elem.parse().ok()?,
             prismatic_mask: mask.parse().ok()?,
+            global_dr_bp: global_dr_bp.parse().ok()?,
+            explosive_resist_bp: explosive_resist_bp.parse().ok()?,
         }),
     ))
 }
@@ -362,7 +367,7 @@ fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<Arm
         [] => (0, None),
         [xp] => (xp.parse().ok()?, None),
         [xp, "HEX", body_max, helm_max, extra_max, shield_max, initial_points, initial_max, age,
-            barrier_triggered, barrier_hp, barrier_ticks, lethal_buffed, repair_ticks] => (
+            barrier_triggered, barrier_hp, barrier_ticks, lethal_buffed, repair_ticks, secondhand_armor_mask] => (
             xp.parse().ok()?, Some(crate::room::EnemyHexCarry {
                 body_max: body_max.parse().ok()?,
                 helm_max: helm_max.parse().ok()?,
@@ -376,6 +381,7 @@ fn split_armor<'a, 'b>(tail: &'a [&'b str]) -> Option<(&'a [&'b str], Option<Arm
                 barrier_ticks: barrier_ticks.parse().ok()?,
                 lethal_buffed: flag(lethal_buffed)?,
                 repair_ticks: repair_ticks.parse().ok()?,
+                secondhand_armor_mask: secondhand_armor_mask.parse().ok()?,
             }),
         ),
         _ => return None,

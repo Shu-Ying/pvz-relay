@@ -89,6 +89,7 @@ pub fn enemy(id: &str) -> Option<&'static str> {
         "corrosive_deathrattle",
         "emergency_barrier",
         "jack_death_box",
+        "armor_relay",
         "damage_cap",
         "unyielding_march",
         "nano_repair",

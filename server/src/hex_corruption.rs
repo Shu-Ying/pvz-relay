@@ -10,13 +10,25 @@ pub const CORRUPT_BITE: &str = "corrupt_bite";
 pub const CORRUPT_ELEM_RESIST: &str = "corrupt_elem_resist";
 pub const CORRUPT_OPENING_SUN: &str = "corrupt_opening_sun";
 pub const CORRUPT_SUPPLY_SHORTAGE: &str = "corrupt_supply_shortage";
+pub const CORRUPT_GLOBAL_DR: &str = "global_damage_reduction";
+pub const CORRUPT_EXPLOSION_RESIST: &str = "explosion_resistance";
+pub const MULTIPLICATIVE_START: usize = 7;
 
+// Keep index 4 ("lethal_relay") as a retired tombstone so "steel_reinforcement" stays locked on bit 5.
 pub const PRISMATIC_AFFIXES: [&str; 6] = [
     "damage_cap",
     "unyielding_march",
     "nano_repair",
     "gargantuar_ally_throw",
     "lethal_relay",
+    "steel_reinforcement",
+];
+
+pub const ACTIVE_PRISMATIC_AFFIXES: [&str; 5] = [
+    "damage_cap",
+    "unyielding_march",
+    "nano_repair",
+    "gargantuar_ally_throw",
     "steel_reinforcement",
 ];
 
@@ -117,6 +129,10 @@ pub struct PersonalCorruptionSnapshot {
     pub bite_bonus_pct: u16,
     pub elem_resist_pct: u16,
     pub prismatic_mask: u8,
+    #[serde(default)]
+    pub global_dr_bp: u16,
+    #[serde(default)]
+    pub explosive_resist_bp: u16,
 }
 
 impl PersonalCorruptionSnapshot {
@@ -127,6 +143,8 @@ impl PersonalCorruptionSnapshot {
             && self.bite_bonus_pct == 0
             && self.elem_resist_pct == 0
             && self.prismatic_mask == 0
+            && self.global_dr_bp == 0
+            && self.explosive_resist_bp == 0
     }
 
     pub fn is_valid(self) -> bool {
@@ -136,10 +154,12 @@ impl PersonalCorruptionSnapshot {
             && self.bite_bonus_pct <= 2_000
             && self.elem_resist_pct <= 60
             && (self.prismatic_mask & !0x3F) == 0
+            && self.global_dr_bp <= 10_000
+            && self.explosive_resist_bp <= 10_000
     }
 }
 
-pub const STATS: [&str; 7] = [
+pub const STATS: [&str; 9] = [
     CORRUPT_HP,
     CORRUPT_ARMOR,
     CORRUPT_SPEED,
@@ -147,6 +167,8 @@ pub const STATS: [&str; 7] = [
     CORRUPT_ELEM_RESIST,
     CORRUPT_OPENING_SUN,
     CORRUPT_SUPPLY_SHORTAGE,
+    CORRUPT_GLOBAL_DR,
+    CORRUPT_EXPLOSION_RESIST,
 ];
 pub const VOTES: [&str; 5] = [
     "thick_hide",
@@ -162,16 +184,15 @@ pub enum Effect {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Effective {
-    pub stats: [i32; 7],
+    pub stats: [i32; 9],
     pub mask: u8,
 }
 #[derive(Clone, Debug)]
 pub struct HexCorruptionConfig {
-    pub caps: [i32; 7],
-    pub prism: [i32; 7],
+    pub caps: [i32; 9],
+    pub prism: [i32; 9],
     pub current: Effective,
     pub peers: Vec<Effective>,
-    pub solo: bool,
     pub pact: bool,
     pub team: Vec<PersonalCorruptionEntry>,
     pub votes: Vec<&'static str>,
@@ -201,6 +222,10 @@ pub struct HexCorruptionConfig {
     pub supply_shortage_silver: i32,
     pub supply_shortage_gold: i32,
     pub min_transition_supply_sun: i32,
+    pub global_dr_silver_bp: i32,
+    pub global_dr_gold_bp: i32,
+    pub explosive_resist_silver_bp: i32,
+    pub explosive_resist_gold_bp: i32,
     pub prismatic_affixes: Vec<String>,
 }
 
@@ -230,6 +255,7 @@ impl HexCorruptionConfig {
         {
             for item in items {
                 if let Some(id) = item.as_str()
+                    && id != "lethal_relay"
                     && prismatic_bit(id).is_some()
                     && !prismatic_affixes.iter().any(|existing| existing == id)
                 {
@@ -238,29 +264,30 @@ impl HexCorruptionConfig {
             }
         }
         if prismatic_affixes.is_empty() {
-            prismatic_affixes = PRISMATIC_AFFIXES.iter().map(|s| (*s).to_owned()).collect();
+            prismatic_affixes = ACTIVE_PRISMATIC_AFFIXES.iter().map(|s| (*s).to_owned()).collect();
         }
 
         Self {
             caps: std::array::from_fn(|i| {
-                config.int(
+                let raw = config.int(
                     &["hex_corruption", "affixes", STATS[i], "cap"],
-                    [100, 100, 36, 120, 60, 125, 300][i],
+                    [100, 100, 36, 120, 60, 125, 300, 25, 55][i],
                     0,
-                    [500, 100, 200, 500, 60, 1000, 1000][i],
-                )
+                    [500, 100, 200, 500, 60, 1000, 1000, 100, 100][i],
+                );
+                if i >= MULTIPLICATIVE_START { raw * 100 } else { raw }
             }),
             prism: std::array::from_fn(|i| {
-                config.int(
+                let raw = config.int(
                     &["hex_corruption", "affixes", STATS[i], "prismatic"],
-                    [45, 50, 18, 60, 35, 75, 0][i],
+                    [45, 50, 18, 60, 35, 75, 0, 15, 35][i],
                     0,
-                    1000,
-                )
+                    if i >= MULTIPLICATIVE_START { 100 } else { 1000 },
+                );
+                if i >= MULTIPLICATIVE_START { raw * 100 } else { raw }
             }),
             current: Effective::default(),
             peers: vec![],
-            solo: false,
             pact: false,
             team: vec![],
             votes: vec![],
@@ -416,6 +443,30 @@ impl HexCorruptionConfig {
                 0,
                 1000,
             ),
+            global_dr_silver_bp: config.int(
+                &["hex_corruption", "affixes", CORRUPT_GLOBAL_DR, "silver"],
+                5,
+                0,
+                100,
+            ) * 100,
+            global_dr_gold_bp: config.int(
+                &["hex_corruption", "affixes", CORRUPT_GLOBAL_DR, "gold"],
+                10,
+                0,
+                100,
+            ) * 100,
+            explosive_resist_silver_bp: config.int(
+                &["hex_corruption", "affixes", CORRUPT_EXPLOSION_RESIST, "silver"],
+                12,
+                0,
+                100,
+            ) * 100,
+            explosive_resist_gold_bp: config.int(
+                &["hex_corruption", "affixes", CORRUPT_EXPLOSION_RESIST, "gold"],
+                22,
+                0,
+                100,
+            ) * 100,
             prismatic_affixes,
         }
     }
@@ -467,6 +518,8 @@ impl HexCorruptionConfig {
                 self.elem_resist_silver as i32,
                 self.opening_sun_silver,
                 self.supply_shortage_silver,
+                self.global_dr_silver_bp,
+                self.explosive_resist_silver_bp,
             ][i],
             2 => [
                 self.hp_gold as i32,
@@ -476,6 +529,8 @@ impl HexCorruptionConfig {
                 self.elem_resist_gold as i32,
                 self.opening_sun_gold,
                 self.supply_shortage_gold,
+                self.global_dr_gold_bp,
+                self.explosive_resist_gold_bp,
             ][i],
             3 => self.prism[i],
             _ => 0,
@@ -492,6 +547,7 @@ impl HexCorruptionConfig {
     }
     pub fn resolve(&self, entries: &[PersonalCorruptionEntry]) -> Effective {
         let mut e = Effective::default();
+        let mut rem_ratio = [1.0f64; 2];
         for (id, t) in entries
             .iter()
             .chain(&self.team)
@@ -499,10 +555,17 @@ impl HexCorruptionConfig {
             .chain(self.votes.iter().map(|&v| (v, 1)))
         {
             match self.effect(id, t) {
+                Some(Effect::StatModifier(i, v)) if i >= MULTIPLICATIVE_START => {
+                    rem_ratio[i - MULTIPLICATIVE_START] *= 1.0 - (v as f64) / 10_000.0;
+                }
                 Some(Effect::StatModifier(i, v)) => e.stats[i] = (e.stats[i] + v).min(self.caps[i]),
                 Some(Effect::MechanismTrait(m)) => e.mask |= m,
                 None => {}
             }
+        }
+        for k in 0..2 {
+            let idx = MULTIPLICATIVE_START + k;
+            e.stats[idx] = (((1.0 - rem_ratio[k]) * 10_000.0).round() as i32).clamp(0, self.caps[idx]);
         }
         e
     }
@@ -518,6 +581,8 @@ impl HexCorruptionConfig {
             bite_bonus_pct: e.stats[3] as _,
             elem_resist_pct: e.stats[4] as _,
             prismatic_mask: e.mask,
+            global_dr_bp: e.stats[7] as _,
+            explosive_resist_bp: e.stats[8] as _,
         }
     }
     pub fn vote_ok(&self, id: &str, e: Effective) -> bool {
@@ -575,7 +640,7 @@ impl HexCorruptionConfig {
             let mut pool = vec![];
             if tier == 3 && mode == GameMode::Score {
                 for id in &self.prismatic_affixes {
-                    if self.solo && id == "lethal_relay"
+                    if id == "lethal_relay"
                         || active_global_hexes.contains(&id.as_str())
                     {
                         continue;
@@ -597,11 +662,25 @@ impl HexCorruptionConfig {
                     if val <= 0 {
                         continue;
                     }
-                    let mut rem = targets
-                        .iter()
-                        .map(|e| self.caps[i] - e.stats[i])
-                        .max()
-                        .unwrap_or(0);
+                    let mut rem = if i >= MULTIPLICATIVE_START {
+                        targets
+                            .iter()
+                            .map(|e| {
+                                let cur = e.stats[i].clamp(0, self.caps[i]);
+                                let next = self.caps[i].min(
+                                    10_000 - ((10_000 - cur) * (10_000 - val) + 5_000) / 10_000,
+                                );
+                                (next - cur).max(0)
+                            })
+                            .max()
+                            .unwrap_or(0)
+                    } else {
+                        targets
+                            .iter()
+                            .map(|e| self.caps[i] - e.stats[i])
+                            .max()
+                            .unwrap_or(0)
+                    };
                     if i == 5 && !team {
                         rem = rem.min(projected_opening_sun - self.min_opening_sun)
                     }
@@ -611,12 +690,14 @@ impl HexCorruptionConfig {
                     if 2 * rem >= val {
                         pool.push(id.to_owned())
                     }
-                    if rem * best.1 > best.0 * val {
+                    let lhs = i64::from(rem) * i64::from(best.1);
+                    let rhs = i64::from(best.0) * i64::from(val);
+                    if lhs > rhs {
                         fallback.clear();
-                        best = (rem, val)
-                    }
-                    if rem * best.1 == best.0 * val {
-                        fallback.push(id.to_owned())
+                        best = (rem, val);
+                        fallback.push(id.to_owned());
+                    } else if lhs == rhs {
+                        fallback.push(id.to_owned());
                     }
                 }
             }
@@ -843,13 +924,17 @@ pub fn is_valid_corruption_entry(id: &str, tier: u8) -> bool {
                 | CORRUPT_ELEM_RESIST
                 | CORRUPT_OPENING_SUN
                 | CORRUPT_SUPPLY_SHORTAGE
+                | CORRUPT_GLOBAL_DR
+                | CORRUPT_EXPLOSION_RESIST
         ),
         3 => {
             prismatic_bit(id).is_some()
                 || STATS[..6].contains(&id)
                 || matches!(
                     id,
-                    "emergency_barrier"
+                    CORRUPT_GLOBAL_DR
+                        | CORRUPT_EXPLOSION_RESIST
+                        | "emergency_barrier"
                         | "low_hp_frenzy"
                         | "corrosive_deathrattle"
                         | "deflective_armor"
@@ -1077,12 +1162,10 @@ mod tests {
         for pact in [false, true] {
             c.pact = pact;
             assert!(race(&c, 3).iter().all(|s| STATS.contains(&s.as_str())));
-            for solo in [false, true] {
-                c.solo = solo;
-                let p = c.eligible_pollutions(3, GameMode::Score, 300, 0, &[]);
-                assert_eq!(p.len(), if solo { 5 } else { 6 });
-                assert_eq!(p.contains(&"lethal_relay".to_owned()), !solo);
-            }
+            let p = c.eligible_pollutions(3, GameMode::Score, 300, 0, &[]);
+            assert_eq!(p.len(), 5);
+            assert!(!p.contains(&"lethal_relay".to_owned()));
+            assert_eq!(prismatic_bit("steel_reinforcement"), Some(5));
         }
         c.current.mask = 63;
         assert!(
@@ -1143,12 +1226,86 @@ mod tests {
         .unwrap();
         assert_eq!(slot, HexSlotState::clean(1));
         c.peers.push(Effective::default());
-        assert_eq!(race(&c, 2).len(), 6);
+        assert_eq!(race(&c, 2).len(), 8);
         c.current.stats[1] = 0;
         assert_eq!(race(&c, 2), ["corrupt_armor"]);
         assert_eq!(
             include_bytes!("../game_config.json").as_slice(),
             include_bytes!("../game_config.example.json").as_slice()
         );
+    }
+
+    #[test]
+    fn multiplicative_dr_and_explosion_resist_stacking_and_thresholds() {
+        let cfg = HexCorruptionConfig::from_game_config(
+            &GameConfig::parse(include_bytes!("../game_config.json")).unwrap(),
+        );
+        let entry = |id: &str, tier: u8| PersonalCorruptionEntry {
+            id: id.to_owned(),
+            tier,
+        };
+
+        // 1. Standard stacking verification points for global_damage_reduction (500/1000/1500, cap 2500)
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 1), entry(CORRUPT_GLOBAL_DR, 1)]).stats[7], 975);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 2), entry(CORRUPT_GLOBAL_DR, 2)]).stats[7], 1900);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 2), entry(CORRUPT_GLOBAL_DR, 3)]).stats[7], 2350);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 3), entry(CORRUPT_GLOBAL_DR, 2)]).stats[7], 2350);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_GLOBAL_DR, 3), entry(CORRUPT_GLOBAL_DR, 3)]).stats[7], 2500);
+
+        // 2. Standard stacking verification points for explosion_resistance (1200/2200/3500, cap 5500)
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_EXPLOSION_RESIST, 1), entry(CORRUPT_EXPLOSION_RESIST, 1)]).stats[8], 2256);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_EXPLOSION_RESIST, 2), entry(CORRUPT_EXPLOSION_RESIST, 2)]).stats[8], 3916);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_EXPLOSION_RESIST, 2), entry(CORRUPT_EXPLOSION_RESIST, 3)]).stats[8], 4930);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_EXPLOSION_RESIST, 3), entry(CORRUPT_EXPLOSION_RESIST, 2)]).stats[8], 4930);
+        assert_eq!(cfg.resolve(&[entry(CORRUPT_EXPLOSION_RESIST, 3), entry(CORRUPT_EXPLOSION_RESIST, 3)]).stats[8], 5500);
+
+        // 3. Personal + Team Pact order invariance & snapshot export
+        let mut with_team = cfg.clone();
+        with_team.team.push(entry(CORRUPT_GLOBAL_DR, 3));
+        with_team.team.push(entry(CORRUPT_EXPLOSION_RESIST, 3));
+        let snap = with_team.aggregate_snapshot(&[
+            entry(CORRUPT_GLOBAL_DR, 2),
+            entry(CORRUPT_EXPLOSION_RESIST, 2),
+        ]);
+        assert_eq!(snap.global_dr_bp, 2350);
+        assert_eq!(snap.explosive_resist_bp, 4930);
+
+        // 4. 50% real-increment threshold boundaries
+        let mut t = cfg.clone();
+        t.current.stats = t.caps; // isolate the tested multiplicative stat
+        for (idx, id, cases) in [
+            (7usize, CORRUPT_GLOBAL_DR, [(1u8, 2250, 2251), (2, 2000, 2001), (3, 1750, 1751)]),
+            (8usize, CORRUPT_EXPLOSION_RESIST, [(1u8, 4900, 4901), (2, 4400, 4401), (3, 3750, 3751)]),
+        ] {
+            for (tier, pass_cur, fail_cur) in cases {
+                // Keep another stat uncapped so fallback does not mask the 50% filter.
+                t.current.stats = t.caps;
+                t.current.stats[0] = 0;
+                t.current.stats[idx] = pass_cur;
+                let pool_pass = t.eligible_pollutions(tier, GameMode::Race, 300, 0, &[]);
+                assert!(pool_pass.contains(&id.to_owned()), "{id} tier {tier} at {pass_cur} should pass");
+
+                t.current.stats[idx] = fail_cur;
+                let pool_fail = t.eligible_pollutions(tier, GameMode::Race, 300, 0, &[]);
+                assert!(!pool_fail.contains(&id.to_owned()), "{id} tier {tier} at {fail_cur} should fail");
+            }
+        }
+
+        // 5. Fallback picks highest real_gain_bp / val_bp when all stats are below 50%
+        t.current.stats = t.caps;
+        t.current.stats[7] = 2400; // gain = 100 / 500 = 20%
+        t.current.stats[8] = 5100; // gain = 400 / 1200 = 33.3%
+        assert_eq!(
+            t.eligible_pollutions(1, GameMode::Race, 300, 0, &[]),
+            vec![CORRUPT_EXPLOSION_RESIST.to_owned()]
+        );
+
+        // 6. Race team vote pools never include global_damage_reduction / explosion_resistance / retired relay hexes
+        for pool in crate::room_service::enemy_hex::POOLS {
+            assert!(!pool.contains(&CORRUPT_GLOBAL_DR));
+            assert!(!pool.contains(&CORRUPT_EXPLOSION_RESIST));
+            assert!(!pool.contains(&"relay_momentum"));
+            assert!(!pool.contains(&"lethal_relay"));
+        }
     }
 }

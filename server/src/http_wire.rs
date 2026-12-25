@@ -67,6 +67,8 @@ pub(super) struct HttpHead {
     pub retry_after: Option<String>,
     pub etag: Option<String>,
     pub content_type: Option<String>,
+    pub accept_ranges: Option<String>,
+    pub content_range: Option<String>,
     pub gzip: bool,
 }
 
@@ -102,6 +104,8 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
     let mut retry_after = None;
     let mut etag = None;
     let mut content_type = None;
+    let mut accept_ranges = None;
+    let mut content_range = None;
     let mut gzip = false;
     for header in parsed.headers {
         if header.name.eq_ignore_ascii_case("Content-Length") {
@@ -142,6 +146,16 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
                 .ok()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty());
+        } else if header.name.eq_ignore_ascii_case("Accept-Ranges") {
+            accept_ranges = std::str::from_utf8(header.value)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+        } else if header.name.eq_ignore_ascii_case("Content-Range") {
+            content_range = std::str::from_utf8(header.value)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
         }
     }
     if chunked && length.is_some() {
@@ -156,6 +170,8 @@ pub(super) async fn read_http_head(reader: &mut BufReader<Socket>) -> Result<Htt
         retry_after,
         etag,
         content_type,
+        accept_ranges,
+        content_range,
         gzip,
     })
 }

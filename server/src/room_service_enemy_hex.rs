@@ -3,7 +3,34 @@ use rand::seq::SliceRandom;
 use std::fmt::Write;
 
 const VOTE_MS: u64 = 15_000;
-pub(super) const POOLS: [&[&str]; 3] = [
+pub(crate) const POOLS: [&[&str]; 3] = [
+    &[
+        "thick_hide",
+        "reinforced_plating",
+        "forced_march",
+        "razor_bite",
+        "elemental_ward",
+    ],
+    &[
+        "heavy_tenacity",
+        "low_hp_frenzy",
+        "anti_magnet_rivets",
+        "deflective_armor",
+        "corrosive_deathrattle",
+        "emergency_barrier",
+        "jack_death_box",
+        "armor_relay",
+    ],
+    &[
+        "damage_cap",
+        "unyielding_march",
+        "nano_repair",
+        "steel_reinforcement",
+        "gargantuar_ally_throw",
+    ],
+];
+#[cfg_attr(not(feature = "online-server"), allow(dead_code))]
+pub(super) const LEGACY_POOLS: [&[&str]; 3] = [
     &[
         "thick_hide",
         "reinforced_plating",
@@ -20,6 +47,7 @@ pub(super) const POOLS: [&[&str]; 3] = [
         "corrosive_deathrattle",
         "emergency_barrier",
         "jack_death_box",
+        "armor_relay",
     ],
     &[
         "damage_cap",
@@ -166,14 +194,12 @@ impl RoomState {
             if online.is_empty() || online.iter().any(|(_, member)| !member.enemy_hex_ready) {
                 return;
             }
-            let multiplayer = run.initial_multiplayer && online.len() > 1;
             let mut pool = POOLS[tier - 1]
                 .iter()
                 .copied()
                 .filter(|id| {
                     online.iter().any(|(_,m)|cfg.vote_ok(id,cfg.resolve(&m.personal_corruptions)))
                         && !run.active_enemy_hexes.contains(id)
-                        && (multiplayer || !matches!(*id, "relay_momentum" | "lethal_relay"))
                         && !(*id == "heavy_tenacity"
                             && run.active_enemy_hexes.contains(&"unyielding_march"))
                         && !(*id == "unyielding_march"

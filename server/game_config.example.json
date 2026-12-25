@@ -88,7 +88,8 @@
   "sun_crit": {"missBonusBasisPoints": 200, "baseChargePercent": 10, "chargePercent": 40, "rewardMinUnits": 1, "rewardMaxUnits": 2, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 1},
   "enemy_hexes": {
     "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
-    "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5}
+    "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5},
+    "armor_relay": {"pickupMoveSpeedPercent": 20, "pickupDurationSec": 3.0, "pickupHealPercent": 25, "easterEggDropPercent": 1, "impAirPickupPercent": 1}
   },
   "plant_health": {
     "0": 300,
@@ -1285,7 +1286,7 @@
       "percentPerLevel": 0,
       "sunDiscount": 25
     },
-    "flower-discount": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 15, "2": 25, "3": 40}},
+    "flower-discount": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 0, "2": 15, "3": 25}},
     "bonk-master": {
       "enabled": true,
       "weight": 1,
@@ -2514,7 +2515,9 @@
     "elementBuildupMultiplier": 0.05,
     "elementInterruptBuildupMultiplier": 0.5,
     "maxDamagePercentPerBend": 20,
+    "bendOnlyDurationSec": 10.0,
     "minBendRemainingSecAfterInterrupt": 6.0,
+    "allowElementInterruptInPhase3": false,
     "executeFallbackDamagePercent": 3.0,
     "iceFireBallElementInterruptThreshold": 260,
     "iceFireBallInterruptPlayerScale": [1.0, 1.5, 2.0, 2.5],
@@ -2732,9 +2735,11 @@
       "corrupt_bite": { "silver": 20, "gold": 38, "prismatic": 60, "cap": 120 },
       "corrupt_elem_resist": { "silver": 12, "gold": 22, "prismatic": 35, "cap": 60 },
       "corrupt_opening_sun": { "silver": 25, "gold": 50, "prismatic": 75, "cap": 125, "minOpeningSun": 50 },
-      "corrupt_supply_shortage": { "silver": 100, "gold": 200, "prismatic": 0, "cap": 300, "minTransitionSupplySun": 100 }
+      "corrupt_supply_shortage": { "silver": 100, "gold": 200, "prismatic": 0, "cap": 300, "minTransitionSupplySun": 100 },
+      "global_damage_reduction": { "silver": 5, "gold": 10, "prismatic": 15, "cap": 25 },
+      "explosion_resistance": { "silver": 12, "gold": 22, "prismatic": 35, "cap": 55 }
     },
-    "prismaticAffixes": ["damage_cap", "unyielding_march", "nano_repair", "gargantuar_ally_throw", "lethal_relay", "steel_reinforcement"]
+    "prismaticAffixes": ["damage_cap", "unyielding_march", "nano_repair", "gargantuar_ally_throw", "steel_reinforcement"]
   },
   "score_mode": {
     "allowStageMutators": false,

@@ -4,8 +4,8 @@
 
 | 协议 / 通道 | 现行生效版本 | 说明 |
 | --- | --- | --- |
-| 公网主协议（`/game`、`/spectate`） | `44` | 权威主协议版本，要求客户端与服务端一致 |
-| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"46"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
+| 公网主协议（`/game`、`/spectate`） | `45` | 权威主协议版本，要求客户端与服务端一致 |
+| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"47"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
 | 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用（`EnvTerrainData` 含全泳池漂流木、酸雨、Y 字水道与载台、下雪溜冰扩展字段） |
 | 合作选卡开场（`CoopIntro`） | `10` | 合作通道协议 `1`，选卡/开场继续保留轻量 `CoopIntro v10` |
 | 兼容回退观战快照（历史） | `37` | 仅在显式回退至传统观战帧链路时使用（默认已被 `RelaySync v2` 替代） |
@@ -28,10 +28,10 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 46 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
-| 新成员 | `JOIN 46 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 46 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
-| 观战 | `WATCH 46 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 47 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
+| 新成员 | `JOIN 47 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 47 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
+| 观战 | `WATCH 47 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
 服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_plants/explorer/` 下所有文件计算 FNV-1a 64 位指纹。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6，使用普僵占位。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
@@ -79,7 +79,7 @@
 | 困难 | 3 | 6 | 9 |
 | 极难 | 3 | 5、8 | 10、12 |
 
-节点关仍处于房间阶段 `C`。客户端完成植物和玩家海克斯奖励后发送 `ENEMY_HEX_READY match_id`。所有当前在线在战座位就绪后开票，每个节点从目标品质抽取两项。已生效项从候选池剔除，`heavy_tenacity` 与 `unyielding_march` 互斥。初始为单人或开票时仅一名在战玩家在线时，候选池剔除 `relay_momentum` 与 `lethal_relay`。
+节点关仍处于房间阶段 `C`。客户端完成植物和玩家海克斯奖励后发送 `ENEMY_HEX_READY match_id`。所有当前在线在战座位就绪后开票，每个节点从目标品质抽取两项。已生效项从候选池剔除，`heavy_tenacity` 与 `unyielding_march` 互斥。`relay_momentum` 与 `lethal_relay` 已退出抽取池（仅保留历史云存档与统计兼容）。`SYNC` 中的 `PERSONAL_CORRUPTIONS` 采用 12 字段定位前缀（`match_id member_id hp armor speed bite elem mask sun_pen supply_shortage global_dr_bp explosive_resist_bp`）后接 `tier:id` 列表；`BREACH`/`ZOMBIE` 中 `HEX` 扩展至 13 字段（末尾追加 3-bit `secondhand_armor_mask`，范围 `0..=7`），`PHEX` 扩展至 8 字段（`hp armor speed bite elem mask global_dr_bp explosive_resist_bp`）。
 
 | 消息 | 线格式 |
 | --- | --- |

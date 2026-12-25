@@ -507,7 +507,7 @@ fn append_personal_corruptions(
     let supply_shortage = hex_cfg.supply_shortage_penalty(&member.personal_corruptions);
     write!(
         reply,
-        "PERSONAL_CORRUPTIONS {} {} {} {} {} {} {} {} {} {}",
+        "PERSONAL_CORRUPTIONS {} {} {} {} {} {} {} {} {} {} {} {}",
         match_id,
         member.id,
         snap.hp_bonus_pct,
@@ -518,6 +518,8 @@ fn append_personal_corruptions(
         snap.prismatic_mask,
         sun_pen,
         supply_shortage,
+        snap.global_dr_bp,
+        snap.explosive_resist_bp,
     )
     .expect("string writer");
     for entry in member.personal_corruptions.iter().chain(&hex_cfg.team) {
@@ -754,6 +756,7 @@ impl RoomState {
             match id {
                 "cattail-magic" => quality == 2,
                 "bottomless-pocket" | "bonk-master" => quality == 3,
+                "flower-discount" => quality == 2 || quality == 3,
                 "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
                 crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER
                 | crate::score_mode::HEX_SCORE_FRUGAL_REROLL => quality == 1,
@@ -1016,6 +1019,7 @@ impl RoomState {
         let valid_quality = |id: &str, quality: u8| match id {
             "cattail-magic" => quality == 2,
             "bottomless-pocket" | "bonk-master" => quality == 3,
+            "flower-discount" => quality == 2 || quality == 3,
             "double_magazine" => i32::from(quality) == config.int(&["perks", id, "quality"], 2, 1, 3),
             crate::score_mode::HEX_SCORE_ROOT_RECYCLE_SILVER
             | crate::score_mode::HEX_SCORE_FRUGAL_REROLL => quality == 1,

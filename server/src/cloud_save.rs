@@ -246,7 +246,7 @@ pub(super) fn held(m: &Member) -> Vec<HeldAugment> {
         .collect()
 }
 fn enemy(id: &str) -> Result<&'static str, RoomError> {
-    enemy_hex::POOLS
+    enemy_hex::LEGACY_POOLS
         .iter()
         .flat_map(|p| p.iter().copied())
         .find(|v| *v == id)
@@ -322,7 +322,7 @@ impl RunCheckpoint {
             || self.enemy_hex_selected.is_some() != self.enemy_hex_tier.is_some()
             || self.team_pact_stats.len()>256 || self.team_pact_mask>63
             || self.team_pact_stats.iter().any(|e| !crate::hex_corruption::is_valid_corruption_entry(&e.id,e.tier))
-            || self.active_enemy_hexes.len() > 19
+            || self.active_enemy_hexes.len() > 20
             || self.active_enemy_hexes.iter().collect::<HashSet<_>>().len()
                 != self.active_enemy_hexes.len()
             || self
@@ -345,7 +345,7 @@ impl RunCheckpoint {
         }
         if let Some(id) = &self.enemy_hex_selected
             && (self.active_enemy_hexes.last() != Some(id)
-                || !enemy_hex::POOLS[self.enemy_hex_tier.unwrap() - 1].contains(&id.as_str()))
+                || !enemy_hex::LEGACY_POOLS[self.enemy_hex_tier.unwrap() - 1].contains(&id.as_str()))
         {
             return Err(INVALID);
         }

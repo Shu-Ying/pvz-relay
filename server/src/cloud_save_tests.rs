@@ -718,3 +718,41 @@ fn skipped_ballot_unblocks_once_and_restores_without_vote() {
     load(&mut rr, now);
     assert!(!rr.enemy_hex_blocks_pick());
 }
+
+#[test]
+fn legacy_cloud_checkpoint_with_retired_relay_hexes_and_bit4_resumes_cleanly() {
+    let now = Instant::now();
+    let mut cp = sample().checkpoint;
+    let mut v = serde_json::to_value(&cp).unwrap();
+    v["active_enemy_hexes"] = json!(["relay_momentum", "lethal_relay"]);
+    v["team_pact_mask"] = json!((1u8 << 4) | (1u8 << 5));
+    cp = serde_json::from_value(v).unwrap();
+    cp.validate(&GameConfig::empty()).unwrap();
+    let mut rr = restore(&cp, now);
+    rr.start_resumed_run(now).unwrap();
+    let restored_run = rr.run.as_ref().unwrap();
+    assert!(restored_run.active_enemy_hexes.contains(&"relay_momentum"));
+    assert!(restored_run.active_enemy_hexes.contains(&"lethal_relay"));
+    // Bit 5 must still map to steel_reinforcement (no bit shift!).
+    assert!(restored_run.team_pact_stats.iter().any(|e| e.id == "steel_reinforcement"));
+
+    // Also verify enemy_hex_selected validation accepts retired relay hexes for their legacy tiers.
+    assert!(enemy_hex::LEGACY_POOLS[0].contains(&"relay_momentum"));
+    assert!(enemy_hex::LEGACY_POOLS[2].contains(&"lethal_relay"));
+    let mut v_sel = serde_json::to_value(&cp).unwrap();
+    v_sel["stage_index"] = json!(2);
+    v_sel["active_enemy_hexes"] = json!(["lethal_relay", "relay_momentum"]);
+    v_sel["enemy_hex_tier"] = json!(1);
+    v_sel["enemy_hex_selected"] = json!("relay_momentum");
+    let cp_sel: RunCheckpoint = serde_json::from_value(v_sel).unwrap();
+    cp_sel.validate(&GameConfig::empty()).unwrap();
+
+    // Verify armor_relay gold enemy hex validates and restores cleanly in checkpoints.
+    let mut v_ar = serde_json::to_value(&cp).unwrap();
+    v_ar["active_enemy_hexes"] = json!(["armor_relay"]);
+    let cp_ar: RunCheckpoint = serde_json::from_value(v_ar).unwrap();
+    cp_ar.validate(&GameConfig::empty()).unwrap();
+    let mut rr_ar = restore(&cp_ar, now);
+    rr_ar.start_resumed_run(now).unwrap();
+    assert!(rr_ar.run.as_ref().unwrap().active_enemy_hexes.contains(&"armor_relay"));
+}

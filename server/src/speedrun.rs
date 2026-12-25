@@ -28,6 +28,7 @@ fn enemy_hex_name(id: &str) -> &str {
         "corrosive_deathrattle" => "腐蚀亡语",
         "emergency_barrier" => "应急力场",
         "jack_death_box" => "亡语盒爆",
+        "armor_relay" => "防具接力",
         "damage_cap" => "伤害阈值",
         "unyielding_march" => "不屈行军",
         "nano_repair" => "纳米修补",
@@ -45,8 +46,8 @@ fn speedrun_enemy_hexes(active: &[&str]) -> Vec<SpeedrunEnemyHex> {
         if id.trim().is_empty() || id.len() > 64 || !seen.insert(id) {
             continue;
         }
-        // POOLS is ordered silver to prismatic. Unknown IDs rank as silver.
-        let rank = enemy_hex::POOLS
+        // LEGACY_POOLS is ordered silver to prismatic. Unknown IDs rank as silver.
+        let rank = enemy_hex::LEGACY_POOLS
             .iter()
             .position(|pool| pool.contains(&id))
             .unwrap_or(0);
@@ -271,6 +272,8 @@ fn participant(
         "bite_bonus_pct": snap.bite_bonus_pct,
         "elem_resist_pct": snap.elem_resist_pct,
         "prismatic_mask": snap.prismatic_mask,
+        "global_dr_bp": snap.global_dr_bp,
+        "explosive_resist_bp": snap.explosive_resist_bp,
         "opening_sun_penalty": sun_penalty,
         "supply_shortage_penalty": supply_shortage,
         "count": entries.len(),
@@ -542,7 +545,7 @@ mod tests {
         let zh: Value =
             serde_json::from_str(include_str!("../../config/relay-zh-CN.json")).unwrap();
         let mut ids = BTreeSet::new();
-        for (pool, tier) in enemy_hex::POOLS.iter().zip(["silver", "gold", "prismatic"]) {
+        for (pool, tier) in enemy_hex::LEGACY_POOLS.iter().zip(["silver", "gold", "prismatic"]) {
             for &id in *pool {
                 assert!(ids.insert(id), "duplicate enemy hex: {id}");
                 let entries = speedrun_enemy_hexes(&[id]);
@@ -558,6 +561,16 @@ mod tests {
                 let key = format!("RELAY_ENEMY_HEX_{}", id.to_ascii_uppercase());
                 assert_eq!(zh[key], entry.name, "{id}");
             }
+        }
+        // Active roll pools exclude retired relay hexes and include armor_relay in gold (5/8/5 = 18).
+        assert_eq!(
+            enemy_hex::POOLS.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            vec![5, 8, 5]
+        );
+        assert!(enemy_hex::POOLS[1].contains(&"armor_relay"));
+        for pool in enemy_hex::POOLS {
+            assert!(!pool.contains(&"relay_momentum"));
+            assert!(!pool.contains(&"lethal_relay"));
         }
     }
 
@@ -870,6 +883,8 @@ mod tests {
                     "bite_bonus_pct": 0,
                     "elem_resist_pct": 0,
                     "prismatic_mask": 0,
+                    "global_dr_bp": 0,
+                    "explosive_resist_bp": 0,
                     "opening_sun_penalty": 0,
                     "supply_shortage_penalty": 0,
                     "count": 0,

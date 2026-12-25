@@ -403,3 +403,46 @@ fn score_mode_stats_are_isolated_from_default_race_queries() {
     ).unwrap();
     assert_eq!(all_ov["total_matches"], 2);
 }
+
+#[test]
+fn flower_discount_stats_names_and_legacy_silver_history() {
+    assert_eq!(names::perk("flower-discount"), Some(("flower-discount", "妙手开花")));
+    assert_eq!(names::key("flower-discount", "silver"), "flower-discount_silver");
+    assert_eq!(names::key("flower-discount", "gold"), "flower-discount_gold");
+    assert_eq!(names::key("flower-discount", "prismatic"), "flower-discount_prismatic");
+    assert_eq!(names::key("flower-discount", "1"), "flower-discount_1");
+
+    let mut c = db::open(Path::new(":memory:")).unwrap();
+    let hash = "12345678";
+    let now_instant = Instant::now();
+    let mut e = MatchStatsEvent::new(now_instant, hash, 1, 0, [true, false, false, false]);
+    e.stage(now_instant, "day");
+    e.offer(now_instant, 0, 1, &["flower-discount"], Some("flower-discount"), 2);
+    e.offer(now_instant, 0, 2, &["flower-discount"], Some("flower-discount"), 3);
+    e.finish(now_instant + Duration::from_secs(60), "win", None);
+    let match_id = e.id.to_string();
+    db::write(&mut c, &e).unwrap();
+
+    // Inject historical silver records (both tier-name and numeric suffix forms) to confirm query compatibility.
+    c.execute(
+        "INSERT INTO match_hex_choices(match_id,stage,stage_index,hex_type,hex_id,was_picked,decision_ms,tier)
+         VALUES(?1,3,1,'player','flower-discount_silver',1,500,'silver'),
+               (?1,4,1,'player','flower-discount_1',1,500,'silver')",
+        rusqlite::params![match_id],
+    )
+    .unwrap();
+
+    let v = queries::run(
+        &mut c,
+        Query { min: 0, ..query(Endpoint::Hexes) },
+        hash,
+        unix(),
+    )
+    .unwrap();
+    let items = v["items"].as_array().unwrap();
+    let find = |hex_id: &str| items.iter().find(|x| x["hex_id"] == hex_id).unwrap();
+    assert_eq!(find("flower-discount_gold")["name"], "妙手开花");
+    assert_eq!(find("flower-discount_prismatic")["name"], "妙手开花");
+    assert_eq!(find("flower-discount_silver")["name"], "妙手开花");
+    assert_eq!(find("flower-discount_1")["offers"], 1);
+}

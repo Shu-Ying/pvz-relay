@@ -15,7 +15,7 @@ use crate::stage::{
     build_configured_run_stages, generate_column_waves, generate_room_waves, kill_experience_with_armor, roll_yeti_event, stage_progress,
 };
 #[path = "room_service_enemy_hex.rs"]
-mod enemy_hex;
+pub(crate) mod enemy_hex;
 #[path = "room_chat.rs"]
 pub(crate) mod chat;
 
@@ -58,8 +58,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-// Active LAN room handshake version ("46"); corresponds to online protocol VERSION = 44.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "46";
+// Active LAN room handshake version ("47"); corresponds to online protocol VERSION = 45.
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "47";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -416,6 +416,7 @@ struct RunState {
     active_enemy_hexes: Vec<&'static str>,
     enemy_hex_vote: Option<enemy_hex::EnemyHexVote>,
     enemy_hex_tier: Option<usize>,
+    #[cfg_attr(not(feature = "online-server"), allow(dead_code))]
     initial_multiplayer: bool,
     mutators: StageMutators,
     results: RunResults,
@@ -746,7 +747,6 @@ impl RoomState {
     fn corruption_config(&self)->HexCorruptionConfig {
         let mut cfg=HexCorruptionConfig::from_game_config(&self.game_config);
         if let Some(run)=&self.run {
-            cfg.solo=run.initial_seat_count==1;
             cfg.team=run.team_pact_stats.clone();
             cfg.votes=run.active_enemy_hexes.clone();
         }
