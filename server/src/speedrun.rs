@@ -207,6 +207,7 @@ fn plant_name(id: i32) -> String {
         77 => "原始豌豆射手",
         78 => "菜问",
         79 => "闪电芦苇",
+        80 => "火龙草",
         _ => return format!("植物#{id}"),
     }
     .into()

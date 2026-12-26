@@ -435,7 +435,7 @@ pub unsafe extern "C" fn pvz_online_loadout_ready(
     let Ok(id) = (unsafe { text_from_c(run) }) else {
         return false;
     };
-    if !valid_uid(id) || seeds.is_null() || !(1..=55).contains(&count) {
+    if !valid_uid(id) || seeds.is_null() || !(1..=56).contains(&count) {
         return false;
     }
     let csv = unsafe { std::slice::from_raw_parts(seeds, count) }

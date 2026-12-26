@@ -76,6 +76,64 @@ impl Default for PuppeteerConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapdragonStarsConfig {
+    pub thresholds: [u64; 3],
+    pub star1_attack_speed_bonus_percent: i32,
+    pub star2_burn_buildup_flat_bonus_percent: i32,
+    pub star2_elemental_target_damage_bonus_percent: i32,
+    pub star3_hits_per_burst: i32,
+    pub star3_burst_range_cols_forward: i32,
+    pub star3_burst_damage_multiplier: f64,
+    pub star3_burst_burn_buildup_multiplier: f64,
+}
+
+impl Default for SnapdragonStarsConfig {
+    fn default() -> Self {
+        Self {
+            thresholds: [1500, 7500, 35000],
+            star1_attack_speed_bonus_percent: 12,
+            star2_burn_buildup_flat_bonus_percent: 5,
+            star2_elemental_target_damage_bonus_percent: 15,
+            star3_hits_per_burst: 4,
+            star3_burst_range_cols_forward: 3,
+            star3_burst_damage_multiplier: 1.5,
+            star3_burst_burn_buildup_multiplier: 1.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapdragonConfig {
+    pub sun_cost: i32,
+    pub cooldown_sec: f64,
+    pub max_health: i32,
+    pub attack_interval_sec: f64,
+    pub base_damage: i32,
+    pub burn_buildup_percent: i32,
+    pub range_cols_forward: i32,
+    pub range_rows_half: i32,
+    pub draft_weight: i32,
+    pub stars: SnapdragonStarsConfig,
+}
+
+impl Default for SnapdragonConfig {
+    fn default() -> Self {
+        Self {
+            sun_cost: 150,
+            cooldown_sec: 7.5,
+            max_health: 300,
+            attack_interval_sec: 1.9,
+            base_damage: 30,
+            burn_buildup_percent: 20,
+            range_cols_forward: 2,
+            range_rows_half: 1,
+            draft_weight: 100,
+            stars: SnapdragonStarsConfig::default(),
+        }
+    }
+}
+
 #[test]
 fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     let config = GameConfig::parse(br#"{"seatModifiers":[{},{},{"bonus_sun":150,"seed_cd_reduction":2}]}"#).unwrap();
@@ -259,14 +317,44 @@ impl GameConfig {
                 "exposedWindowTicks": 800,
                 "summonIntervalTicks": 700
             }));
+            static SNAPDRAGON_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(300));
+            static SNAPDRAGON: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "sunCost": 150,
+                "cooldownSec": 7.5,
+                "maxHealth": 300,
+                "attackIntervalSec": 1.9,
+                "baseDamage": 30,
+                "burnBuildupPercent": 20,
+                "rangeColsForward": 2,
+                "rangeRowsHalf": 1,
+                "draft_weight": 100,
+                "stars": {
+                    "thresholds": [1500, 7500, 35000],
+                    "star1AttackSpeedBonusPercent": 12,
+                    "star2BurnBuildupFlatBonusPercent": 5,
+                    "star2ElementalTargetDamageBonusPercent": 15,
+                    "star3HitsPerBurst": 4,
+                    "star3BurstRangeColsForward": 3,
+                    "star3BurstDamageMultiplier": 1.5,
+                    "star3BurstBurnBuildupMultiplier": 1.5
+                }
+            }));
             match path {
                 ["zombie_health", "33"] => Some(&EXPLORER_HEALTH),
+                ["plant_health", "80"] => Some(&SNAPDRAGON_HEALTH),
                 ["zombie_mechanics", "explorer", key] => EXPLORER.get(*key),
                 ["plant_mechanics", "umbrella_leaf", key] => UMBRELLA.get(*key),
                 ["zombie_mechanics", "iron_door", "fire_burn_gauge_percent"] => Some(&FIRE_GAUGE),
                 ["sun_crit", key] => DEFAULTS.get(*key),
                 ["bonkchoy", key] => BONK_REACH.get(*key),
                 ["boss_puppeteer", key] => BOSS_PUPPETEER.get(*key),
+                ["snapdragon", key] => SNAPDRAGON.get(*key),
+                ["snapdragon", "stars", key] => SNAPDRAGON.get("stars").and_then(|s| s.get(*key)),
+                ["snapdragon", "stars", "thresholds", idx] => SNAPDRAGON
+                    .get("stars")
+                    .and_then(|s| s.get("thresholds"))
+                    .and_then(Value::as_array)
+                    .and_then(|a| idx.parse::<usize>().ok().and_then(|i| a.get(i))),
                 _ => None,
             }
         })
@@ -388,6 +476,88 @@ impl GameConfig {
                 100,
                 3_000,
             ) as u32,
+        }
+    }
+
+    pub fn snapdragon(&self) -> SnapdragonConfig {
+        let d = SnapdragonConfig::default();
+        let ds = d.stars;
+        let parsed_thresholds = self
+            .value(&["snapdragon", "stars", "thresholds"])
+            .and_then(Value::as_array)
+            .filter(|arr| arr.len() == 3)
+            .and_then(|arr| {
+                let t0 = arr[0].as_u64()?;
+                let t1 = arr[1].as_u64()?;
+                let t2 = arr[2].as_u64()?;
+                (t0 >= 1 && t0 < t1 && t1 < t2).then_some([t0, t1, t2])
+            })
+            .unwrap_or(ds.thresholds);
+        SnapdragonConfig {
+            sun_cost: self.int(&["snapdragon", "sunCost"], d.sun_cost, 0, 9999),
+            cooldown_sec: self.clamped_number(&["snapdragon", "cooldownSec"], d.cooldown_sec, 0.01, 600.0),
+            max_health: self.int(
+                &["snapdragon", "maxHealth"],
+                self.int(&["plant_health", "80"], d.max_health, 1, 100_000),
+                1,
+                100_000,
+            ),
+            attack_interval_sec: self.clamped_number(
+                &["snapdragon", "attackIntervalSec"],
+                d.attack_interval_sec,
+                0.12,
+                600.0,
+            ),
+            base_damage: self.int(&["snapdragon", "baseDamage"], d.base_damage, 1, 100_000),
+            burn_buildup_percent: self.int(&["snapdragon", "burnBuildupPercent"], d.burn_buildup_percent, 0, 100),
+            range_cols_forward: self.int(&["snapdragon", "rangeColsForward"], d.range_cols_forward, 1, 9),
+            range_rows_half: self.int(&["snapdragon", "rangeRowsHalf"], d.range_rows_half, 0, 5),
+            draft_weight: self.int(&["snapdragon", "draft_weight"], d.draft_weight, 0, 10_000),
+            stars: SnapdragonStarsConfig {
+                thresholds: parsed_thresholds,
+                star1_attack_speed_bonus_percent: self.int(
+                    &["snapdragon", "stars", "star1AttackSpeedBonusPercent"],
+                    ds.star1_attack_speed_bonus_percent,
+                    0,
+                    500,
+                ),
+                star2_burn_buildup_flat_bonus_percent: self.int(
+                    &["snapdragon", "stars", "star2BurnBuildupFlatBonusPercent"],
+                    ds.star2_burn_buildup_flat_bonus_percent,
+                    0,
+                    100,
+                ),
+                star2_elemental_target_damage_bonus_percent: self.int(
+                    &["snapdragon", "stars", "star2ElementalTargetDamageBonusPercent"],
+                    ds.star2_elemental_target_damage_bonus_percent,
+                    0,
+                    500,
+                ),
+                star3_hits_per_burst: self.int(
+                    &["snapdragon", "stars", "star3HitsPerBurst"],
+                    ds.star3_hits_per_burst,
+                    1,
+                    100,
+                ),
+                star3_burst_range_cols_forward: self.int(
+                    &["snapdragon", "stars", "star3BurstRangeColsForward"],
+                    ds.star3_burst_range_cols_forward,
+                    1,
+                    9,
+                ),
+                star3_burst_damage_multiplier: self.clamped_number(
+                    &["snapdragon", "stars", "star3BurstDamageMultiplier"],
+                    ds.star3_burst_damage_multiplier,
+                    0.1,
+                    10.0,
+                ),
+                star3_burst_burn_buildup_multiplier: self.clamped_number(
+                    &["snapdragon", "stars", "star3BurstBurnBuildupMultiplier"],
+                    ds.star3_burst_burn_buildup_multiplier,
+                    0.1,
+                    10.0,
+                ),
+            },
         }
     }
 
@@ -595,6 +765,35 @@ fn umbrella_and_reflection_defaults_match_shipped_config() {
     assert_eq!(shipped.values["zombie_mechanics"]["iron_door"]["fire_burn_gauge_percent"], 25);
     let invalid = GameConfig::parse(br#"{"zombie_mechanics":{"iron_door":{"fire_burn_gauge_percent":101}}}"#).unwrap();
     assert_eq!(invalid.int(&path, 25, 0, 100), 25);
+}
+
+#[test]
+fn snapdragon_defaults_match_shipped_config() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    assert_eq!(shipped.values["plant_health"]["80"], 300);
+    assert_eq!(empty.int(&["plant_health", "80"], -1, 1, 100_000), 300);
+    assert_eq!(shipped.snapdragon(), SnapdragonConfig::default());
+    assert_eq!(empty.snapdragon(), SnapdragonConfig::default());
+    assert_eq!(empty.int(&["snapdragon", "stars", "thresholds", "0"], -1, 1, 1_000_000), 1500);
+    assert_eq!(empty.int(&["snapdragon", "stars", "thresholds", "2"], -1, 1, 1_000_000), 35000);
+    let custom = GameConfig::parse(br#"{
+        "snapdragon": {
+            "sunCost": 175,
+            "baseDamage": 36,
+            "stars": {
+                "thresholds": [2000, 9000, 40000],
+                "star3HitsPerBurst": 5,
+                "star3BurstDamageMultiplier": 1.75
+            }
+        }
+    }"#).unwrap();
+    let cfg = custom.snapdragon();
+    assert_eq!(cfg.sun_cost, 175);
+    assert_eq!(cfg.base_damage, 36);
+    assert_eq!(cfg.stars.thresholds, [2000, 9000, 40000]);
+    assert_eq!(cfg.stars.star3_hits_per_burst, 5);
+    assert!((cfg.stars.star3_burst_damage_multiplier - 1.75).abs() < 1e-9);
 }
 
 #[test]

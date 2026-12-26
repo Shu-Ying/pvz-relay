@@ -282,7 +282,7 @@ impl Loadout {
                     -1
                 }
             && !self.owned_seeds.is_empty()
-            && self.owned_seeds.len() <= 55
+            && self.owned_seeds.len() <= 56
             && self.owned_seeds.iter().collect::<HashSet<_>>().len() == self.owned_seeds.len()
             && self
                 .owned_seeds

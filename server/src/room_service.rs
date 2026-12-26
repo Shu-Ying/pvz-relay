@@ -248,7 +248,7 @@ impl PlayerProgress {
     }
 }
 
-// Wire order is fixed by seed ID (53, 75, 76, 77, 78, 79). Zero means unavailable.
+// Wire order is fixed by slot: 0..5 = plants (53, 75, 76, 77, 78, 79), 6 = Explorer (33), 7 = Puppeteer (34), 8 = Snapdragon (80). Zero means unavailable.
 pub(crate) const MAX_EXTENSIONS: usize = 64;
 type Extensions = Vec<u64>;
 
@@ -283,6 +283,7 @@ fn allowed_seed(extensions: &[u64], seed: u8) -> bool {
         77 => extensions.get(3).copied().unwrap_or(0) != 0,
         79 => extensions.get(5).copied().unwrap_or(0) != 0,
         78 => extensions.get(4).copied().unwrap_or(0) != 0,
+        80 => extensions.get(8).copied().unwrap_or(0) != 0,
         _ => seed <= 49,
     }
 }
@@ -1523,6 +1524,7 @@ impl RoomState {
                 if self.phase != Phase::Choosing {
                     return Err("STARTED");
                 }
+                let snapdragon_enabled = allowed_seed(extensions, 80) && self.game_config.int(&["snapdragon", "draft_weight"], 100, 0, 10000) > 0;
                 let reed_enabled = allowed_seed(extensions, 79) && self.game_config.int(&["lightning_reed", "draft_weight"], 100, 0, 10000) > 0;
                 let bonk_enabled = allowed_seed(extensions, 78) && self.game_config.int(&["bonkchoy", "draft_weight"], 100, 0, 10000) > 0;
                 let rock_enabled = extensions.get(3).copied().unwrap_or(0) != 0 && self.game_config.int(&["primal_peashooter", "draft_weight"], 100, 0, 10000) > 0;
@@ -1544,7 +1546,7 @@ impl RoomState {
                     for seed in seeds {
                         let seed = seed.parse::<u8>().map_err(|_| "INVALID")?;
                         if (is_score && crate::score_mode::BANNED_SUN_PLANTS.contains(&i32::from(seed)))
-                            || !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled) || (seed == 79 && reed_enabled)) || preview.contains(&seed)
+                            || !(seed <= 48 || (seed == 53 && bloom_enabled) || (seed == 75 && iceberg_enabled) || (seed == 76 && primal_enabled) || (seed == 77 && rock_enabled) || (seed == 78 && bonk_enabled) || (seed == 79 && reed_enabled) || (seed == 80 && snapdragon_enabled)) || preview.contains(&seed)
                         {
                             return Err("INVALID");
                         }

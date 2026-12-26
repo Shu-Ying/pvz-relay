@@ -46,7 +46,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 | ---: | --- | --- |
 | 1 | PhaseSync | 无，阶段和修订号位于头部 |
 | 2 | PauseSync | `stateVersion:u64` 与 3 B 暂停状态 |
-| 3 | PartnerStarTableSync | 2P → 1P。按植物编号排列的 `u8` 星级表（长度随本局最高可用扩展自适应：76 / 77 / 78 / 79 / 80 字节，未解锁和无星级植物为 0）。开局、重绑及之后每 2 秒发送。支持金币结算、战斗同步、已选海克斯列表、超能手套就绪态与独立手套槽的客户端另发正文为 `room-coins`、`battle-sync-v1`、`held-augments`、`super-glove` 与 `glove-slot`（需服务端已确认 `COOP_CAPABLE 1 2 1`）的能力声明消息 |
+| 3 | PartnerStarTableSync | 2P → 1P。按植物编号排列的 `u8` 星级表（长度随本局最高可用扩展自适应：76 / 77 / 78 / 79 / 80 / 81 字节，未解锁和无星级植物为 0）。开局、重绑及之后每 2 秒发送。支持金币结算、战斗同步、已选海克斯列表、超能手套就绪态与独立手套槽的客户端另发正文为 `room-coins`、`battle-sync-v1`、`held-augments`、`super-glove` 与 `glove-slot`（需服务端已确认 `COOP_CAPABLE 1 2 1`）的能力声明消息 |
 | 4 | InputCmd | `action:u8` 与下表所列参数 |
 | 5 | InputAck | `result:u8 + stateVersion:u64`，头部带原 `cmdSeq` |
 | 6 | DualHudState | 详见下文。状态变化时限频发送，重绑和切换阶段后重发。`cmdSeq=1` 只发给 2P，`cmdSeq=2` 只发给观战端，`cmdSeq=0` 同时发给两者 |
@@ -122,7 +122,7 @@ LAN 控制使用房间 TCP 端口上的第二条物理连接，首行 `COOP_BIND
 1. `stateVersion:u64 + p1Sun:u16 + p2Sun:u16 + butterCooldownTicks:u16 + voteRemainingMs:u32 + voteRevision:u32 + p1Vote:u8 + p2Vote:u8`。未投票为 255。
 2. `optionCount:u8`，接每项 `len:u8 + perkId:bytes[len]`，最多 3 项，每个 ID 最长 64 B。
 3. `slotCount:u8`，最多 11 格。每格为 `slotId:u16 + owner:u8 + displayOrder:u8 + seed:u8 + imitater:u8 + charges:u8 + maxCharges:u8 + price:u16 + cooldownTicks:u16 + cooldownTotalTicks:u16 + slotMachineTicks:u16 + flags:u8 + slotVersion:u32`。空卡、无模仿目标为 255。标志位 0 可买且就绪、1 正在冷却、2 使用老虎机、3 为强制卡、4–5 为星级、6 为天选、7 为老虎机大奖。
-4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池现支持最多 **55 个**合法植物编号（经典 `0–48` + 外置扩展 `53、75、76、77、78、79`，协议编码校验上限 `poolSize <= NUM_SEEDS_IN_CHOOSER = 80`）。`PartnerStarTableSync` 星级表按本局已启用的最高扩展植物自适应长度：启用闪电芦苇（`79`）时为 **80 字节**，仅到菜问（`78`）时为 **79 字节**，仅到原始豌豆射手（`77`）时为 **78 字节**，仅到原始向日葵（`76`）时为 **77 字节**，其余情况为 **76 字节**；中间 `49–52` 和 `54–74` 保留占位为 `0`。
+4. `loadoutRevision:u32 + readyMask:u8 + poolSize:u8 + seedPool:bytes[poolSize]`。就绪位 0 属于 1P，位 1 属于 2P。选卡候选池现支持最多 **56 个**合法植物编号（经典 `0–48` + 外置扩展 `53、75、76、77、78、79、80`，协议编码校验上限 `poolSize <= NUM_SEEDS_IN_CHOOSER = 81`）。`PartnerStarTableSync` 星级表按本局已启用的最高扩展植物自适应长度：启用火龙草（`80`）时为 **81 字节**，仅到闪电芦苇（`79`）时为 **80 字节**，仅到菜问（`78`）时为 **79 字节**，仅到原始豌豆射手（`77`）时为 **78 字节**，仅到原始向日葵（`76`）时为 **77 字节**，其余情况为 **76 字节**；中间 `49–52` 和 `54–74` 保留占位为 `0`。
 5. 可选尾部 `extensions:u8`。按**独立手套槽冷却（若位 7 置位）**、位 0、位 2、位 3、位 4、位 6、位 1 的顺序写入存在的字段：
    - **位 5（`32`）**与**位 7（`128`）**：合作超能手套槽可选能力。2P 通过 `PartnerStarTableSync` 发送 `super-glove` 并在服务端确认 `COOP_CAPABLE 1 2 1` 后发送 `glove-slot`。仅双方均支持独立手套槽时，1P 在私有 HUD 置位 **bit 7（`128`）** 表示拥有独立超能手套槽，紧随 `extensions` 字节之后按小端写入 `superGloveCooldown:u16`（剩余冷却游戏刻，范围 `0–10000`，每秒 100 刻）；旧端仅通过位 5（`32`）标记超能手套当前可用（不占额外字节）。公开观战 HUD 始终清零位 5 与位 7，不携带超能手套持有与冷却字段。
    - **位 0（`1`）**携带 `wave:u8 + waves:u8 + wavesPerFlag:u8 + width:u8 + flagRaise:u8 + map:u8 + flags:u8 + stage:u16 + stages:u16`，供三端绘制原版旗帜进度。

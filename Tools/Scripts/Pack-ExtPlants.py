@@ -1,6 +1,8 @@
 """Stage converted parts and add the animation markers expected by the engine."""
 import argparse
 from array import array
+import importlib.util
+import json
 import sys
 from pathlib import Path
 import shutil
@@ -291,6 +293,155 @@ def stage_reed_bolts(work, dest):
             print(name, canvas.size)
 
 
+SNAPDRAGON_EFFECT_ATLAS_RECTS = {
+    "IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_01": (612, 1, 330, 174),
+    "IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_02": (285, 1, 325, 177),
+    "IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_03": (605, 348, 318, 172),
+    "IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_04": (285, 180, 318, 174),
+    "IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_05": (612, 177, 328, 169),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_125X90": (837, 522, 160, 115),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_137X96": (195, 496, 176, 123),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_150X103": (1, 466, 192, 132),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_160X38": (1, 736, 205, 49),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_163X108": (234, 356, 209, 138),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_180X113": (1, 319, 231, 145),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_1X1": (1020, 1, 2, 2),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_1X1_2": (1020, 5, 2, 2),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_1X1_3": (1020, 9, 2, 2),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_203X68": (575, 522, 260, 87),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_220X247": (1, 1, 282, 316),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_33X183": (944, 1, 42, 234),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_34X52": (107, 787, 44, 67),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_38X55": (955, 745, 49, 71),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_40X49": (1, 787, 51, 63),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_40X49_2": (54, 787, 51, 63),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_73X77": (443, 713, 94, 99),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_75X82": (345, 673, 96, 105),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_78X81": (883, 639, 100, 104),
+    "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_83X83": (237, 621, 106, 106),
+}
+
+
+def stage_snapdragon(source, folder, repo):
+    stage(source, folder, ("Snapdragon",), 40, 41, 1.0)
+    work = source.parent
+    fire_pam = work / "SNAPDRAGON_FIRE.PAM.json"
+    burst_pam = work / "SNAPDRAGON_PLANTFOOD_FIREBALLS.PAM.json"
+    atlas_path = work / "PLANTSNAPDRAGON_1536_00.png"
+    for req in (fire_pam, burst_pam, atlas_path):
+        if not req.is_file():
+            raise FileNotFoundError(f"Missing Snapdragon asset: {req}")
+
+    # Slice native flame & fireball textures from the 1536 atlas to exact 2x physical PNGs.
+    with Image.open(atlas_path) as atlas:
+        if atlas.mode != "RGBA" or atlas.size != (1024, 1024):
+            raise ValueError(f"Expected 1024x1024 RGBA atlas, got {atlas.mode} {atlas.size}")
+        for pam_path in (fire_pam, burst_pam):
+            raw = json.loads(pam_path.read_text(encoding="utf-8"))
+            for img in raw["image"]:
+                img_id = img["id"]
+                if img_id not in SNAPDRAGON_EFFECT_ATLAS_RECTS:
+                    raise KeyError(f"Missing atlas rect for {img_id}")
+                ax, ay, aw, ah = SNAPDRAGON_EFFECT_ATLAS_RECTS[img_id]
+                lw = max(1, int(round(float(img["dimension"]["width"]))))
+                lh = max(1, int(round(float(img["dimension"]["height"]))))
+                w2, h2 = lw * 2, lh * 2
+                if not (0 < w2 <= 4096 and 0 < h2 <= 4096):
+                    raise ValueError(f"Invalid 2x dimensions for {img_id}: {w2}x{h2}")
+                patch = atlas.crop((ax, ay, ax + aw, ay + ah)).convert("RGBA")
+                physical = patch.resize((w2, h2), Image.Resampling.LANCZOS)
+                physical.save(folder / f"{img_id}.png")
+
+    p2r_path = repo / "Tools/Scripts/pam2reanim/PAM-to-Reanim.py"
+    spec = importlib.util.spec_from_file_location("pam_to_reanim", p2r_path)
+    p2r = importlib.util.module_from_spec(spec)
+    sys.modules["pam_to_reanim"] = p2r
+    spec.loader.exec_module(p2r)
+
+    def rewrite_and_validate(reanim_path, max_tracks=192):
+        root = ET.fromstring("<root>" + reanim_path.read_text(encoding="utf-8") + "</root>")
+        tracks = root.findall("track")
+        if not (1 <= len(tracks) <= max_tracks):
+            raise ValueError(f"{reanim_path.name}: track count {len(tracks)} out of [1, {max_tracks}]")
+        frame_counts = {len(t.findall("t")) for t in tracks}
+        if len(frame_counts) != 1 or next(iter(frame_counts)) <= 0:
+            raise ValueError(f"{reanim_path.name}: inconsistent frame counts {frame_counts}")
+        refs = list(root.iter("i"))
+        for ref in refs:
+            if not ref.text:
+                continue
+            png = folder / (ref.text + ".png")
+            if not png.is_file():
+                raise ValueError(f"{reanim_path.name}: missing texture {png.name}")
+            with Image.open(png) as part:
+                if any(d <= 0 or d > 4096 or d % 2 for d in part.size):
+                    raise ValueError(f"Invalid 2x dimensions: {png} {part.size}")
+            ref.text = "ext_plants/snapdragon/" + ref.text
+        reanim_path.write_bytes(b"".join(ET.tostring(t) for t in root))
+        print(f"{reanim_path.name}: {len(tracks)} tracks, {next(iter(frame_counts))} frames, {len({r.text for r in refs if r.text})} textures")
+
+    # 1) 0-2 star regular 3x2 breath: SNAPDRAGON_FIRE.PAM.json [animation] (25 frames, 51 tracks)
+    fire_doc = p2r.PamDocument(fire_pam, ())
+    fire_act = fire_doc.find_label("animation")
+    fire_cols = {}
+    p2r.build_columns(fire_doc, fire_act, fire_cols, fire_act.frame_count, 0, "")
+    fire_reanim = folder / "SnapdragonFire.reanim"
+    p2r.write_reanim(fire_reanim, fire_doc.fps, fire_cols, {}, 0.43, (100.0, 176.0))
+    rewrite_and_validate(fire_reanim)
+
+    # 2) 3 star 3x3 Explosive Dragon Breath: SNAPDRAGON_FIRE.PAM.json [plantfood] (26 frames, 120 tracks)
+    #    + 3 forward-sweeping fireball lanes from SNAPDRAGON_PLANTFOOD_FIREBALLS.PAM.json (3 tracks -> 123 tracks <= 192)
+    pf_act = fire_doc.find_label("plantfood")
+    burst_cols = {}
+    p2r.build_columns(fire_doc, pf_act, burst_cols, pf_act.frame_count, 0, "")
+    burst_reanim = folder / "SnapdragonBurst.reanim"
+    p2r.write_reanim(burst_reanim, fire_doc.fps, burst_cols, {}, 0.60, (105.0, 129.0))
+
+    fb_doc = p2r.PamDocument(burst_pam, ())
+    fb_act = fb_doc.find_label("animation")
+    fb_frames = []
+    for fi in range(fb_act.start, fb_act.end):
+        leaves = fb_doc.flatten(-1, fi, fb_doc.main)
+        if leaves:
+            fb_frames.append(leaves[0].image_id)
+    if not fb_frames:
+        raise ValueError("SNAPDRAGON_PLANTFOOD_FIREBALLS.PAM.json produced no frames")
+
+    burst_root = ET.fromstring("<root>" + burst_reanim.read_text(encoding="utf-8") + "</root>")
+    total_frames = pf_act.frame_count
+    for lane_name, lane_y in (("burst_fireball_top", -88.0), ("burst_fireball_mid", 0.0), ("burst_fireball_bot", 88.0)):
+        tr = ET.SubElement(burst_root, "track")
+        ET.SubElement(tr, "name").text = lane_name
+        for i in range(total_frames):
+            t_el = ET.SubElement(tr, "t")
+            if i < 2 or i >= total_frames - 2:
+                ET.SubElement(t_el, "f").text = "-1"
+                continue
+            prog = (i - 2) / max(1, total_frames - 5)
+            # Fireball sprite logical size ~252x136; scale ~0.48 -> ~121x65 px sweeping across cols 1..3.
+            scale = 0.42 + 0.12 * (1.0 - abs(prog - 0.5) * 2.0)
+            x = 10.0 + prog * 215.0
+            y = lane_y - 68.0 * scale
+            alpha = 1.0 if prog < 0.72 else max(0.0, 1.0 - (prog - 0.72) / 0.28)
+            img_id = fb_frames[(i * 2) % len(fb_frames)]
+            ET.SubElement(t_el, "x").text = str(round(x, 4))
+            ET.SubElement(t_el, "y").text = str(round(y, 4))
+            ET.SubElement(t_el, "sx").text = str(round(scale, 4))
+            ET.SubElement(t_el, "sy").text = str(round(scale, 4))
+            ET.SubElement(t_el, "f").text = "0"
+            ET.SubElement(t_el, "a").text = str(round(alpha, 4))
+            ET.SubElement(t_el, "i").text = img_id
+    burst_reanim.write_bytes(b"".join(ET.tostring(t) for t in burst_root))
+    rewrite_and_validate(burst_reanim)
+
+    # Strictly 5 selected WAVs (never charge_1.wav).
+    sounds_src = work / "sounds/sounds_selected"
+    for name in ("fire_1.wav", "fire_2.wav", "fire_3.wav", "burst_1.wav", "burst_2.wav"):
+        stage_wave(sounds_src / name, folder / "sounds", name)
+    if (folder / "sounds/charge_1.wav").exists():
+        raise ValueError("charge_1.wav must not be staged")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
@@ -304,6 +455,7 @@ if __name__ == "__main__":
     parser.add_argument("--bonkchoy", type=Path, help="Bonk Choy multi-action output (requires --base-pak)")
     parser.add_argument("--explorer", type=Path, help="Explorer conversion root containing out_v3 and slices_2x")
     parser.add_argument("--puppeteer", type=Path, help="Puppeteer offline asset root containing Puppeteer.reanim, Puppet.reanim, and 33 PNGs")
+    parser.add_argument("--snapdragon", type=Path, help="Pre-scaled Snapdragon conversion output (requires --base-pak)")
     parser.add_argument("--base-pak", type=Path, help="Replace the selected unit in an existing extension pak")
     parser.add_argument("--runtime-dir", type=Path, help="Copy only to this runtime instead of Release and local resource folders")
     args = parser.parse_args()
@@ -311,17 +463,20 @@ if __name__ == "__main__":
     work = args.source.resolve()
     if work.is_relative_to(repo):
         parser.error("Use an external conversion directory")
-    if args.explorer and (not args.base_pak or any((args.puppeteer, args.reed_bolts, args.lightning_reed, args.bonkchoy,
+    if args.snapdragon and (not args.base_pak or any((args.explorer, args.puppeteer, args.reed_bolts, args.lightning_reed, args.bonkchoy,
+                                                      args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
+        parser.error("--snapdragon requires --base-pak and one target only")
+    if args.explorer and (not args.base_pak or any((args.puppeteer, args.snapdragon, args.reed_bolts, args.lightning_reed, args.bonkchoy,
                                                     args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
         parser.error("--explorer requires --base-pak and one target only")
-    if args.puppeteer and (not args.base_pak or any((args.explorer, args.reed_bolts, args.lightning_reed, args.bonkchoy,
+    if args.puppeteer and (not args.base_pak or any((args.explorer, args.snapdragon, args.reed_bolts, args.lightning_reed, args.bonkchoy,
                                                      args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
         parser.error("--puppeteer requires --base-pak and one target only")
-    if args.reed_bolts and (not args.base_pak or args.puppeteer or args.lightning_reed or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
+    if args.reed_bolts and (not args.base_pak or args.puppeteer or args.snapdragon or args.lightning_reed or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
         parser.error("--reed-bolts requires --base-pak and one target only")
-    if args.lightning_reed and (not args.base_pak or args.puppeteer or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
+    if args.lightning_reed and (not args.base_pak or args.puppeteer or args.snapdragon or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
         parser.error("--lightning-reed requires a complete --base-pak and one target only")
-    if args.bonkchoy and (not args.base_pak or args.puppeteer or args.primal or args.primal_pea or args.iceberg):
+    if args.bonkchoy and (not args.base_pak or args.puppeteer or args.snapdragon or args.primal or args.primal_pea or args.iceberg):
         parser.error("--bonkchoy requires a complete --base-pak and one target only")
     output = work / "ext_plants.pak"
     sounds = args.sounds
@@ -348,6 +503,16 @@ if __name__ == "__main__":
                 if not (folder.parent / req).is_file():
                     raise ValueError(f"Missing base explorer asset: {req}")
             stage_puppeteer(args.puppeteer, folder.parent / "puppeteer")
+        elif args.snapdragon:
+            retain_assets(args.base_pak, Path(tmp), "snapdragon")
+            for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter", "bonkchoy", "lightningreed"):
+                if not (folder.parent / unit / "icon.png").is_file():
+                    raise ValueError(f"Missing base unit: {unit}")
+            for req in ("explorer/ZombieExplorer.reanim", "explorer/ExplorerTorchProj.reanim", "explorer/sounds/burn_plant.wav",
+                        "puppeteer/Puppeteer.reanim", "puppeteer/Puppet.reanim"):
+                if not (folder.parent / req).is_file():
+                    raise ValueError(f"Missing base asset: {req}")
+            stage_snapdragon(args.snapdragon, folder.parent / "snapdragon", repo)
         elif args.reed_bolts:
             retain_assets(args.base_pak, Path(tmp), "")
             stage_reed_bolts(work, folder.parent / "lightningreed")
@@ -378,7 +543,7 @@ if __name__ == "__main__":
         pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
         if args.primal_pea or (not args.base_pak and pea.is_dir()):
             stage_primal_pea(pea, folder.parent / "primalpeashooter")
-        if (args.base_pak and not args.explorer and not args.puppeteer and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
+        if (args.base_pak and not args.explorer and not args.puppeteer and not args.snapdragon and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
             stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
         if not args.base_pak and (args.iceberg or iceberg.is_dir()):

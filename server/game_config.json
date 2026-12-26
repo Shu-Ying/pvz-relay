@@ -151,6 +151,7 @@
     "77": 300,
     "78": 350,
     "79": 300,
+    "80": 300,
     "golden_sunflower": 500
   },
   "zombie_health": {
@@ -273,6 +274,27 @@
     "cost": 125, "cooldown_ticks": 750, "interval_ticks": 140, "draft_weight": 100,
     "back_range_px": 60, "range_px": 360, "damage": 12, "shock_percent": 12,
     "bounces": 3, "chain_damage": 10, "chain_shock_percent": 8, "radius_px": 140
+  },
+  "snapdragon": {
+    "sunCost": 150,
+    "cooldownSec": 7.5,
+    "maxHealth": 300,
+    "attackIntervalSec": 1.9,
+    "baseDamage": 30,
+    "burnBuildupPercent": 20,
+    "rangeColsForward": 2,
+    "rangeRowsHalf": 1,
+    "draft_weight": 100,
+    "stars": {
+      "thresholds": [1500, 7500, 35000],
+      "star1AttackSpeedBonusPercent": 12,
+      "star2BurnBuildupFlatBonusPercent": 5,
+      "star2ElementalTargetDamageBonusPercent": 15,
+      "star3HitsPerBurst": 4,
+      "star3BurstRangeColsForward": 3,
+      "star3BurstDamageMultiplier": 1.5,
+      "star3BurstBurnBuildupMultiplier": 1.5
+    }
   },
   "plant_stars": {
     "lightning_reed": {
