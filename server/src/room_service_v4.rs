@@ -711,6 +711,13 @@ impl RoomState {
         if matches!(reply, Err("EXTENSIONS_MISSING")) {
             return format!("ERR EXTENSIONS_MISSING {}\n", self.missing_details());
         }
+        // Settlement requests stay pending until the sender sees a numbered receipt.
+        if matches!(reply, Err("INVALID" | "COMMAND"))
+            && let ["M", _, "CHARMKILLXP" | "BURNKILL" | "POISONKILL" | "PYROKILL", raw, ..] = parts
+            && let Ok(seq @ 1..) = raw.parse::<u64>()
+        {
+            return format!("REJECT {seq}\n");
+        }
         let mut reply = reply.unwrap_or_else(error_reply);
         if reply == "LEFT\n" || reply == "CLOSED\n" {
             self.sync_cache.remove(&connection);

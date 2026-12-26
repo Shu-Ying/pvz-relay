@@ -2263,6 +2263,11 @@ fn room_service_charm_kill_xp_routes_credits_filters_stage_and_drops_offline() {
     join(&mut room, 3, "guest-key-3", "guest-id-3", "-", now).unwrap();
     start(&mut room, now, &[2, 3]);
 
+    for (seq, kind) in [(40, 34), (41, 35)] {
+        let line = format!("M 1 CHARMKILLXP {seq} 1 1 {kind} 0");
+        assert_eq!(command(&mut room, 2, &line, now), format!("REJECT {seq}\n"));
+    }
+    assert_eq!(command(&mut room, 2, "M 1 CHARMKILLXP 42 1 1 bad 0", now), "REJECT 42\n");
     // Wrong stage index is rejected and does not credit XP.
     assert_eq!(
         command(&mut room, 2, "M 1 CHARMKILLXP 1 1 2 4 0", now),
