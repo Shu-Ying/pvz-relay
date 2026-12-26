@@ -676,17 +676,29 @@ impl BossState {
         )
     }
 
+    fn charging_ball(&self) -> bool {
+        self.action_col == 0 && self.action == BossAction::HeadDown
+            && self.action_remaining_ms > SPIT_MS && !self.is_dead()
+    }
+
+    /// Only a permanent vote eviction changes an already locked charge.
+    pub(crate) fn on_permanent_eviction(&mut self, players: usize) {
+        if self.charging_ball() {
+            self.effective_threshold = self.config.threshold(players, self.element_interrupt_count);
+            self.check_charge_threshold();
+        }
+    }
+
     fn record_charge(&mut self, seat: usize, action_seq: u64, total: f64) -> bool {
-        if self.action_col != 0
-            || self.action != BossAction::HeadDown
-            || self.action_seq != action_seq
-            || self.action_remaining_ms <= SPIT_MS
-            || self.is_dead()
-        {
+        if self.action_seq != action_seq || !self.charging_ball() {
             return false;
         }
         let contribution = self.interrupt_totals.entry(seat).or_default();
         *contribution = (*contribution).max(total.min(f64::from(self.effective_threshold)));
+        self.check_charge_threshold()
+    }
+
+    fn check_charge_threshold(&mut self) -> bool {
         if self.interrupt_totals.values().sum::<f64>() < f64::from(self.effective_threshold) {
             return false;
         }
@@ -1166,6 +1178,22 @@ mod tests {
         b.action_remaining_ms = remaining;
         b.elapsed_ms = 60000;
         b
+    }
+
+    #[test]
+    fn permanent_eviction_reprices_only_the_live_charge() {
+        let mut b = head_down_with_charge(9000);
+        b.config = BossConfig::from_config(&GameConfig::empty(), Difficulty::Extreme);
+        b.effective_threshold = b.config.threshold(2, 0);
+        assert_eq!(b.effective_threshold, 390);
+        assert!(!b.interrupt_head(1, 7, 300));
+        b.tick(Duration::from_millis(10), 1, &mut StdRng::seed_from_u64(6));
+        assert_eq!(b.effective_threshold, 390);
+        b.on_permanent_eviction(1);
+        assert_eq!((b.effective_threshold, b.action_seq, b.action_col), (260, 7, BEND_BALL_CANCELLED));
+        assert_eq!(b.element_interrupt_count, 1);
+        b.on_permanent_eviction(1);
+        assert_eq!(b.element_interrupt_count, 1);
     }
 
     #[test]

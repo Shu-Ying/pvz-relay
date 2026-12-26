@@ -635,7 +635,7 @@
   "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW": "残血投掷",
   "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW_DESC": "巨人残血时，还能向前抛出附近符合条件的同行特殊僵尸。",
   "RELAY_ENEMY_HEX_ARMOR_RELAY": "防具接力",
-  "RELAY_ENEMY_HEX_ARMOR_RELAY_DESC": "僵尸阵亡时残留未破防具满耐久掉落至邻近陆地格（水池则沉没），拦弹阻种，合规僵尸拾取后 3 秒内移速 +20% 并快回 25% 生命。",
+  "RELAY_ENEMY_HEX_ARMOR_RELAY_DESC": "僵尸防具掉落概率提升至 100%，拾取后获得 3 秒 +20% 移速与 25% 最大生命值快速回复。",
   "RELAY_CHARM_ARRIVAL": "队友魅惑援军抵达第 {ROW} 路",
   "RELAY_CHARM_KILL_XP": "队友 {SEAT} 号位的魅惑单位击杀获得 +{XP} 经验",
   "RELAY_UPDATE_AVAILABLE_BTN": "发现新版本",

@@ -379,7 +379,7 @@ fn golden_sunflower_losses_downgrade_the_next_stage_reward() {
     }
 }
 
-fn room(settings: &[&str]) -> (RoomState, Instant) {
+pub(super) fn room(settings: &[&str]) -> (RoomState, Instant) {
     let now = Instant::now();
     let mut room = RoomState::new(
         "room-id".into(),
@@ -409,7 +409,7 @@ fn room(settings: &[&str]) -> (RoomState, Instant) {
     (room, now)
 }
 
-fn join(
+pub(super) fn join(
     room: &mut RoomState,
     token: u64,
     key: &str,
@@ -436,7 +436,7 @@ fn join(
     )
 }
 
-fn command(room: &mut RoomState, token: u64, command: &str, now: Instant) -> String {
+pub(super) fn command(room: &mut RoomState, token: u64, command: &str, now: Instant) -> String {
     room.command(
         token,
         &command.split_ascii_whitespace().collect::<Vec<_>>(),
@@ -449,7 +449,7 @@ fn skip_empty_augment(room: &mut RoomState, token: u64, now: Instant) {
     assert_eq!(command(room, token, &format!("AUGMENT 1 1 {tier} 1 0 3 -"), now), "OK\n");
 }
 
-fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
+pub(super) fn start(room: &mut RoomState, now: Instant, guests: &[u64]) {
     for &token in guests {
         assert_eq!(command(room, token, "READY 1", now), "OK\n");
     }
@@ -5017,6 +5017,245 @@ fn throw_bounce_skips_sparse_evicted_seat_upstream() {
     assert!(seat1_sync.contains("ZOMBIE 3 1 24 "), "{seat1_sync}");
 }
 
+// Exercise the same D -> F -> W transition for a paired partner and a promoted player.
+fn waiting_room_with_partner_debt(promote: bool) -> (RoomState, Instant) {
+    let (mut state, now) = room(&["2", "0", "27015", "-", "-"]);
+    state.settings.port = None;
+    state.coop_enabled = true;
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    for id in [1, 2] {
+        assert_eq!(command(&mut state, id, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut state, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "COOP_REPLY 1 1", now), "OK\n");
+    join(&mut state, 3, "k3", "i3", "-", now).unwrap();
+    start(&mut state, now, &[3]);
+    state.disconnect(2, now);
+    for (batch, amount) in [(4294967297u64, 25), (4294967298, 40)] {
+        let line = format!("COOP_COINS 2 {batch} {amount} SHARED");
+        for _ in 0..2 {
+            assert_eq!(command(&mut state, 1, &line, now), format!("COOP_COINS_ACCEPTED {batch}\n"));
+        }
+    }
+    let breach = "M 1 BREACH 1 4 0 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+    assert_eq!(command(&mut state, 3, breach, now), "BREACHED 1\n");
+    let super::Phase::Finished { until, .. } = state.phase else { panic!("expected results") };
+    let mut t = now;
+    while t < until {
+        t = (t + Duration::from_secs(4)).min(until);
+        for id in [1, 3] {
+            assert_eq!(command(&mut state, id, "PING", t), "PONG\n");
+        }
+    }
+    assert!(matches!(state.phase, super::Phase::Waiting));
+    if promote {
+        assert_eq!(command(&mut state, 1, "LEAVE", t), "LEFT\n");
+        assert_eq!(state.member(1).key, "k2");
+        assert_eq!(state.host_seat(), Some(2));
+    } else {
+        assert_eq!(command(&mut state, 3, "LEAVE", t), "LEFT\n");
+    }
+    let host = if promote { 3 } else { 1 };
+    for seconds in [4, 8, 12, 14, 16] {
+        let at = until + Duration::from_secs(seconds);
+        assert_eq!(command(&mut state, host, "PING", at), "PONG\n");
+        let present = state.seat_matching(|m| m.key == "k2").is_some()
+            || state.partner_matching(|m| m.key == "k2").is_some();
+        assert_eq!(present, seconds < 15);
+    }
+    assert!(!state.coop_host_kicked_keys.contains("k2"));
+    (state, until + Duration::from_secs(16))
+}
+
+fn resume_credit_owner(state: &mut RoomState, conn: u64, now: Instant) -> Result<(), super::RoomError> {
+    state.admit(conn, super::RoomAdmission::Resume { key: "k2", extensions: &[] }, now)
+}
+
+fn assert_rejoined_credits(state: &mut RoomState, now: Instant) {
+    let seat = state.connection_seat(4).expect("ordinary player seat");
+    assert!(!state.member(seat).host && state.member(seat).partner.is_none());
+    for (batch, amount) in [(4294967297u64, 25), (4294967298, 40)] {
+        let sync = command(state, 4, "SYNC 0", now);
+        assert!(sync.contains("ROOM W "));
+        assert_eq!(sync.lines().filter(|s| s.starts_with("COOP_COINS_CREDIT ")).collect::<Vec<_>>(),
+            [format!("COOP_COINS_CREDIT {batch} {amount}")]);
+        assert_eq!(command(state, 4, &format!("COOP_COINS_SAVED {batch}"), now), "OK\n");
+    }
+    state.disconnect(4, now);
+    resume_credit_owner(state, 5, now).unwrap();
+    assert!(!command(state, 5, "SYNC 0", now).contains("COOP_COINS_CREDIT"));
+    assert!(!state.evicted_coin_credits.contains_key("k2"));
+}
+
+#[test]
+fn waiting_partner_timeout_rejoins_and_settles_once() {
+    let (mut state, now) = waiting_room_with_partner_debt(false);
+    join(&mut state, 4, "k2", "i2", "-", now).unwrap();
+    assert_rejoined_credits(&mut state, now);
+}
+
+#[test]
+fn waiting_promoted_partner_timeout_resumes_as_new_member() {
+    let (mut state, now) = waiting_room_with_partner_debt(true);
+    resume_credit_owner(&mut state, 4, now).unwrap();
+    assert_rejoined_credits(&mut state, now);
+}
+
+pub(super) fn waiting_room_rejecting_credit_owner(started: bool) -> (RoomState, Instant) {
+    let (mut state, now) = waiting_room_with_partner_debt(false);
+    if started {
+        assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    } else {
+        join(&mut state, 6, "k6", "i6", "-", now).unwrap();
+    }
+    (state, now)
+}
+
+#[test]
+fn waiting_coin_receipt_only_full_and_started() {
+    for (started, reason) in [(true, "STARTED"), (false, "FULL")] {
+        let (mut state, now) = waiting_room_rejecting_credit_owner(started);
+        let reply = format!("COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR {reason}\n");
+        assert!(super::is_coin_settlement(&reply));
+        assert!(!super::is_coin_settlement(&format!("ERR {reason}\n")));
+        assert_eq!(resume_credit_owner(&mut state, 4, now), Err(reason));
+        assert_eq!(state.revocation_reply(4).as_ref(), Some(&reply));
+        assert!(state.connection_seat(4).is_none());
+        assert!(!state.acknowledge_evicted_coins(4, "COOP_COINS_SAVED 4294967297"));
+        state.disconnect(4, now);
+        assert_eq!(join(&mut state, 5, "k2", "i2", "-", now).unwrap_err(), reason);
+        assert_eq!(state.revocation_reply(5).as_ref(), Some(&reply));
+        assert!(state.acknowledge_evicted_coins(5, "COOP_COINS_SAVED 4294967298"));
+        state.disconnect(5, now);
+        assert!(!state.coop_host_kicked_keys.contains("k2"));
+        assert_eq!(join(&mut state, 7, "k2", "i2", "-", now).unwrap_err(), reason);
+        assert!(state.revocation_reply(7).is_none());
+        assert!(state.evicted_coin_credits.is_empty());
+    }
+}
+
+fn rejoined_pair_with_unconfirmed_replay() -> (RoomState, Instant) {
+    let (mut state, now) = waiting_room_rejecting_credit_owner(false);
+    assert_eq!(resume_credit_owner(&mut state, 4, now), Err("FULL"));
+    assert!(state.revocation_reply(4).unwrap().contains("COOP_COINS_CREDIT 4294967298 40"));
+    state.disconnect(4, now); // The terminal may have been saved before the ACK was lost.
+    assert_eq!(command(&mut state, 6, "LEAVE", now), "LEFT\n");
+    resume_credit_owner(&mut state, 5, now).unwrap();
+    for id in [1, 5] {
+        assert_eq!(command(&mut state, id, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut state, 1, "COOP_INVITE 2 5", now), "OK\n");
+    assert_eq!(command(&mut state, 5, "COOP_REPLY 1 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    (state, now)
+}
+
+#[test]
+fn waiting_coin_backpressure_blocks_overtaking_until_retry() {
+    let (mut state, now) = rejoined_pair_with_unconfirmed_replay();
+    let third = "COOP_COINS 5 8589934593 10 SHARED";
+    let fourth = "COOP_COINS 5 8589934594 20 SHARED";
+    for line in [third, fourth, third] {
+        assert_eq!(command(&mut state, 1, line, now), "COOP_COINS_PENDING\n");
+    }
+    let mut total = 0;
+    let mut save = |state: &mut RoomState, batch: u64, amount: u32| {
+        let sync = command(state, 5, "SYNC 0", now);
+        let credits: Vec<_> = sync.lines().filter(|s| s.starts_with("COOP_COINS_CREDIT ")).collect();
+        assert_eq!(credits, [format!("COOP_COINS_CREDIT {batch} {amount}")]);
+        total += amount;
+        assert_eq!(command(state, 5, &format!("COOP_COINS_SAVED {batch}"), now), "OK\n");
+    };
+    save(&mut state, 4294967297, 25);
+    // The replay slot is now free, but the oldest refused transfer still owns it.
+    assert_eq!(command(&mut state, 1, fourth, now), "COOP_COINS_PENDING\n");
+    assert!(state.member(1).last_coin_transfer < 8589934593);
+    for _ in 0..2 {
+        assert_eq!(command(&mut state, 1, third, now), "COOP_COINS_ACCEPTED 8589934593\n");
+        assert_eq!(command(&mut state, 1, fourth, now), "COOP_COINS_ACCEPTED 8589934594\n");
+    }
+    save(&mut state, 4294967298, 40);
+    save(&mut state, 8589934594, 30); // both new, never-delivered credits can coalesce
+    assert_eq!(total, 95);
+    assert!(!command(&mut state, 5, "SYNC 0", now).contains("COOP_COINS_CREDIT"));
+}
+
+#[test]
+fn waiting_coin_lost_receipt_keeps_replayed_second_batch_immutable() {
+    let (mut state, now) = rejoined_pair_with_unconfirmed_replay();
+    let transfer = "COOP_COINS 5 8589934593 10 SHARED";
+    assert_eq!(command(&mut state, 1, transfer, now), "COOP_COINS_PENDING\n");
+    assert!(command(&mut state, 5, "SYNC 0", now).contains("COOP_COINS_CREDIT 4294967297 25"));
+    assert_eq!(command(&mut state, 5, "COOP_COINS_SAVED 4294967297", now), "OK\n");
+    assert_eq!(command(&mut state, 1, transfer, now), "COOP_COINS_ACCEPTED 8589934593\n");
+    assert!(command(&mut state, 5, "SYNC 0", now).contains("COOP_COINS_CREDIT 4294967298 40"));
+    assert_eq!(command(&mut state, 5, "COOP_COINS_SAVED 4294967298", now), "OK\n");
+    assert!(command(&mut state, 5, "SYNC 0", now).contains("COOP_COINS_CREDIT 8589934593 10"));
+}
+
+#[test]
+fn waiting_coin_partial_save_survives_second_timeout() {
+    let (mut state, now) = waiting_room_with_partner_debt(false);
+    resume_credit_owner(&mut state, 4, now).unwrap();
+    assert!(command(&mut state, 4, "SYNC 0", now).contains("COOP_COINS_CREDIT 4294967297 25"));
+    assert_eq!(command(&mut state, 4, "COOP_COINS_SAVED 4294967297", now), "OK\n");
+    state.disconnect(4, now);
+    for sec in [4, 8, 12, 16] {
+        command(&mut state, 1, "PING", now + Duration::from_secs(sec));
+    }
+    let later = now + Duration::from_secs(16);
+    assert_eq!(state.evicted_coin_credits["k2"].credits, [(4294967298, 40)]);
+    resume_credit_owner(&mut state, 5, later).unwrap();
+    let sync = command(&mut state, 5, "SYNC 0", later);
+    assert!(!sync.contains("COOP_COINS_CREDIT 4294967297"));
+    assert!(sync.contains("COOP_COINS_CREDIT 4294967298 40"));
+    assert_eq!(command(&mut state, 5, "COOP_COINS_SAVED 4294967298", later), "OK\n");
+}
+
+#[test]
+fn hosted_finished_host_expires_after_lobby_grace_and_next_game_starts() {
+    let (mut state, now) = room(&["2", "0", "27015", "-", "-"]);
+    state.settings.port = None;
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    start(&mut state, now, &[2]);
+    state.finish(now, 'D');
+    state.disconnect(1, now);
+    let super::Phase::Finished { until, .. } = state.phase else { panic!() };
+    for t in [0, 4, 8, 12, 14] {
+        command(&mut state, 2, "PING", until + Duration::from_secs(t));
+        assert_eq!(state.host_seat(), Some(1));
+    }
+    assert!(matches!(state.phase, super::Phase::Waiting));
+    let expired = until + super::WAITING_RESERVATION;
+    state.tick(expired);
+    assert_eq!(state.host_seat(), Some(2));
+    assert_eq!(command(&mut state, 2, "START", expired), "OK\n");
+    assert!(matches!(state.phase, super::Phase::Loading { .. }));
+}
+
+#[test]
+fn single_offline_limit_precedes_resume_even_without_voters() {
+    for (last, resume) in [(299, 300), (299, 301), (240, 300)] {
+        let (mut state, now) = room(&["2", "0", "27015", "-", "-"]);
+        state.settings.port = None;
+        join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+        start(&mut state, now, &[2]);
+        state.disconnect(1, now);
+        for t in (5..=last).step_by(5) {
+            command(&mut state, 2, "PING", now + Duration::from_secs(t));
+        }
+        let drop_at = now + Duration::from_secs(last);
+        state.disconnect(2, drop_at);
+        state.tick(drop_at);
+        assert!(matches!(state.phase, super::Phase::Playing));
+        let t = now + Duration::from_secs(resume);
+        assert_eq!(state.admit(3, super::RoomAdmission::Resume { key: "host-key", extensions: &[] }, t), Err("SESSION"));
+        state.tick(t);
+        assert!(matches!(state.phase, super::Phase::Waiting));
+        assert!(state.run.is_none() && state.combat.is_none() && state.members.iter().all(Option::is_none));
+    }
+}
+
 #[test]
 fn kick_vote_loading_all_offline_reconnect_does_not_trigger_instant_load_timeout() {
     let (mut state, now) = room(&["2", "0", "27015", "1", "4e", "-", "0"]);
@@ -5068,13 +5307,9 @@ fn kick_vote_evicted_coop_partner_preserves_pending_and_queued_coin_credits() {
     join(&mut state, 3, "k3", "i3", "-", now).unwrap();
     start(&mut state, now, &[3]);
 
-    // Queue BOTH pending_coin_credit and queued_coin_credit on 2P partner.
-    {
-        let partner = state.member_mut(1).partner.as_deref_mut().unwrap();
-        partner.queue_coin_credit(101, 25);
-        partner.queue_coin_credit(102, 40);
-        assert_eq!(partner.pending_coin_credit, Some((101, 25)));
-        assert_eq!(partner.queued_coin_credit, Some((102, 40)));
+    for (batch, amount) in [(4294967297u64, 25), (4294967298, 40)] {
+        let line = format!("COOP_COINS {seat2_id} {batch} {amount} SHARED");
+        assert_eq!(command(&mut state, 1, &line, now), format!("COOP_COINS_ACCEPTED {batch}\n"));
     }
 
     // Seat 1 disconnects; Seat 3 votes Seat 1 out at 30s (allow_spectate=0 -> COOP_HOST_KICKED).
@@ -5087,9 +5322,12 @@ fn kick_vote_evicted_coop_partner_preserves_pending_and_queued_coin_credits() {
     assert_eq!(state.revocation_reason(2), Some("COOP_HOST_KICKED"));
     assert_eq!(
         command(&mut state, 2, "SYNC 0", now + Duration::from_secs(30)),
-        "COOP_COINS_CREDIT 101 25\nCOOP_COINS_CREDIT 102 40\nERR COOP_HOST_KICKED\n"
+        "COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR COOP_HOST_KICKED\n"
     );
-    // Credits are drained once and never re-emitted.
+    assert!(!state.acknowledge_evicted_coins(2, "COOP_COINS_SAVED 4294967297"));
+    assert!(!state.acknowledge_evicted_coins(3, "COOP_COINS_SAVED 4294967298"));
+    assert_eq!(state.evicted_coin_credits(2).len(), 2);
+    assert!(state.acknowledge_evicted_coins(2, "COOP_COINS_SAVED 4294967298"));
     assert_eq!(
         command(&mut state, 2, "SYNC 0", now + Duration::from_secs(31)),
         "ERR COOP_HOST_KICKED\n"

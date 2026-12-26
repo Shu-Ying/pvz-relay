@@ -652,22 +652,21 @@ impl RoomState {
         self.settings.port.ok_or("CLOSED")
     }
 
+    pub(crate) fn revocation_reply(&self, connection: u64) -> Option<String> {
+        let reason = self.revocation_reason(connection)?;
+        let mut out = String::new();
+        for (batch, amount) in self.evicted_coin_credits(connection) {
+            let _ = writeln!(out, "COOP_COINS_CREDIT {batch} {amount}");
+        }
+        out.push_str(&error_reply(reason));
+        Some(out)
+    }
+
     /// Apply a V4 command from an attached connection and encode the reply.
     pub fn command(&mut self, connection: u64, parts: &[&str], now: Instant) -> String {
         self.tick(now);
-        if let Some(reason) = self.revocation_reason(connection) {
-            if reason == "COOP_HOST_KICKED"
-                && let Some(credits) = self.evicted_coin_credits.remove(&connection)
-                && !credits.is_empty()
-            {
-                let mut out = String::new();
-                for (batch, amount) in credits {
-                    let _ = writeln!(out, "COOP_COINS_CREDIT {batch} {amount}");
-                }
-                let _ = writeln!(out, "ERR {reason}");
-                return out;
-            }
-            return error_reply(reason);
+        if let Some(reply) = self.revocation_reply(connection) {
+            return reply;
         }
         let side = self.partner_connection_seat(connection);
         if let Some(seat) = side {

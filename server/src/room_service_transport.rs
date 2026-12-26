@@ -209,6 +209,26 @@ impl Service {
         self.serve_connection(route, token, BufReader::new(socket.stream))
     }
 
+    fn wait_coin_receipt(&self, id: &str, token: u64, input: &mut BufReader<TcpStream>, deadline: Instant) -> io::Result<()> {
+        // Earlier pipelined commands are no longer authorized. Never hold the room lock over I/O.
+        let mut reader = crate::network::deadline_reader(input, deadline);
+        let mut line = String::new();
+        for _ in 0..128 {
+            if Instant::now() >= deadline || !read_frame(&mut reader, &mut line, FRAME_LIMIT)? {
+                break;
+            }
+            let mut current = self.room.lock().unwrap();
+            let Some(room) = current.as_mut().filter(|r| r.state.id == id) else { break };
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if room.state.acknowledge_evicted_coins(token, &line) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn serve_connection(
         &self,
         route: ConnectionRoute,
@@ -234,7 +254,12 @@ impl Service {
             match current.as_mut().filter(|room| {
                 room.state.id == route.room_id && room.state.settings.port == Some(route.tcp_port)
             }) {
-                Some(room) => room.handshake(&route, token, &parts).map(|()| room.state.game_config.clone()),
+                Some(room) => match room.handshake(&route, token, &parts) {
+                    Ok(()) => Ok(Ok(room.state.game_config.clone())),
+                    Err(_) if !room.state.evicted_coin_credits(token).is_empty() =>
+                        Ok(Err(room.state.revocation_reply(token).expect("revoked claim"))),
+                    Err(error) => Err(error),
+                },
                 None => Err("CLOSED"),
             }
         };
@@ -243,6 +268,13 @@ impl Service {
             Err(error) => return connection.get_mut().write_all(error_reply(error).as_bytes()),
         };
         let result = (|| {
+            let config = match config {
+                Ok(config) => config,
+                Err(reply) => {
+                    connection.get_mut().write_all(reply.as_bytes())?;
+                    return self.wait_coin_receipt(&route.room_id, token, &mut connection, Instant::now() + HEARTBEAT);
+                }
+            };
             connection.get_mut().write_all(config.wire().as_bytes())?;
             connection
                 .get_mut()
@@ -261,7 +293,9 @@ impl Service {
                                 room.spectate
                                     .command(&mut room.state, token, route.peer_ip, &parts, now)
                                     .unwrap_or_else(|error| match error {
-                                        "KICKED" | "VOTE_KICKED" | "COOP_HOST_KICKED" | "SPECTATE_DISABLED" | "SESSION" => error_reply(error),
+                                        "COOP_HOST_KICKED" => room.state.revocation_reply(token)
+                                            .unwrap_or_else(|| error_reply(error)),
+                                        "KICKED" | "VOTE_KICKED" | "SPECTATE_DISABLED" | "SESSION" => error_reply(error),
                                         _ => "SPECTATE - 0 0\n".into(),
                                     })
                             } else {
@@ -280,6 +314,9 @@ impl Service {
                     }
                 };
                 connection.get_mut().write_all(response.as_bytes())?;
+                if super::is_live_coin_settlement(&response) {
+                    return self.wait_coin_receipt(&route.room_id, token, &mut connection, Instant::now() + HEARTBEAT);
+                }
                 if matches!(
                     response.as_str(),
                     "LEFT\n" | "CLOSED\n" | "ERR CLOSED\n" | "ERR KICKED\n" | "ERR VOTE_KICKED\n" | "ERR COOP_HOST_KICKED\n" | "ERR SESSION\n" | "ERR SPECTATE_DISABLED\n"
@@ -350,6 +387,191 @@ fn serve_coop_control(mut stream: BufReader<TcpStream>, session: crate::coop::Se
         pending.drain(..consumed);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn lan_coin_receipt_deadline_bounds_slow_partial_frame() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(HEARTBEAT)).unwrap();
+    let mut input = BufReader::new(stream);
+    let service = Service { next_connection: AtomicU64::new(1), room: Mutex::new(None) };
+    sender.write_all(b"COOP_COINS_").unwrap();
+    let writer = thread::spawn(move || {
+        for byte in b"SAVED 4294967298" {
+            thread::sleep(Duration::from_millis(70));
+            if sender.write_all(&[*byte]).is_err() { break; }
+        }
+    });
+    let start = Instant::now();
+    let result = service.wait_coin_receipt("room-id", 1, &mut input, start + Duration::from_millis(280));
+    let elapsed = start.elapsed();
+    drop(input);
+    writer.join().unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!((Duration::from_millis(240)..Duration::from_millis(850)).contains(&elapsed), "{elapsed:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn waiting_coin_client_round_trip() {
+    for (started, reason) in [(false, "FULL"), (true, "STARTED")] {
+        let (mut state, _) = super::tests::waiting_room_rejecting_credit_owner(started);
+        // Expiry is hosted-only. Route the resulting room through the real TCP service.
+        state.settings.port = Some(27015);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let service = Service {
+            next_connection: AtomicU64::new(10),
+            room: Mutex::new(Some(HostedRoom {
+                state, host_secret: "secret".into(), listener: listener.try_clone().unwrap(),
+                discovery: UdpSocket::bind("127.0.0.1:0").unwrap(), spectate: SpectateHub::new(),
+            })),
+        };
+        let client = thread::spawn(move || {
+            // The Windows release test runner links the real game client before this test.
+            #[cfg(windows)]
+            if std::env::var_os("PVZ_RUN_COIN_CLIENT").is_some() {
+                let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../build/windows/RelaySyncV2Tests.exe");
+                let status = std::process::Command::new(exe)
+                    .args(["--coin-settlement", &addr.port().to_string(), reason]).status().unwrap();
+                assert!(status.success(), "{reason}: {status}");
+                return;
+            }
+            let reply = format!("COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR {reason}\n");
+            for saved in [false, true] {
+                let mut socket = TcpStream::connect(addr).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                writeln!(socket, "RESUME {} room-id k2", super::ROOM_HANDSHAKE_VERSION).unwrap();
+                let mut bytes = vec![0; reply.len()];
+                socket.read_exact(&mut bytes).unwrap();
+                assert_eq!(bytes, reply.as_bytes());
+                if saved {
+                    writeln!(socket, "COOP_COINS_SAVED 4294967298").unwrap();
+                }
+            }
+            // No outstanding balance: preserve the ordinary one-line refusal.
+            let mut socket = TcpStream::connect(addr).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            writeln!(socket, "JOIN {} room-id k2 i2 0 5032 - 0", super::ROOM_HANDSHAKE_VERSION).unwrap();
+            let mut plain = String::new();
+            socket.read_to_string(&mut plain).unwrap();
+            assert_eq!(plain, format!("ERR {reason}\n"));
+        });
+        for token in [10, 11, 12] {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let (stream, peer) = loop {
+                match listener.accept() {
+                    Ok(pair) => break pair,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                        thread::sleep(Duration::from_millis(2)),
+                    Err(e) => panic!("{reason} attempt {token}: {e}"),
+                }
+            };
+            service.handle(AcceptedConnection {
+                room_id: "room-id".into(), port: 27015, peer, stream,
+            }, token).unwrap();
+            let guard = service.room.lock().unwrap();
+            let state = &guard.as_ref().unwrap().state;
+            assert!(state.coin_claims.is_empty());
+            if token == 10 {
+                assert_eq!(state.evicted_coin_credits["k2"].credits, [(4294967297, 25), (4294967298, 40)]);
+            } else {
+                assert!(state.evicted_coin_credits.is_empty());
+            }
+        }
+        client.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lan_coin_settlement_first_command_and_offline_resume() {
+    use super::tests::{command, join, room, start};
+    use std::io::BufRead;
+    const TERMINAL: &str = "COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR COOP_HOST_KICKED\n";
+    for first in ["SYNC 0", "PING", "SPECTATE 4 1 1 1", ""] {
+        let (mut state, now) = room(&["3", "0", "27015", "0", "4e", "-", "0"]);
+        state.coop_enabled = true;
+        join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+        join(&mut state, 3, "k3", "i3", "-", now).unwrap();
+        for id in [2, 3] {
+            assert_eq!(command(&mut state, id, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+        }
+        assert_eq!(command(&mut state, 2, "COOP_INVITE 3 3", now), "OK\n");
+        assert_eq!(command(&mut state, 3, "COOP_REPLY 1 2", now), "OK\n");
+        start(&mut state, now, &[2]);
+        state.disconnect(3, now);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = Arc::new(Service {
+            next_connection: AtomicU64::new(10),
+            room: Mutex::new(Some(HostedRoom {
+                state, host_secret: "secret".into(), listener,
+                discovery: UdpSocket::bind("127.0.0.1:0").unwrap(), spectate: SpectateHub::new(),
+            })),
+        });
+        let connect = |token| {
+            let mut socket = TcpStream::connect(addr).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let (stream, peer) = service.room.lock().unwrap().as_ref().unwrap().listener.accept().unwrap();
+            let worker = service.clone();
+            let task = thread::spawn(move || worker.handle(AcceptedConnection {
+                room_id: "room-id".into(), port: 27015, peer, stream,
+            }, token));
+            writeln!(socket, "RESUME {} room-id k3", super::ROOM_HANDSHAKE_VERSION).unwrap();
+            (BufReader::new(socket), task)
+        };
+        let mut live = (!first.is_empty()).then(|| connect(10));
+        if let Some((input, _)) = live.as_mut() {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(input.read_line(&mut line).unwrap() > 0);
+                if line == "JOINED room-id\n" { break }
+            }
+        }
+        {
+            let mut guard = service.room.lock().unwrap();
+            let state = &mut guard.as_mut().unwrap().state;
+            for (batch, amount) in [(4294967297u64, 25), (4294967298, 40)] {
+                let line = format!("COOP_COINS 3 {batch} {amount} SHARED");
+                for _ in 0..2 {
+                    assert_eq!(command(state, 2, &line, now), format!("COOP_COINS_ACCEPTED {batch}\n"));
+                }
+            }
+            state.disconnect(2, now);
+            for sec in [5, 10, 15, 20, 25, 30] {
+                let t = now + Duration::from_secs(sec);
+                command(state, 1, "PING", t);
+                if live.is_some() { command(state, 10, "PING", t); }
+            }
+            let vote = now + Duration::from_secs(30);
+            assert_eq!(command(state, 1, "KICK_VOTE_CAST 1 yes", vote), "OK\n");
+            if live.is_none() { state.return_to_waiting(false, vote); }
+        }
+        let (mut input, task) = live.unwrap_or_else(|| connect(11));
+        if !first.is_empty() { writeln!(input.get_mut(), "{first}").unwrap(); }
+        let mut bytes = vec![0; TERMINAL.len()];
+        input.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, TERMINAL.as_bytes(), "{first}");
+        drop(input); // connection lost before SAVED
+        task.join().unwrap().unwrap();
+        let (mut input, task) = connect(12);
+        input.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, TERMINAL.as_bytes());
+        writeln!(input.get_mut(), "COOP_COINS_SAVED 4294967298").unwrap();
+        task.join().unwrap().unwrap();
+        let guard = service.room.lock().unwrap();
+        let state = &guard.as_ref().unwrap().state;
+        assert!(state.evicted_coin_credits.is_empty());
+        assert!(state.coin_claims.is_empty());
+        assert!(state.partner_connection_seat(12).is_none());
+    }
 }
 
 struct ConnectionRoute {

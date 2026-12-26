@@ -71,6 +71,22 @@ const PROTECT_SUNFLOWER: &str = "protect-sunflower";
 
 pub type RoomError = &'static str;
 
+// A bare refusal remains an ordinary error. A settlement is a complete ordered
+// group of one or two credits, followed by the original admission failure.
+pub(crate) fn is_coin_settlement(text: &str) -> bool {
+    let Some((prefix, reason)) = text.strip_suffix('\n').and_then(|s| s.rsplit_once("\nERR ")) else {
+        return false;
+    };
+    !reason.is_empty() && reason.bytes().all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+        && (1..=2).contains(&prefix.lines().count())
+        && prefix.lines().all(|line| line.starts_with("COOP_COINS_CREDIT "))
+}
+
+// Once joined, ordinary command rejections must never close the control stream.
+pub(crate) fn is_live_coin_settlement(text: &str) -> bool {
+    text.ends_with("\nERR COOP_HOST_KICKED\n") && is_coin_settlement(text)
+}
+
 pub struct RoomSettings {
     capacity: usize,
     difficulty: u8,
@@ -282,8 +298,10 @@ struct Member {
     observer_origin: Option<usize>,
     // Batches use the match number in the high 32 bits. Pairing retires all earlier matches.
     last_coin_transfer: u64,
+    blocked_coin_transfer: Option<u64>,
     pending_coin_credit: Option<(u64, u32)>,
     queued_coin_credit: Option<(u64, u32)>,
+    queued_coin_replay: bool,
     watch_capable: bool,
     coop_capable: bool,
     coop_revision: u8,
@@ -472,15 +490,66 @@ impl RunState {
     }
 }
 
+// A detached balance owns no seat, connection, run state or admission privileges.
+// Only a lobby timeout keeps enough profile data for a key-only RESUME to try JOIN.
+#[derive(Clone)]
+struct LobbyProfile {
+    identity: String,
+    name: String,
+    avatar: u8,
+    sunflower_trophy: u8,
+}
+
+#[derive(Default)]
+struct DetachedCredits {
+    credits: Vec<(u64, u32)>,
+    lobby: Option<LobbyProfile>,
+    // Historical terminal cause for a receipt-only RESUME, never an admission ban.
+    receipt_reason: Option<RoomError>,
+}
+
+type CoinLedger = BTreeMap<String, DetachedCredits>;
+
+fn preserve_unconfirmed_coin_credits(ledger: &mut CoinLedger, member: &mut Member) {
+    if member.pending_coin_credit.is_some() || member.queued_coin_credit.is_some() {
+        let debt = ledger.entry(member.key.clone()).or_default();
+        for credit in [member.pending_coin_credit.take(), member.queued_coin_credit.take()].into_iter().flatten() {
+            if !debt.credits.contains(&credit) {
+                debt.credits.push(credit);
+            }
+        }
+        // A member and a detached balance never own different batches concurrently.
+        debug_assert!(debt.credits.len() <= 2);
+        if member.hosted_resume_until.is_some() && !member.coop_departed {
+            debt.lobby = Some(LobbyProfile {
+                identity: member.identity.clone(),
+                name: member.name.clone(),
+                avatar: member.avatar,
+                sunflower_trophy: member.sunflower_trophy,
+            });
+        }
+    }
+    if let Some(partner) = member.partner.as_deref_mut() {
+        preserve_unconfirmed_coin_credits(ledger, partner);
+    }
+}
+
 impl Member {
     fn pair_with(&mut self, mut partner: Member, match_id: u64) {
         partner.ready = false;
         self.ready = false;
         self.last_coin_transfer = (match_id << 32) | u64::from(u32::MAX);
+        self.blocked_coin_transfer = None;
         self.partner = Some(Box::new(partner));
     }
 
-    fn queue_coin_credit(&mut self, batch: u64, amount: u32) {
+    fn queue_coin_credit(&mut self, batch: u64, amount: u32) -> bool {
+        // A lost terminal ACK may mean BOTH archived batches were already saved.
+        // Keep the second immutable too until SYNC advances it to pending.
+        if self.queued_coin_replay && self.queued_coin_credit.is_some() {
+            return false;
+        }
+        self.queued_coin_replay = false;
         // Never change a batch that the recipient may already have saved.
         if self.pending_coin_credit.is_none() {
             self.pending_coin_credit = Some((batch, amount));
@@ -488,6 +557,7 @@ impl Member {
             let queued = self.queued_coin_credit.map_or(0, |(_, value)| value);
             self.queued_coin_credit = Some((batch, (queued + amount).min(99999)));
         }
+        true
     }
 
     fn online(&self) -> bool {
@@ -585,7 +655,9 @@ pub struct RoomState {
     kicked_connections: BTreeSet<u64>,
     pub(crate) spectate_disabled_connections: BTreeSet<u64>,
     pub(crate) revoked_connections: BTreeMap<u64, RoomError>,
-    evicted_coin_credits: BTreeMap<u64, Vec<(u64, u32)>>,
+    // The resume key owns the debt. A connection only authorizes its receipt.
+    evicted_coin_credits: CoinLedger,
+    coin_claims: BTreeMap<u64, String>,
     vote_kicked_keys: BTreeSet<String>,
     vote_kicked_identities: BTreeSet<String>,
     coop_host_kicked_keys: BTreeSet<String>,
@@ -896,6 +968,7 @@ impl RoomState {
             spectate_disabled_connections: BTreeSet::new(),
             revoked_connections: BTreeMap::new(),
             evicted_coin_credits: BTreeMap::new(),
+            coin_claims: BTreeMap::new(),
             vote_kicked_keys: BTreeSet::new(),
             vote_kicked_identities: BTreeSet::new(),
             coop_host_kicked_keys: BTreeSet::new(),
@@ -942,12 +1015,83 @@ impl RoomState {
     ) -> Result<(), RoomError> {
         self.tick(now);
         self.ensure_open()?;
-        let extensions = match &admission {
+        let (extensions, key) = match &admission {
             RoomAdmission::Host(p) | RoomAdmission::Join { profile: p, .. }
-            | RoomAdmission::Watch { profile: p, .. } => p.extensions,
-            RoomAdmission::Resume { extensions, .. } => *extensions,
+            | RoomAdmission::Watch { profile: p, .. } => (p.extensions, p.key),
+            RoomAdmission::Resume { extensions, key } => (*extensions, *key),
         };
         if extensions.len() > MAX_EXTENSIONS { return Err("INVALID"); }
+        let detached = self.evicted_coin_credits.get(key);
+        // A key-only resume after a lobby timeout can take a NEW ordinary seat.
+        // Never recreate the old host/partner role or skip a ban or a capacity check.
+        let lobby = detached.and_then(|d| d.lobby.clone());
+        let avatar;
+        let password;
+        let admission = if matches!(admission, RoomAdmission::Resume { .. })
+            && self.phase == Phase::Waiting
+            && let Some(ref p) = lobby
+        {
+            avatar = p.avatar.to_string();
+            password = self.settings.password.clone();
+            RoomAdmission::Join {
+                profile: MemberProfile {
+                    key, identity: &p.identity, name_hex: &p.name, avatar: &avatar,
+                    extensions, sunflower_trophy: p.sunflower_trophy,
+                },
+                password_hex: &password,
+            }
+        } else {
+            admission
+        };
+        let has_debt = detached.is_some();
+        let result = if has_debt && self.coop_host_kicked_keys.contains(key) {
+            Err("COOP_HOST_KICKED")
+        } else if has_debt && matches!(admission, RoomAdmission::Resume { .. })
+            && let Some(reason) = detached.and_then(|debt| debt.receipt_reason)
+        {
+            Err(reason)
+        } else if has_debt && self.phase != Phase::Waiting {
+            // Settle before checking extensions for the next run.
+            Err("STARTED")
+        } else {
+            self.try_admission(connection, admission, extensions, now)
+        };
+        if let Err(error) = result {
+            if has_debt {
+                // This connection can only deliver a receipt. It is never a seat or a ban.
+                self.coin_claims.insert(connection, key.to_owned());
+                self.revoked_connections.insert(connection, error);
+            }
+            return Err(error);
+        }
+        self.sync_cache.remove(&connection);
+        let member = if let Some(seat) = self.connection_seat(connection) {
+            self.members[seat - 1].as_mut()
+        } else if let Some(seat) = self.partner_connection_seat(connection) {
+            self.members[seat - 1].as_mut().and_then(|m| m.partner.as_deref_mut())
+        } else if let Some(index) = self.observer_connection(connection) {
+            self.observers[index].as_mut()
+        } else {
+            None
+        }.expect("successful admission has a member");
+        member.extensions = extensions.to_vec();
+        if let Some(debt) = self.evicted_coin_credits.remove(&member.key) {
+            // Transfer ownership, not an acknowledgement. Every later removal re-archives
+            // the unsaved suffix. Invalidate any outstanding receipt-only connections.
+            self.coin_claims.retain(|_, owner| owner != &member.key);
+            debug_assert!(member.pending_coin_credit.is_none() && member.queued_coin_credit.is_none());
+            let mut credits = debt.credits.into_iter();
+            member.pending_coin_credit = credits.next();
+            member.queued_coin_credit = credits.next();
+            member.queued_coin_replay = member.queued_coin_credit.is_some();
+        }
+        self.update_coop(now);
+        Ok(())
+    }
+
+    fn try_admission(
+        &mut self, connection: u64, admission: RoomAdmission<'_>, extensions: &[u64], now: Instant,
+    ) -> Result<(), RoomError> {
         // WATCH may reconnect a former observer who is now a playing partner.
         let observer = match &admission {
             RoomAdmission::Watch { profile, .. } => self.partner_matching(|m| m.key == profile.key).is_none(),
@@ -958,20 +1102,7 @@ impl RoomState {
         if self.run.as_ref().is_some_and(|run| !supports_extensions(extensions, &run.extensions, observer)) {
             return Err("EXTENSIONS");
         }
-        let result = self.attach_member(connection, admission, now);
-        if result.is_ok() {
-            self.sync_cache.remove(&connection);
-            // Rejoining in the lobby may change the next run's intersection.
-            if let Some(seat) = self.connection_seat(connection) {
-                self.member_mut(seat).extensions = extensions.to_vec();
-            } else if let Some(seat) = self.partner_connection_seat(connection) {
-                self.member_mut(seat).partner.as_mut().unwrap().extensions = extensions.to_vec();
-            } else if let Some(index) = self.observer_connection(connection) {
-                self.observers[index].as_mut().unwrap().extensions = extensions.to_vec();
-            }
-        }
-        self.update_coop(now);
-        result
+        self.attach_member(connection, admission, now)
     }
 
     fn ensure_open(&self) -> Result<(), RoomError> {
@@ -1293,6 +1424,7 @@ impl RoomState {
                     return Err("SEAT");
                 }
                 let mut kicked = self.members[target - 1].take().ok_or("SEAT")?;
+                preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut kicked);
                 let partner = kicked.partner.take().map(|member| *member);
                 let expires = self.settings.port.is_none().then(|| now + MATCH_RESERVATION);
                 for member in std::iter::once(kicked).chain(partner) {
@@ -2301,6 +2433,12 @@ impl RoomState {
         }
         self.members.resize_with(settings.capacity, || None);
         let disabling_spectate = self.settings.allow_spectate && !settings.allow_spectate;
+        if self.settings.password != settings.password {
+            // A password change requires an explicit authenticated JOIN, even for a former player.
+            for debt in self.evicted_coin_credits.values_mut() {
+                debt.lobby = None;
+            }
+        }
         self.settings = settings;
         if disabling_spectate {
             self.evict_all_observers();
@@ -2373,7 +2511,6 @@ impl RoomState {
         self.vote_kicked_keys.clear();
         self.vote_kicked_identities.clear();
         self.coop_host_kicked_keys.clear();
-        self.evicted_coin_credits.clear();
         self.kick_vote = None;
         self.all_offline_since = None;
         self.used_mower_rows = 0;
@@ -2684,8 +2821,9 @@ impl RoomState {
         let game_config = self.game_config.clone();
         for (index, slot) in self.members.iter_mut().enumerate() {
             if let Some(member) = slot {
-                if member.partner.as_ref().is_some_and(|partner| partner.coop_departed) {
-                    member.partner = None;
+                member.blocked_coin_transfer = None;
+                if let Some(mut partner) = member.partner.take_if(|p| p.coop_departed) {
+                    preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut partner);
                 }
                 member.loaded = false;
                 member.picked = false;
@@ -2902,16 +3040,25 @@ impl RoomState {
         }
     }
 
-    fn return_to_waiting(&mut self, release_offline: bool, _now: Instant) {
+    fn return_to_waiting(&mut self, release_offline: bool, now: Instant) {
         #[cfg(feature = "online-server")]
-        self.end_stats(_now, "abandon");
+        self.end_stats(now, "abandon");
         for slot in &mut self.members {
             if let Some(member) = slot {
                 if release_offline && !member.host && !member.online() {
+                    preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, member);
                     *slot = None;
                 } else {
-                    if member.partner.as_ref().is_some_and(|partner| partner.coop_departed) {
-                        member.partner = None;
+                    member.blocked_coin_transfer = None;
+                    if let Some(mut partner) = member.partner.take_if(|p| p.coop_departed) {
+                        preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut partner);
+                    }
+                    // A disconnect during the run (including results) has no lobby deadline.
+                    if self.settings.port.is_none() {
+                        if let Some(player) = member.partner.as_deref_mut() {
+                            player.hosted_resume_until = (!player.online()).then_some(now + WAITING_RESERVATION);
+                        }
+                        member.hosted_resume_until = (!member.online()).then_some(now + WAITING_RESERVATION);
                     }
                     member.ready = false;
                     member.loaded = false;
@@ -2962,8 +3109,10 @@ impl RoomState {
         self.vote_kicked_keys.clear();
         self.vote_kicked_identities.clear();
         self.coop_host_kicked_keys.clear();
-        self.evicted_coin_credits.clear();
         self.phase = Phase::Waiting;
+        if self.settings.port.is_none() {
+            self.promote_host();
+        }
     }
 
     fn begin_pending_battle(&mut self, now: Instant) {
@@ -3048,7 +3197,7 @@ impl RoomState {
     }
 
     fn remove_member(&mut self, seat: SeatId, now: Instant) {
-        let member = self.members[seat - 1].take();
+        let mut member = self.members[seat - 1].take();
         // Only removing a primary lawn disqualifies a live run. Keep a completed
         // victory frozen even if somebody leaves the results screen early.
         #[cfg(feature = "online-server")]
@@ -3062,13 +3211,19 @@ impl RoomState {
             run.snow_routes.retain(|&(source, target)| source != seat && target != seat);
             run.snow_transfers.retain(|&(_, source, _), transfer| source != seat && transfer.target != seat);
         }
-        if self.phase == Phase::Waiting && let Some(mut partner) = member.and_then(|member| member.partner) {
+        // A promoted partner moves with its own credits. Only the removed owner is archived.
+        if self.phase == Phase::Waiting && let Some(mut partner) = member.as_mut().and_then(|m| m.partner.take()) {
             if !partner.online() {
                 partner.disconnected_at = Some(now);
-                partner.hosted_resume_until = self.settings.port.is_none().then_some(now + WAITING_RESERVATION);
+                if self.settings.port.is_none() {
+                    partner.hosted_resume_until.get_or_insert(now + WAITING_RESERVATION);
+                }
             }
             partner.observer_origin = None;
             self.members[seat - 1] = Some(*partner);
+        }
+        if let Some(mut removed) = member {
+            preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut removed);
         }
         self.advance_mowers(seat, MAX_MOWER_MASK);
         self.clear_swap_for(seat);
@@ -3518,6 +3673,9 @@ impl RoomState {
             if partner.online() && now >= silence {
                 partner.connection = None;
                 partner.disconnected_at = Some(silence);
+                if self.phase == Phase::Waiting && self.settings.port.is_none() {
+                    partner.hosted_resume_until = Some(silence + WAITING_RESERVATION);
+                }
             }
         }
         self.tick_enemy_hex(now);
@@ -3571,6 +3729,13 @@ impl RoomState {
     fn tick_hosted(&mut self, now: Instant) {
         self.kicked_keys.retain(|_, expires| expires.is_none_or(|until| now < until));
         if self.phase == Phase::Waiting {
+            for member in self.members.iter_mut().flatten() {
+                if let Some(mut partner) = member.partner.take_if(|p| {
+                    p.hosted_resume_until.is_some_and(|deadline| now >= deadline)
+                }) {
+                    preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut partner);
+                }
+            }
             if let Some(host) = self.host_seat()
                 && self
                     .member(host)
@@ -3639,13 +3804,19 @@ impl RoomState {
             self.phase = Phase::Closed;
             return;
         }
+        // Admission ticks before reattach. Even when the last voter just left,
+        // an expired individual reservation must end the match before RESUME.
+        let expired_seats: Vec<_> = self.members.iter().enumerate()
+            .filter_map(|(i, slot)| slot.as_ref()
+                .filter(|m| m.expired(now, SINGLE_OFFLINE_ABORT)).map(|_| i + 1))
+            .collect();
         if online == 0 {
             self.kick_vote = None;
             if let Phase::Loading { last_tick, .. } = &mut self.phase {
                 *last_tick = now;
             }
             let since = *self.all_offline_since.get_or_insert(now);
-            if now >= since + ALL_OFFLINE_ABORT {
+            if !expired_seats.is_empty() || now >= since + ALL_OFFLINE_ABORT {
                 self.all_offline_since = None;
                 #[cfg(feature = "online-server")]
                 self.end_stats(now, "disconnect");
@@ -3665,16 +3836,6 @@ impl RoomState {
         }
         self.all_offline_since = None;
 
-        let expired_seats: Vec<SeatId> = self
-            .members
-            .iter()
-            .enumerate()
-            .filter_map(|(i, slot)| {
-                slot.as_ref()
-                    .is_some_and(|m| m.expired(now, SINGLE_OFFLINE_ABORT))
-                    .then_some(i + 1)
-            })
-            .collect();
         if !expired_seats.is_empty() {
             self.kick_vote = None;
             #[cfg(feature = "online-server")]
@@ -3855,18 +4016,15 @@ impl RoomState {
                 let partner_name = partner.name.clone();
                 self.observers[free_idx] = Some(*partner);
                 self.announce_system(format!("coop_migrated_watch:{seat}:{partner_name}"));
-            } else if !partner.coop_departed {
-                self.coop_host_kicked_keys.insert(partner.key);
+            } else if !partner.coop_departed || partner.pending_coin_credit.is_some() || partner.queued_coin_credit.is_some() {
+                self.coop_host_kicked_keys.insert(partner.key.clone());
+                preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut partner);
+                if let Some(debt) = self.evicted_coin_credits.get_mut(&partner.key) {
+                    debt.receipt_reason = Some("COOP_HOST_KICKED");
+                }
                 if let Some(conn) = partner.connection {
-                    let mut credits = Vec::new();
-                    if let Some(credit) = partner.pending_coin_credit.take() {
-                        credits.push(credit);
-                    }
-                    if let Some(credit) = partner.queued_coin_credit.take() {
-                        credits.push(credit);
-                    }
-                    if !credits.is_empty() {
-                        self.evicted_coin_credits.insert(conn, credits);
+                    if self.evicted_coin_credits.contains_key(&partner.key) {
+                        self.coin_claims.insert(conn, partner.key);
                     }
                     self.revoked_connections.insert(conn, "COOP_HOST_KICKED");
                     self.chat.detach(conn);
@@ -3874,6 +4032,8 @@ impl RoomState {
                 }
             }
         }
+
+        preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut evicted);
 
         #[cfg(feature = "online-server")]
         {
@@ -3895,6 +4055,9 @@ impl RoomState {
         if let Some(run) = &mut self.run {
             run.departed_seat_score_sum = run.departed_seat_score_sum.saturating_add(evicted_score);
             run.stage_participants = remaining_seats.len().max(1);
+            if let Some(boss) = &mut run.boss {
+                boss.on_permanent_eviction(run.stage_participants);
+            }
             run.snow_routes
                 .retain(|&(source, target)| source != seat && target != seat);
             run.snow_transfers
@@ -3962,9 +4125,23 @@ impl RoomState {
         None
     }
 
-    #[cfg(feature = "online-server")]
-    pub(crate) fn take_evicted_coin_credits(&mut self, connection: u64) -> Vec<(u64, u32)> {
-        self.evicted_coin_credits.remove(&connection).unwrap_or_default()
+    pub(crate) fn evicted_coin_credits(&self, connection: u64) -> &[(u64, u32)] {
+        self.coin_claims.get(&connection)
+            .and_then(|key| self.evicted_coin_credits.get(key))
+            .map_or(&[], |debt| debt.credits.as_slice())
+    }
+
+    // Only the last receipt covers the entire ordered transaction. An older
+    // in-flight SAVED from a normal SYNC must not discard the queued credit.
+    pub(crate) fn acknowledge_evicted_coins(&mut self, connection: u64, line: &str) -> bool {
+        let Some(batch) = line.trim_end().strip_prefix("COOP_COINS_SAVED ")
+            .and_then(|s| s.parse::<u64>().ok()) else { return false };
+        if self.evicted_coin_credits(connection).last().map(|c| c.0) != Some(batch) {
+            return false;
+        }
+        let key = &self.coin_claims[&connection];
+        self.evicted_coin_credits.remove(key);
+        true
     }
 
     fn expire_loading(&mut self, now: Instant) {
@@ -4035,12 +4212,15 @@ impl RoomState {
         self.kicked_connections.remove(&connection);
         self.spectate_disabled_connections.remove(&connection);
         self.revoked_connections.remove(&connection);
-        self.evicted_coin_credits.remove(&connection);
+        self.coin_claims.remove(&connection);
         if let Some(seat) = self.connection_seat(connection) {
             self.mark_offline(seat, now);
             self.update_defeat_report(now);
         } else if let Some(seat) = self.partner_connection_seat(connection) {
+            let deadline = (self.phase == Phase::Waiting && self.settings.port.is_none())
+                .then_some(now + WAITING_RESERVATION);
             let partner = self.member_mut(seat).partner.as_deref_mut().expect("partner connection");
+            partner.hosted_resume_until = deadline;
             partner.connection = None;
             partner.disconnected_at = Some(now);
             self.tick_enemy_hex(now);
@@ -4200,7 +4380,8 @@ impl RoomState {
                         partner.coop_departed = true;
                         partner.disconnected_at = Some(now);
                     } else {
-                        self.member_mut(seat).partner = None;
+                        let mut partner = self.member_mut(seat).partner.take().expect("attached partner");
+                        preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut partner);
                     }
                     self.tick_enemy_hex(now);
                     return Ok("LEFT\n".into());
@@ -4253,12 +4434,25 @@ impl RoomState {
             let partner = primary.partner.as_mut().filter(|p| p.id == target).ok_or("COOP_PAIR")?;
             // Shared silver already pays P1 locally. Only exclusive pickups can fall back to P1.
             if batch > primary.last_coin_transfer {
-                if !partner.coop_departed {
-                    partner.queue_coin_credit(batch, amount);
-                } else if !shared {
-                    primary.queue_coin_credit(batch, amount);
+                // A receipt can free the replay slot between pipelined transfers.
+                // Never advance the watermark past a refused batch.
+                if primary.blocked_coin_transfer.is_some_and(|blocked| batch > blocked) {
+                    return Ok("COOP_COINS_PENDING\n".into());
+                }
+                let accepted = if !partner.coop_departed {
+                    partner.queue_coin_credit(batch, amount)
+                } else {
+                    shared || primary.queue_coin_credit(batch, amount)
+                };
+                if !accepted {
+                    // Higher transfers were rejected above, so this is the earliest blocker.
+                    primary.blocked_coin_transfer = Some(batch);
+                    return Ok("COOP_COINS_PENDING\n".into());
                 }
                 primary.last_coin_transfer = batch;
+                if primary.blocked_coin_transfer == Some(batch) {
+                    primary.blocked_coin_transfer = None;
+                }
             }
             return Ok(format!("COOP_COINS_ACCEPTED {batch}\n"));
         }
@@ -4538,8 +4732,10 @@ fn prepare_member(
         partner: None,
         observer_origin: None,
         last_coin_transfer: 0,
+        blocked_coin_transfer: None,
         pending_coin_credit: None,
         queued_coin_credit: None,
+        queued_coin_replay: false,
         watch_capable: false,
         coop_capable: false,
         coop_revision: 0,

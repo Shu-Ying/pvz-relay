@@ -233,7 +233,9 @@ impl Rooms {
             if result.is_ok() && !is_resume {
                 entry.state.apply_identity(connection, identity);
             }
-            if let Err(error) = result {
+            if let Err(error) = result
+                && entry.state.evicted_coin_credits(connection).is_empty()
+            {
                 publish(entry, now);
                 return Err(error);
             }
@@ -311,6 +313,16 @@ impl Membership {
         self.room.lock().unwrap().state.speedrun.enabled
     }
 
+    pub(super) fn settlement_reply(&self) -> Option<String> {
+        // A concurrent join can take ownership of the balance, but the refused
+        // connection still must not receive JOINED.
+        self.room.lock().unwrap().state.revocation_reply(self.connection)
+    }
+
+    pub(super) fn acknowledge_coins(&self, line: &str) -> bool {
+        self.room.lock().unwrap().state.acknowledge_evicted_coins(self.connection, line)
+    }
+
     pub fn config_hash(&self) -> String {
         self.room.lock().unwrap().state.game_config.hash().to_owned()
     }
@@ -383,11 +395,7 @@ impl HostedRoom {
         for connection in detached {
             if let Some(sender) = self.connections.remove(&connection) {
                 let revocation = self.state.revocation_reason(connection).map(|code| {
-                    let coin_credits = if code == "COOP_HOST_KICKED" {
-                        self.state.take_evicted_coin_credits(connection)
-                    } else {
-                        Vec::new()
-                    };
+                    let coin_credits = self.state.evicted_coin_credits(connection).to_vec();
                     Revocation { code, coin_credits }
                 });
                 let _ = sender.send(revocation);

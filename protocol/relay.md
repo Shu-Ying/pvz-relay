@@ -78,6 +78,7 @@
 | 投票快照（随 `SYNC` 下发，位于 `ROOM` 之后） | `KICK_VOTE vote_seq target_seat target_id remaining_ms yes no needed total my_vote [seat:choice...]`。`my_vote` 为 `1`（赞成）、`0`（反对）、`-1`（有表决权但未投）、`-2`（只读：2P/观战/目标自身）；`choice` 为 `1` 或 `0`。`SYNC_OK` 短路通过尾参 `K remaining_ms` 仅刷新倒计时。 |
 | 投票表决（上行） | `KICK_VOTE_CAST vote_seq yes\|no`。仅在线 1P（排除目标）计票，严格过半（`yes > total / 2`）即刻提前通过，数学上无法通过（`yes + undecided <= total / 2`）或到期即刻否决；目标重连立即取消投票。 |
 | 系统广播（一次性事件） | 通过 `CHAT_MSG msg_id 0 system system payload timestamp_ms` 下发并绕过 `SYNC_OK` 短路，`payload` 包括 `kick_vote_pass:<seat>:<name_hex>`、`kick_vote_fail:<seat>:<name_hex>`、`kick_vote_cancel:<seat>:<name_hex>`、`cloud_detached`、`coop_migrated_watch:<seat>:<name_hex>`。 |
+| 合作金币终态结算 | 不能转观战的搭档若有未确认金币，服务端按原成员 key 保留至持久化确认或房间销毁。原连接或凭原 key 的 `RESUME` 收到有序的 `COOP_COINS_CREDIT batch amount`（最多两笔）及末行 `ERR COOP_HOST_KICKED`。领币重连不返回 `JOINED`，不恢复席位。客户端将余额和收据一次原子写盘，成功后仅回送末笔 `COOP_COINS_SAVED batch`，代表整组已落盘。服务端短暂等候该确认后关闭连接，未确认时允许重领，回等待室及开新局不清账。普通同步仍逐笔确认。 |
 | 终态错误码 | 被票出者本局期禁止重连并返回 `ERR VOTE_KICKED`（退回等待室后自动解禁）；其在线 2P 搭档优先无缝迁移至空闲观战席（下发 `WATCH_SELF`），无空位或禁观战时返回 `ERR COOP_HOST_KICKED`。 |
 
 ### 敌方全局词条
@@ -151,7 +152,9 @@
 
 每趟从 1 级、0 经验开始，最高 6 级（第 6 级固定发放彩色海克斯）。每档使用各自的[逐级经验门槛](../docs/rule.md#14-经验与等级体系-xp--leveling)，超出门槛的经验带入下一级。胜利时服务端将当前进度结转为下一关的初始进度。整趟结束回到等待室后，再次开始即从 1 级、0 经验开启新一趟。
 
-6 秒无活动后判定离线。等待室保留座位 15 秒并取消准备。加载阶段最多 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。选卡或战斗的重连期限为各自判定离线后 30 秒。开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。战斗中有人掉线时全队暂停，成员超时则中止本局，房主超时则关闭房间。结束阶段结束后，房间服务按结果推进下一关或返回等待室。返回等待室时释放离线成员座位并重置准备与对局状态。
+6 秒无活动后判定离线。等待室取消离线成员的准备状态并保留座位 15 秒。公网房主超时释放后顺延房主，LAN 房主超时关闭房间。加载阶段仅在全体主战席在线时累计 30 秒，超时退回等待室并为每名成员返回一次 `ERR LOAD_TIMEOUT`，下一次 `SYNC` 获取正常快照。对局中（`L/C/R/P`）主战席掉线时暂停，连续离线 30 秒后发起踢人投票（需其他在线主战席，投票与冷却各 30 秒）。单席连续离线 300 秒或全体主战席同时连续离线 60 秒中止本局。LAN 房主不参与被踢投票，对局及结算中离线满 30 秒关闭房间。
+
+开战前主动退出会取消本局，开战后主动退出只移除该玩家及发往其草坪的待处理投递，已受理的对外投递继续有效。结束阶段按结果推进下一关或返回等待室并重置准备与对局状态。公网回到等待室时为仍离线的成员从此刻起保留座位 15 秒，到期释放并顺延房主，空房进入回收计时。LAN 结算返回等待室时释放离线非房主座位。
 
 当活动对局的 `ROOM` 在小车、等级、经验和支援可达座位字段后附带 `RESULTS` 时，客户端可用 `SYNC RESULTS` 取得结算扩展。它在 `STATE` 前返回 `RESULTCAP epoch accepted_local_damage`。结束阶段额外返回 `RESULTS kind remaining_ms`，其中 `S` 表示普通关通过，`P` 表示失败且等待伤害收尾，`V` 与 `D` 分别表示整趟胜利与失败。`V` 和 `D` 同时下发冻结的 `RESULTROW seat name_hex damage sun cards`。普通关演出 2.5 秒，整趟战报由房间服务统一计时，自动展示 10 秒。
 
@@ -210,7 +213,7 @@
   - `CustomSpriteEntry::flags`：`bits 0..2` 为 `SpriteBossPose / SpriteGround / SpriteAbsoluteFrame`，`bits 3..5` 编码行桶 `0..5` 或 `6 (Top)`，`bit 6` 为 `SpriteRowSorted`，`bit 7` 为 `SpriteHideImp`；
   - `asset_hash`：`0..NUM_REANIMS-1` 为原生骨骼，`0x00010000 + MagnetItemType` 为磁力菇/吸金磁吸附贴图，`0x00020000` 为 1P 玉米炮瞄准准星（`IMAGE_COBCANNON_TARGET`）。
 
-现行生效版本以文首总表为准（公网主协议 `45`、LAN 握手 `"47"`、战斗默认 `RelaySync v2`、合作开场 `10`、合作控制 `1`）。历史普通观战快照载荷 `v37`（原随公网 `40` / LAN `42` 演进，现仅用于 `-legacy-sync-v1` 回退）要求同版本；独立观战与队友互看共用完整帧，旧合作战斗帧版本 `9` 已在战斗期由 `RelaySync v2` 替代。
+现行生效版本以文首总表为准（公网主协议 `46`、LAN 握手 `"48"`、战斗默认 `RelaySync v2`、合作开场 `10`、合作控制 `1`）。历史普通观战快照载荷 `v37`（原随公网 `40` / LAN `42` 演进，现仅用于 `-legacy-sync-v1` 回退）要求同版本；独立观战与队友互看共用完整帧，旧合作战斗帧版本 `9` 已在战斗期由 `RelaySync v2` 替代。
 
 - 原帧以 `0x25` 开始，含版本字节最多 32768 B。仅当压缩流加 4 B 严格小于原帧时使用 `0xA5 | codec_id:u8=1 | raw_len:u16 LE | zlib流`，压缩级别为 Z_BEST_SPEED。解压长度必须等于声明值，内部仍含原帧版本。
 - 固定头音频计数后依次追加小端 `frame_seq:u32` 与 `capture_ms:u32`，分别为从 1 开始的产出序号和采集端单调毫秒低 32 位。LAN 在同一订阅中并行重组最新序号及前一序号，完成后淘汰已交付及更早的分片。
@@ -252,9 +255,9 @@ V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIF
 
 僵尸投递格式为 `ZOMBIE source id kind row body helmet chill [freeze_meter_bp freeze_immune_ticks]`，阳光为 `SUN source id amount`。接收端生成一枚对应点数的阳光，在草坪生成后按来源座位及 ID 去重。新突破会使相关草坪的旧清场报告失效。
 
-## 公网云存档与观战控制（历史演进：自公网 v33 引入，现行公网 `45` / LAN `"47"`）
+## 公网云存档与观战控制（历史演进：自公网 v33 引入，现行公网 `46` / LAN `"48"`）
 
-仅适用于公网 `/game`（该特性自公网 v33 引入；现行公网主协议版本为 `45`，局域网握手版本为 `"47"`）。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
+仅适用于公网 `/game`（该特性自公网 v33 引入；现行公网主协议版本为 `46`，局域网握手版本为 `"48"`）。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
 
 ### WebSocket JSON
 
@@ -287,7 +290,7 @@ schema_version 为 1，存档内部 protocol_version 保持 30。checkpoint.stag
 
 pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑定时密钥和存档码传空指针，槽位传 0。随后仍需通过 pvz_online_peer_send 发送原 CREATE、JOIN 或 RESUME 行及可选 ext= 尾部。密钥仅通过扩展接口传入。pvz_online_loadout_ready 和 pvz_online_cloud_save_retry 返回值仅表示成功入队，实际结果由命令回复和后续 SYNC 确认。
 
-## 公网单段速通（历史演进：自公网 v36 引入，现行公网 `45`）
+## 公网单段速通（历史演进：自公网 v36 引入，现行公网 `46`）
 
 主战棋盘在同一条 WebSocket 上先发 `M match_id STAGE_PLANT_STATS stage_index [seed_type:count ...]`，再发 `CLEAR`。关号从 0 开始，每关最多 128 项，正数次数上限 9999。重复报告覆盖同席同关数据。卡槽种植包含搭档操作，模仿者按目标计数。榜单按累计次数降序、植物编号升序决定主力植物，优先排除经济、辅助和防御植物。模仿者本体不参与回退。
 
@@ -355,9 +358,9 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 }
 ```
 
-## 公网 QQ 头像与热发公告（历史演进：自公网 v34–v38 引入，现行公网 `45` / LAN `"47"`）
+## 公网 QQ 头像与热发公告（历史演进：自公网 v34–v38 引入，现行公网 `46` / LAN `"48"`）
 
-仅适用于公网 `/game` 及 `/avatar/*`。现行局域网握手版本为 `"47"`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；现行公网主协议版本为 `45`（自历史 v38 起 `Request::Create` 与 `HostedListing` 含 `game_mode`，`SYNC` 含 `GAME_MODE 0|1`、`STAGE_SUN <match_id> <sun> <t0> <t1> <t2> <free_rerolls>`、`PERSONAL_CORRUPTIONS`（现行 12 字段定位前缀依次以 `sun_pen supply_shortage global_dr_bp explosive_resist_bp` 结尾后接 `tier:id` 列表）、`SCORE_LEDGER`（过关 5 步账本）与 `AUGMENT ... SLOTS ...`，单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL` 支持 `精打细算` 免费额度不涨价）；战斗同步默认使用 `RelaySync v2`，传统回退观战快照载荷版本维持 `37`。
+仅适用于公网 `/game` 及 `/avatar/*`。现行局域网握手版本为 `"48"`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；现行公网主协议版本为 `46`（自历史 v38 起 `Request::Create` 与 `HostedListing` 含 `game_mode`，`SYNC` 含 `GAME_MODE 0|1`、`STAGE_SUN <match_id> <sun> <t0> <t1> <t2> <free_rerolls>`、`PERSONAL_CORRUPTIONS`（现行 12 字段定位前缀依次以 `sun_pen supply_shortage global_dr_bp explosive_resist_bp` 结尾后接 `tier:id` 列表）、`SCORE_LEDGER`（过关 5 步账本）与 `AUGMENT ... SLOTS ...`，单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL` 支持 `精打细算` 免费额度不涨价）；战斗同步默认使用 `RelaySync v2`，传统回退观战快照载荷版本维持 `37`。
 
 - **健康检查**。公网 v36 的 `GET /health` 返回 `cloud_save_enabled`、`profile_sync_enabled`、`qq_avatar_enabled` 和 `speedrun_leaderboard_enabled`。客户端健康检查操作码 `4` 在延迟、版本、口令、观战之后依次返回这四个 0/1 能力位，缺失的能力默认关闭。操作码 `0` 不变。
 - **服务端配置**（优先使用 `deploy/pvz-relay-server.yaml`，兼容旧版 `deploy/pvz-relay-server.json`，与环境变量配合时环境变量优先）：
@@ -377,7 +380,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 
 基础协商成功后可发 `COOP_CAP 1 2 1`，响应 `COOP_CAPABLE 1 2 1` 表示支持能力位 0。2P 在控制通道 PartnerStarTableSync 额外声明 `glove-slot`。仅双方支持时，1P 的私有 DualHudState 扩展位 7 表示拥有独立手套槽，紧跟扩展字节写入 u16 小端剩余冷却（0–10000，每秒 100 ticks）。旧端仅用位 5 表示就绪，公开观战帧不带手套状态。光标工具编号和操作权限不变。
 
-## 计分模式（Score Mode）扩展（历史演进：自公网 v38 / LAN v40 引入，现行公网 `45` / LAN `"47"`）
+## 计分模式（Score Mode）扩展（历史演进：自公网 v38 / LAN v40 引入，现行公网 `46` / LAN `"48"`）
 
 - **四步准备流转（`Phase::Prep` = `'R'`）**：计分模式全员在 `Choosing ('C')` 完成 `PICK` 后单向进入 `Prep ('R')`（不可再 `UNPICK`）。客户端发 `PREP_READY match_id` / `PREP_UNREADY match_id` 切换布防就绪；`SYNC` 下发 `PREP match_id ready_count total_count self_ready ready_mask`。全员就绪后进入 `Playing ('P')` 并开始纯战斗计时。
 - **选卡与四幕经济闭环**：P1 开局 `800` 阳光（`allowStageMutators: false` 时跳过全部 12 项关卡变体，5 选 4 不重复标准地形，P1–P3 剔除蹦极），`P1=300/8波`、`P2=440/10波`、`P3=600/12波` 严格等价值守恒；单槽刷新在持有 `score_frugal_reroll`（`free_reroll_charges > 0`）时消耗 `1` 次免费额度、扣 `0` 金币 `0` 阳光且不推进刷新档位。
@@ -386,7 +389,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 - **P4 限时 150 秒混合无限尸潮**：`SYNC` 下发 `ENDLESS match_id seed_u64 remaining_ms`，双端以确定性 `SplitMix64(seed, batch_seq)` 同步批次生成；客户端每次本地触发新批上报 `M match_id ENDLESS_BATCH batch_seq`（回复 `OK`），服务端按暂停感知倒计时归零结单。
 - **统计隔离与双模式排行榜上报**：`stats.db` 的计分模式局写入 `mode = "score_roguelike"`，查询接口默认聚合竞速模式并支持 `?mode=race|score|all`。`/internal/pvz/speedrun/submit` 顶层扩展 `mode`（`"race"|"score"`）、`result`（`"victory"|"defeat"`）、`reached_stage`、`normalized_rank_score`、`raw_team_total_score`、`team_public_score`、`stages`，各 `participants[]` 增加 `seat_score` 与 `personal_corruptions`；计分模式破防团灭延后至 `DefeatPending -> Terminal` 冻结并正常上榜。
 
-## 全队契约（历史演进：自公网 v39 / LAN v41 引入，现行公网 `45` / LAN `"47"`）
+## 全队契约（历史演进：自公网 v39 / LAN v41 引入，现行公网 `46` / LAN `"48"`）
 
 本版要求同版本握手。战斗同步默认使用 `RelaySync v2`（传统回退观战快照仍为 v37，单帧上限 32,768 B）。
 

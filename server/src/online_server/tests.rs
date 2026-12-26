@@ -11,7 +11,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 
 use crate::room_service::{MemberProfile, RoomAdmission, RoomSettings};
 
-use super::{config::Settings, protocol::VERSION, rooms::Rooms};
+use super::{config::Settings, protocol::VERSION, rooms::{Membership, Rooms}};
 
 #[test]
 fn hosted_room_default_and_deployment_capacity() {
@@ -51,6 +51,40 @@ fn hosted_room_default_and_deployment_capacity() {
     assert!(matches!(rooms.create(202, settings(), host, now), Err("SERVER_FULL")));
     assert_eq!(rooms.list().len(), 201);
     assert!(extra.1.command(&["SYNC", "0"], now).contains("ROOM W "));
+}
+
+#[test]
+fn finished_disconnects_release_hosted_capacity_after_lobby_and_empty_ttl() {
+    let now = Instant::now();
+    let rooms = Rooms::new(1, Duration::from_secs(1));
+    let settings = || RoomSettings::hosted(2, 0, "4e", "-").unwrap();
+    let profile = MemberProfile { key: "k1", identity: "i1", name_hex: "41", avatar: "0",
+        extensions: &[], sunflower_trophy: 0 };
+    let (id, a) = rooms.create(1, settings(), profile, now).unwrap();
+    let b = rooms.attach(&id, 2, RoomAdmission::Join {
+        profile: MemberProfile { key: "k2", identity: "i2", ..profile }, password_hex: "-",
+    }, now).unwrap();
+    assert_eq!(b.command(&["READY", "1"], now), "OK\n");
+    assert_eq!(a.command(&["START"], now), "OK\n");
+    for p in [&a, &b] { assert_eq!(p.command(&["LOAD", "1"], now), "OK\n"); }
+    let snapshot = a.command(&["SYNC"], now);
+    let tier = snapshot.lines().find(|l| l.starts_with("AUGMENT ")).unwrap().split_whitespace().nth(4).unwrap();
+    for p in [&a, &b] {
+        assert_eq!(p.command(&["AUGMENT", "1", "1", tier, "1", "0", "3", "-"], now), "OK\n");
+        assert_eq!(p.command(&["PICK", "1"], now), "OK\n");
+    }
+    let breach = "M 1 BREACH 1 4 0 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+    assert_eq!(b.command(&breach.split_whitespace().collect::<Vec<_>>(), now), "BREACHED 1\n");
+    assert!(a.command(&["SYNC"], now).contains("ROOM F 1 "));
+    drop((a, b));
+    // Include both the defeat animation and the final results display.
+    let lobby = now + Duration::from_secs(30);
+    rooms.sweep(lobby);
+    rooms.sweep(lobby + Duration::from_secs(15));
+    assert!(matches!(rooms.create(3, settings(), profile, lobby + Duration::from_secs(15)), Err("SERVER_FULL")));
+    let expired = lobby + Duration::from_secs(16);
+    rooms.sweep(expired);
+    assert!(rooms.create(4, settings(), profile, expired).is_ok());
 }
 
 #[test]
@@ -1218,10 +1252,7 @@ async fn observer_waiting_room_full_lifecycle_sync_wake_and_v2_frames() {
     service.abort();
 }
 
-#[test]
-fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocation() {
-    let rooms = Rooms::new(16, Duration::from_secs(30));
-    let now = Instant::now();
+fn online_coin_match(rooms: &Rooms, now: Instant) -> (String, Membership, Membership, Membership, String) {
     let settings = RoomSettings::hosted_with_spectate(2, 0, false, "4e", "-").unwrap();
     let p1 = MemberProfile {
         extensions: &[],
@@ -1247,9 +1278,10 @@ fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocati
         name_hex: "5033",
         sunflower_trophy: 0,
     };
-    let (room_id, m1) = rooms.create(1, settings, p1, now).unwrap();
-    let mut m2 = rooms
-        .attach(&room_id, 2, RoomAdmission::Join { profile: p2, password_hex: "-" }, now)
+    // Keep fixture connection IDs separate from the subsequently started /game server.
+    let (room_id, m1) = rooms.create(101, settings, p1, now).unwrap();
+    let m2 = rooms
+        .attach(&room_id, 102, RoomAdmission::Join { profile: p2, password_hex: "-" }, now)
         .unwrap();
     assert_eq!(m1.command(&["COOP_CAP", "1", "2"], now), "COOP_CAPABLE 1 2\n");
     assert_eq!(m2.command(&["COOP_CAP", "1", "2"], now), "COOP_CAPABLE 1 2\n");
@@ -1275,7 +1307,7 @@ fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocati
     assert_eq!(m1.command(&["COOP_INVITE", "2", &seat2_id], now), "OK\n");
     assert_eq!(m2.command(&["COOP_REPLY", "1", &seat1_id], now), "OK\n");
     let m3 = rooms
-        .attach(&room_id, 3, RoomAdmission::Join { profile: p3, password_hex: "-" }, now)
+        .attach(&room_id, 103, RoomAdmission::Join { profile: p3, password_hex: "-" }, now)
         .unwrap();
     assert_eq!(m3.command(&["COOP_CAP", "1", "2"], now), "COOP_CAPABLE 1 2\n");
     assert_eq!(m3.command(&["READY", "1"], now), "OK\n");
@@ -1296,6 +1328,62 @@ fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocati
     assert_eq!(m1.command(&["PICK", "1"], now), "OK\n");
     assert_eq!(m3.command(&["PICK", "1"], now), "OK\n");
 
+    (room_id, m1, m2, m3, seat2_id)
+}
+
+#[tokio::test]
+async fn online_waiting_coin_timeout_retries_before_real_refusal() {
+    for reason in ["FULL", "STARTED"] {
+        let rooms = std::sync::Arc::new(Rooms::new(16, Duration::from_secs(30)));
+        let now = Instant::now();
+        let (room_id, host, partner, guest, target) = online_coin_match(&rooms, now);
+        drop(partner);
+        for (batch, amount) in [("4294967297", "25"), ("4294967298", "40")] {
+            assert_eq!(host.command(&["COOP_COINS", &target, batch, amount, "SHARED"], now),
+                format!("COOP_COINS_ACCEPTED {batch}\n"));
+        }
+        let breach = "M 1 BREACH 1 4 0 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+        assert_eq!(guest.command(&breach.split_ascii_whitespace().collect::<Vec<_>>(), now), "BREACHED 1\n");
+        let mut at = now;
+        for _ in 0..20 {
+            at += Duration::from_secs(4);
+            guest.command(&["PING"], at);
+            if host.command(&["SYNC", "0"], at).contains("ROOM W ") { break; }
+        }
+        for _ in 0..4 {
+            at += Duration::from_secs(4);
+            guest.command(&["PING"], at);
+            host.command(&["PING"], at);
+        }
+        if reason == "STARTED" {
+            assert_eq!(guest.command(&["LEAVE"], at), "LEFT\n");
+            assert_eq!(host.command(&["START"], at), "OK\n");
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/game", listener.local_addr().unwrap());
+        let settings = Settings::parse(br#"{"server_password":"server-secret"}"#).unwrap();
+        let service = tokio::spawn(super::serve_with_rooms(listener, settings, rooms.clone()));
+        for saved in [false, true] {
+            let mut peer = Peer::authenticated(&url).await;
+            let reply = peer.request(json!({"type":"resume", "room_id":room_id, "resume_token":"k2"})).await;
+            assert_eq!(reply, json!({"type":"command", "text":format!(
+                "COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR {reason}\n")}));
+            if saved {
+                let ack = json!({"type":"command", "line":"COOP_COINS_SAVED 4294967298"});
+                peer.0.send(Message::Text(ack.to_string().into())).await.unwrap();
+                assert!(matches!(timeout(Duration::from_secs(2), peer.0.next()).await.unwrap(), Some(Ok(Message::Close(_)))));
+            }
+        }
+        assert!(rooms.attach(&room_id, 110, RoomAdmission::Resume { key: "k2", extensions: &[] }, at).is_err());
+        service.abort();
+    }
+}
+
+#[tokio::test]
+async fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocation() {
+    let rooms = std::sync::Arc::new(Rooms::new(16, Duration::from_secs(30)));
+    let now = Instant::now();
+    let (room_id, m1, mut m2, m3, seat2_id) = online_coin_match(&rooms, now);
     // Seat 1 sends two COOP_COINS transfers to 2P (creating both pending_coin_credit and queued_coin_credit).
     let b1 = (1u64 << 32) | 1;
     let b2 = (1u64 << 32) | 2;
@@ -1322,6 +1410,29 @@ fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocati
         .expect("revocation payload");
     assert_eq!(rev.code, "COOP_HOST_KICKED");
     assert_eq!(rev.coin_credits, vec![(b1, 25), (b2, 40)]);
+    drop(m2);
+    let claim = rooms.attach(&room_id, 4, RoomAdmission::Resume { key: "k2", extensions: &[] }, t_vote).unwrap();
+    assert_eq!(claim.settlement_reply().unwrap(),
+        format!("COOP_COINS_CREDIT {b1} 25\nCOOP_COINS_CREDIT {b2} 40\nERR COOP_HOST_KICKED\n"));
+    assert!(!claim.acknowledge_coins(&format!("COOP_COINS_SAVED {b1}")));
+    drop(claim);
+
+    // Exercise the actual authenticated /game admission, terminal write and
+    // receipt-only read. No JOINED, seat allocation or config fetch on replay.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/game", listener.local_addr().unwrap());
+    let settings = Settings::parse(br#"{"server_password":"server-secret"}"#).unwrap();
+    let service = tokio::spawn(super::serve_with_rooms(listener, settings, rooms.clone()));
+    let mut peer = Peer::authenticated(&url).await;
+    let reply = peer.request(json!({"type":"resume", "room_id":room_id, "resume_token":"k2"})).await;
+    assert_eq!(reply, json!({"type":"command", "text":format!(
+        "COOP_COINS_CREDIT {b1} 25\nCOOP_COINS_CREDIT {b2} 40\nERR COOP_HOST_KICKED\n")}));
+    let ack = json!({"type":"command", "line":format!("COOP_COINS_SAVED {b2}")});
+    peer.0.send(Message::Text(ack.to_string().into())).await.unwrap();
+    assert!(matches!(timeout(Duration::from_secs(2), peer.0.next()).await.unwrap(), Some(Ok(Message::Close(_)))));
+    service.abort();
+    assert!(matches!(rooms.attach(&room_id, 5, RoomAdmission::Resume { key: "k2", extensions: &[] }, t_vote),
+        Err("COOP_HOST_KICKED")));
 }
 
 #[path = "config_tests.rs"]

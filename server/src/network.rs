@@ -2,7 +2,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddrV4, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::room::{MatchStatus, Room, SeatId};
 use crate::room_wire::{CombatWire, append_deliveries, combat_command};
@@ -54,6 +54,32 @@ pub fn serve(listener: TcpListener, seats: usize) -> io::Result<()> {
         });
     }
     Ok(())
+}
+
+// Keep the existing buffered bytes (including pipelined commands). Each
+// blocking read gets only the time remaining for the whole receipt exchange.
+pub(crate) fn deadline_reader(
+    input: &mut BufReader<TcpStream>,
+    deadline: Instant,
+) -> impl BufRead + '_ {
+    struct TimedInput<'a> {
+        input: &'a mut BufReader<TcpStream>,
+        deadline: Instant,
+    }
+    impl Read for TimedInput<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.input.get_ref().set_read_timeout(Some(remaining))?;
+            match self.input.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(io::ErrorKind::TimedOut.into()),
+                result => result,
+            }
+        }
+    }
+    BufReader::new(TimedInput { input, deadline })
 }
 
 pub fn read_frame(reader: &mut impl BufRead, line: &mut String, limit: usize) -> io::Result<bool> {

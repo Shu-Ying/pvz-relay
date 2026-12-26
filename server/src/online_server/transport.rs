@@ -494,7 +494,7 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             biased;
             revocation = wait_for_revocation(&mut membership) => {
                 if let Some(rev) = revocation {
-                    if rev.code == "COOP_HOST_KICKED" && !rev.coin_credits.is_empty() {
+                    if !rev.coin_credits.is_empty() {
                         let mut text = String::new();
                         for (batch, amount) in rev.coin_credits {
                             let _ = std::fmt::Write::write_fmt(
@@ -506,7 +506,9 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
                             &mut text,
                             format_args!("ERR {}\n", rev.code),
                         );
-                        let _ = write_reply(ws, Reply::Command { text }).await;
+                        if write_reply(ws, Reply::Command { text }).await.is_ok() {
+                            wait_coin_receipt(ws, &membership).await;
+                        }
                     } else {
                         let _ = write_reply(ws, Reply::Error { code: rev.code }).await;
                     }
@@ -538,6 +540,11 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             let _ = write_reply(ws, Reply::Error { code: "RATE_LIMIT" }).await;
             break;
         }
+        let is_settlement = if membership.is_none() {
+            crate::room_service::is_coin_settlement
+        } else {
+            crate::room_service::is_live_coin_settlement
+        };
         let reply = match frame {
             Message::Text(text) => match serde_json::from_str::<Request>(&text) {
                 Ok(mut request) => {
@@ -570,13 +577,38 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         if updates && matches!(&reply, Ok(Reply::Joined { .. })) {
             tick.reset_immediately();
         }
+        let settling = matches!(&reply, Ok(Reply::Command { text })
+            if is_settlement(text));
         if write_reply(ws, reply.unwrap_or_else(|code| Reply::Error { code }))
             .await
             .is_err()
         {
             break;
         }
+        if settling {
+            wait_coin_receipt(ws, &membership).await;
+            break;
+        }
     }
+}
+
+// A revoked socket may only finish the durable receipt. Ignore stale pipelined
+// commands, bound the drain, and retain the ledger if the socket disappears.
+async fn wait_coin_receipt<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>, membership: &Option<Membership>,
+) {
+    let Some(member) = membership else { return };
+    let _ = timeout(WRITE_TIMEOUT, async {
+        for _ in 0..128 {
+            let Some(Ok(frame)) = ws.next().await else { break };
+            if let Message::Text(text) = frame
+                && let Ok(Request::Command { line, .. }) = serde_json::from_str(&text)
+                && member.acknowledge_coins(&line)
+            {
+                break;
+            }
+        }
+    }).await;
 }
 
 async fn wait_for_revocation(membership: &mut Option<Membership>) -> Option<super::rooms::Revocation> {
@@ -811,6 +843,10 @@ async fn dispatch(
             (room_id, resume_token, member)
         }
     };
+    if let Some(text) = member.settlement_reply() {
+        *membership = Some(member);
+        return Ok(Reply::Command { text });
+    }
     let config_hash = member.config_hash();
     *membership = Some(member);
     Ok(Reply::Joined {

@@ -63,6 +63,7 @@ impl RoomState {
                 member.disconnected_at = Some(silence);
             }
             if member.expired(now, WAITING_RESERVATION) {
+                preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, member);
                 *slot = None;
             }
         }
@@ -204,6 +205,7 @@ impl RoomState {
             }
             ["PING"] => return Ok("PONG\n".into()),
             ["LEAVE"] => {
+                preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, observer);
                 self.observers[index] = None;
                 return Ok("LEFT\n".into());
             }
@@ -318,7 +320,8 @@ impl RoomState {
 
     pub(super) fn evict_all_observers(&mut self) {
         for slot in &mut self.observers {
-            let Some(observer) = slot.take() else { continue };
+            let Some(mut observer) = slot.take() else { continue };
+            preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut observer);
             let id = observer.id;
             self.coop_invites
                 .retain(|from, to| *from != id && *to != id);

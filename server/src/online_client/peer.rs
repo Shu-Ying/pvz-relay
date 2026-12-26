@@ -16,6 +16,7 @@ use tokio::{
 
 
 use crate::game_config::GameConfig;
+use crate::room_service::{is_coin_settlement, is_live_coin_settlement};
 
 use super::game_config::Cache;
 use super::net::{
@@ -42,12 +43,13 @@ struct Buffers {
     commands: VecDeque<u8>,
     replies: VecDeque<u8>,
     closed: bool,
+    settling: bool,
     create_started: bool,
 }
 
 impl Buffers {
     fn command_capacity(&self) -> usize {
-        if self.closed {
+        if self.closed || self.settling {
             0
         } else {
             COMMAND_CAPACITY - self.commands.len()
@@ -73,6 +75,14 @@ struct Connection {
 impl Connection {
     fn push_reply(&self, text: &str) -> Result<(), Code> {
         self.buffers.lock().unwrap().push_reply(text)
+    }
+
+    fn begin_settlement(&self, text: &str) -> Result<(), Code> {
+        let mut buffers = self.buffers.lock().unwrap();
+        buffers.push_reply(text)?;
+        buffers.settling = true;
+        buffers.commands.clear();
+        Ok(())
     }
 
     fn finish(&self, error: Option<Code>) {
@@ -362,6 +372,10 @@ async fn admit(
             connection.push_reply(&format!("{}JOINED {room_id} {resume_token}\n", config.wire()))?;
             Ok(true)
         }
+        Reply::Command { text } if expected_token.is_some() && is_coin_settlement(&text) => {
+            settle_coins(connection, ws, &text).await?;
+            Ok(false)
+        }
         Reply::Error { code } => {
             connection.push_reply(&error_line(&code))?;
             Ok(false)
@@ -507,6 +521,17 @@ enum PendingReply {
     SpectateTicket(oneshot::Sender<Result<String, Code>>),
 }
 
+// Publish the whole terminal record and the drain flag under the same lock.
+// The only allowed outgoing command now is a durable receipt from the game.
+async fn settle_coins(connection: &Connection, ws: &mut ServerSocket, text: &str) -> Result<(), Code> {
+    connection.begin_settlement(text)?;
+    let _ = timeout(COMMAND_TIMEOUT, async {
+        let line = connection.next_command(MAX_COMMAND).await?;
+        send(ws, Request::Command { line: &line, use_qq_avatar: false, avatar_save_key: None }).await
+    }).await;
+    Ok(())
+}
+
 async fn serve_commands(
     connection: &Connection,
     ws: &mut ServerSocket,
@@ -533,13 +558,9 @@ async fn serve_commands(
                 }
                 let Some(text) = read_frame(ws, frame).await? else { continue; };
                 if let Ok(Reply::Command { text: cmd_text }) = parse_reply(&text)
-                    && cmd_text.ends_with("\nERR COOP_HOST_KICKED\n")
-                    && cmd_text
-                        .lines()
-                        .all(|l| l.starts_with("COOP_COINS_CREDIT ") || l == "ERR COOP_HOST_KICKED")
+                    && is_live_coin_settlement(&cmd_text)
                 {
-                    connection.push_reply(&cmd_text)?;
-                    return Ok(());
+                    return settle_coins(connection, ws, &cmd_text).await;
                 }
                 if replies.is_empty() {
                     if let Ok(Reply::Error { code }) = parse_reply(&text) {
@@ -753,13 +774,63 @@ pub unsafe extern "C" fn pvz_online_peer_send(
     }
     {
         let mut buffers = peer.connection.buffers.lock().unwrap();
-        if len > buffers.command_capacity() {
+        if buffers.settling {
+            if buffers.closed || !buffers.commands.is_empty()
+                || !input.strip_prefix(b"COOP_COINS_SAVED ").is_some_and(|rest| {
+                    rest.len() > 1 && rest[..rest.len() - 1].iter().all(u8::is_ascii_digit)
+                })
+            {
+                return false;
+            }
+        } else if len > buffers.command_capacity() {
             return false;
         }
         buffers.commands.extend(input);
     }
     peer.connection.command_available.notify_one();
     true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pvz_online_peer_drain_state(peer: *const Peer) -> u8 {
+    let Some(peer) = (unsafe { peer.as_ref() }) else { return 0 };
+    let buffers = peer.connection.buffers.lock().unwrap();
+    if buffers.settling || (buffers.closed && !buffers.replies.is_empty()) {
+        if buffers.replies.is_empty() { 1 } else { 2 }
+    } else {
+        0
+    }
+}
+
+// Linked only by the Windows regression harness. Reuse the production queue,
+// terminal transition, close path and FFI reader without opening a live server.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn pvz_online_peer_coin_replay(split: usize, scenario: u8) -> *mut Peer {
+    let reason = match scenario {
+        0 => "COOP_HOST_KICKED",
+        1 => "FULL",
+        2 => "STARTED",
+        _ => return ptr::null_mut(),
+    };
+    let text = format!("COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR {reason}\n");
+    if split != usize::MAX && split > text.len() {
+        return ptr::null_mut();
+    }
+    let connection = Arc::new(Connection::default());
+    let padding = if split == usize::MAX { 0 } else { 8192 - split };
+    // Status frames are legal both before JOINED and during a match. Two
+    // adjacent lengths place the terminal at every requested byte offset.
+    let status = "PVZ 1 1 0 - 0\n";
+    let longer = padding % status.len();
+    let prefix = status.repeat(padding / status.len() - longer)
+        + &"PVZ 10 1 0 - 0\n".repeat(longer);
+    debug_assert_eq!(prefix.len(), padding);
+    if connection.push_reply(&prefix).is_err() || connection.begin_settlement(&text).is_err() {
+        return ptr::null_mut();
+    }
+    connection.finish(None);
+    Box::into_raw(Box::new(Peer { connection, task: None }))
 }
 
 #[unsafe(no_mangle)]
@@ -773,6 +844,108 @@ pub unsafe extern "C" fn pvz_online_peer_capacity(peer: *mut Peer) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn live_coin_role_errors_keep_websocket_open() {
+        use futures_util::SinkExt;
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = Endpoint::manual(url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap());
+        let mut peer = Peer { connection: Arc::new(Connection::default()), task: None };
+        let connection = peer.connection.clone();
+        let replies = [
+            "COOP_COINS_CREDIT 4294967297 25\nERR COOP_ROLE\n",
+            "COOP_COINS_CREDIT 4294967298 40\nERR WATCH_ROLE\n",
+            "PONG\n", "LEFT\n",
+        ];
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut game = accept_async(socket).await.unwrap();
+            for text in replies {
+                let _request = game.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply = serde_json::json!({"type":"command", "text":text});
+                game.send(Message::Text(reply.to_string().into())).await.unwrap();
+            }
+        };
+        let client = async {
+            let mut game = super::super::net::open_websocket(&address, "/game", 4096).await.unwrap();
+            let (_tx, mut rx) = mpsc::channel(1);
+            serve_commands(&connection, &mut game, &mut rx, &address, true).await.unwrap();
+        };
+        let consumer = async {
+            for (line, reply) in ["COOP_COINS_DRAIN\n", "COOP_COINS_DRAIN\n", "PING\n", "LEAVE\n"].into_iter().zip(replies) {
+                assert!(unsafe { pvz_online_peer_send(&mut peer, line.as_ptr(), line.len()) });
+                let mut data = vec![0; reply.len()];
+                loop {
+                    assert_eq!(unsafe { pvz_online_peer_drain_state(&peer) }, 0);
+                    let n = unsafe { pvz_online_peer_poll(&mut peer, data.as_mut_ptr(), data.len()) };
+                    if n != 0 {
+                        assert_eq!(n, reply.len() as isize);
+                        assert_eq!(data, reply.as_bytes());
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        timeout(Duration::from_secs(8), async { tokio::join!(server, client, consumer) }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn coin_terminal_websocket_resume_and_live_ack() {
+        use futures_util::SinkExt;
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        for (resume, reason) in [(false, "COOP_HOST_KICKED"), (true, "COOP_HOST_KICKED"), (true, "FULL"), (true, "STARTED")] {
+            let text = format!("COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR {reason}\n");
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = Endpoint::manual(url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap());
+            let mut peer = Peer { connection: Arc::new(Connection::default()), task: None };
+            let connection = peer.connection.clone();
+            let server = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut game = accept_async(socket).await.unwrap();
+                if resume {
+                    let req = game.next().await.unwrap().unwrap().into_text().unwrap();
+                    assert_eq!(serde_json::from_str::<serde_json::Value>(&req).unwrap()["type"], "resume");
+                }
+                let reply = serde_json::json!({"type":"command", "text":text});
+                game.send(Message::Text(reply.to_string().into())).await.unwrap();
+                let msg = game.next().await.unwrap().unwrap().into_text().unwrap();
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&msg).unwrap(),
+                    serde_json::json!({"type":"command", "line":"COOP_COINS_SAVED 4294967298"}));
+            };
+            let client = async {
+                let mut game = super::super::net::open_websocket(&address, "/game", 4096).await.unwrap();
+                if resume {
+                    let cache = Cache::new(None, &address);
+                    let hello = format!("RESUME {} room token", crate::room_service::ROOM_HANDSHAKE_VERSION);
+                    assert!(!admit(&connection, &mut game, &hello, true, &address, &cache, Default::default()).await.unwrap());
+                } else {
+                    let (_tx, mut rx) = mpsc::channel(1);
+                    serve_commands(&connection, &mut game, &mut rx, &address, true).await.unwrap();
+                }
+            };
+            let consumer = async {
+                while unsafe { pvz_online_peer_drain_state(&peer) } != 2 {
+                    tokio::task::yield_now().await;
+                }
+                let mut data = vec![0; text.len()];
+                let ack = b"COOP_COINS_SAVED 4294967298\n";
+                unsafe {
+                    assert!(!pvz_online_peer_send(&mut peer, b"PING\n".as_ptr(), 5));
+                    assert_eq!(pvz_online_peer_poll(&mut peer, data.as_mut_ptr(), data.len()), text.len() as isize);
+                    assert_eq!(data, text.as_bytes());
+                    assert_eq!(pvz_online_peer_drain_state(&peer), 1);
+                    assert!(pvz_online_peer_send(&mut peer, ack.as_ptr(), ack.len()));
+                }
+            };
+            timeout(Duration::from_secs(8), async { tokio::join!(server, client, consumer) }).await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn resumes_same_socket_after_temporary_config_errors() {
