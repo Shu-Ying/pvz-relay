@@ -1635,3 +1635,177 @@ fn lan_observer_waiting_room_to_loading_choosing_playing_wakes_p1_and_delivers_v
     assert!(hub.sync_v2.seat(0).unwrap().has_anchor());
     assert_eq!(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().v2_queue.len(), 2);
 }
+
+#[test]
+fn lan_intro_to_sync_v2_monotonic_handoff_delivers_first_iframe_immediately() {
+    use super::super::{Phase, ROOM_HANDSHAKE_VERSION};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, &room_id, "obs-handoff-99", "obs-handoff-id", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+    state.phase = Phase::Choosing;
+
+    let mut hub = SpectateHub::new();
+    hub.socket = Some(UdpSocket::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap());
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let p1_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let p1_addr = p1_sock.local_addr().unwrap();
+    let obs_sock = UdpSocket::bind((ip, 0)).unwrap();
+    obs_sock.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let obs_addr = obs_sock.local_addr().unwrap();
+
+    let m1 = state.match_id.to_string();
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], now).unwrap();
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m1, "1", "1"], now).unwrap();
+    let p1_token = hub.members[0].as_ref().unwrap().token;
+    let obs_token = hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token;
+
+    let mut hb_p1 = vec![HEARTBEAT];
+    hb_p1.extend(p1_token);
+    hub.lan_sender(&hb_p1, p1_addr, now);
+    let mut hb_obs = vec![HEARTBEAT];
+    hb_obs.extend(obs_token);
+    hub.lan_sender(&hb_obs, obs_addr, now);
+    assert!(hub.demanded(0, now));
+
+    let send_upload = |hub: &mut SpectateHub, token: [u8; 16], addr: SocketAddr, seq: u32, payload: &[u8], at: Instant| {
+        let parts = payload.len().div_ceil(MAX_FRAGMENT).max(1);
+        for (idx, chunk) in payload.chunks(MAX_FRAGMENT).enumerate() {
+            let mut pkt = Vec::with_capacity(UPLOAD_FRAGMENT_OFFSET + 6 + chunk.len());
+            pkt.push(UPLOAD);
+            pkt.extend(token);
+            pkt.extend(seq.to_le_bytes());
+            pkt.push(idx as u8);
+            pkt.push(parts as u8);
+            pkt.extend(chunk);
+            if let Some(sender) = hub.lan_sender(&pkt, addr, at) {
+                hub.receive(sender, &pkt, at);
+            }
+        }
+    };
+
+    // 1) Choosing: upload 10 CoopIntro v10 frames (seq = 1..=10).
+    let mut intro = b"CF".to_vec();
+    intro.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+    for seq in 1..=10u32 {
+        send_upload(&mut hub, p1_token, p1_addr, seq, &intro, now + Duration::from_millis(u64::from(seq) * 10));
+    }
+    assert_eq!(hub.members[0].as_ref().unwrap().upload.sequence, 10);
+
+    // Drain any queued CoopIntro delivery before switching to Playing.
+    let t1 = now + Duration::from_millis(120);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t1);
+    if let Some(obs) = hub.members[super::super::PLAYER_SEATS].as_mut() {
+        obs.sending = None;
+        obs.latest = None;
+    }
+
+    // 2) Retrograde seq = 1 RS I-frame must still be rejected by Upload::receive anti-reorder guard.
+    let rs_iframe = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 0, 1, 1, 0, 10, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    send_upload(&mut hub, p1_token, p1_addr, 1, &rs_iframe, t1 + Duration::from_millis(5));
+    assert!(!hub.sync_v2.seat(0).unwrap().has_anchor());
+
+    // 3) Monotonic seq = 11 RS I-frame is ingested immediately and delivered on first send_fragments().
+    let t2 = t1 + Duration::from_millis(10);
+    send_upload(&mut hub, p1_token, p1_addr, 11, &rs_iframe, t2);
+    assert!(hub.sync_v2.seat(0).unwrap().has_anchor());
+    assert!(hub.send_fragments(&state, t2));
+    let mut rx = [0u8; MAX_DATAGRAM];
+    let n = obs_sock.recv(&mut rx).unwrap();
+    assert_eq!(rx[0], DOWNLOAD);
+    assert_eq!(rx[1], 1);
+    assert_eq!(&rx[DOWNLOAD_HEADER..DOWNLOAD_HEADER + 2], b"RS");
+    assert_eq!(&rx[DOWNLOAD_HEADER..n], rs_iframe.as_slice());
+
+    // 4) LAN RESUME on a new connection issues a brand-new token and resets Upload::sequence to 0.
+    let t3 = t2 + Duration::from_millis(20);
+    state.disconnect(1, t3);
+    state
+        .handshake_v4(
+            101,
+            false,
+            "host-secret",
+            &["RESUME", ROOM_HANDSHAKE_VERSION, &room_id, "host-key"],
+            t3,
+        )
+        .unwrap();
+    hub.command(&mut state, 101, ip, &["SPECTATE", "4", &m1, "0", "1"], t3).unwrap();
+    let resumed = hub.members[0].as_ref().unwrap();
+    let new_token = resumed.token;
+    assert_ne!(new_token, p1_token);
+    assert_eq!(resumed.upload.sequence, 0);
+    let mut hb_new = vec![HEARTBEAT];
+    hb_new.extend(new_token);
+    hub.lan_sender(&hb_new, p1_addr, t3);
+    let rs_iframe_resumed = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 0, 2, 1, 0, 20, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    send_upload(&mut hub, new_token, p1_addr, 1, &rs_iframe_resumed, t3 + Duration::from_millis(5));
+    assert_eq!(hub.members[0].as_ref().unwrap().upload.sequence, 1);
+    assert_eq!(hub.sync_v2.seat(0).unwrap().epoch_id(), 2);
+}
+
+#[test]
+fn lan_observer_phase_switch_choosing_to_playing_keeps_demand_and_token() {
+    use super::super::{Phase, ROOM_HANDSHAKE_VERSION};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, &room_id, "obs-keep-99", "obs-keep-id", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+    state.phase = Phase::Loading {
+        remaining: Duration::from_secs(5),
+        last_tick: now,
+    };
+
+    let mut hub = SpectateHub::new();
+    hub.socket = Some(UdpSocket::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap());
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let obs_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let obs_addr = obs_sock.local_addr().unwrap();
+    let m1 = state.match_id.to_string();
+
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], now).unwrap();
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m1, "1", "1"], now).unwrap();
+    let p1_token_load = hub.members[0].as_ref().unwrap().token;
+    let obs_token_load = hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token;
+    let mut hb = vec![HEARTBEAT];
+    hb.extend(obs_token_load);
+    hub.lan_sender(&hb, obs_addr, now);
+    assert!(hub.demanded(0, now));
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+
+    let t1 = now + Duration::from_millis(50);
+    state.phase = Phase::Choosing;
+    hub.synchronize(&state, t1);
+    assert_eq!(hub.members[0].as_ref().unwrap().token, p1_token_load);
+    assert_eq!(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token, obs_token_load);
+    assert!(hub.demanded(0, t1));
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+
+    let t2 = t1 + Duration::from_millis(50);
+    state.phase = Phase::Playing;
+    hub.synchronize(&state, t2);
+    assert_eq!(hub.members[0].as_ref().unwrap().token, p1_token_load);
+    assert_eq!(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token, obs_token_load);
+    assert!(hub.demanded(0, t2));
+    assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+}

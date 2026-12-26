@@ -358,6 +358,8 @@ def stage_snapdragon(source, folder, repo):
     sys.modules["pam_to_reanim"] = p2r
     spec.loader.exec_module(p2r)
 
+    import math
+
     def rewrite_and_validate(reanim_path, max_tracks=192):
         root = ET.fromstring("<root>" + reanim_path.read_text(encoding="utf-8") + "</root>")
         tracks = root.findall("track")
@@ -377,60 +379,267 @@ def stage_snapdragon(source, folder, repo):
                 if any(d <= 0 or d > 4096 or d % 2 for d in part.size):
                     raise ValueError(f"Invalid 2x dimensions: {png} {part.size}")
             ref.text = "ext_plants/snapdragon/" + ref.text
-        reanim_path.write_bytes(b"".join(ET.tostring(t) for t in root))
-        print(f"{reanim_path.name}: {len(tracks)} tracks, {next(iter(frame_counts))} frames, {len({r.text for r in refs if r.text})} textures")
 
-    # 1) 0-2 star regular 3x2 breath: SNAPDRAGON_FIRE.PAM.json [animation] (25 frames, 51 tracks)
+        # Validate zero chirality-flip shear / singular collapse across every visible adjacent frame pair.
+        for tr in tracks:
+            tname = (tr.find("name").text or "") if tr.find("name") is not None else ""
+            cur = p2r.ParsedFrame()
+            parsed = []
+            for node in tr.findall("t"):
+                fr = cur.copy()
+                for field in p2r.FIELD_ORDER:
+                    ch = node.find(field)
+                    if ch is not None and ch.text is not None:
+                        setattr(fr, field, ch.text if field == "i" else float(ch.text))
+                cur = fr
+                parsed.append(fr.copy())
+            for idx in range(len(parsed) - 1):
+                a, b = parsed[idx], parsed[idx + 1]
+                if a.f < 0 or b.f < 0 or a.a <= 0.001 or b.a <= 0.001:
+                    continue
+                if abs(b.kx - a.kx) > 60.0 or abs(b.ky - a.ky) > 60.0:
+                    raise ValueError(
+                        f"{reanim_path.name}: track {tname!r} frame {idx}->{idx+1} has angle jump "
+                        f"dkx={b.kx - a.kx:.1f}, dky={b.ky - a.ky:.1f}"
+                    )
+                mid = {
+                    "x": 0.5 * (a.x + b.x), "y": 0.5 * (a.y + b.y),
+                    "sx": 0.5 * (a.sx + b.sx), "sy": 0.5 * (a.sy + b.sy),
+                    "kx": 0.5 * (a.kx + b.kx), "ky": 0.5 * (a.ky + b.ky),
+                }
+                ma = p2r.compose_matrix(a.__dict__)
+                mb = p2r.compose_matrix(b.__dict__)
+                mm = p2r.compose_matrix(mid)
+                da = abs(ma[0] * ma[3] - ma[1] * ma[2])
+                db = abs(mb[0] * mb[3] - mb[1] * mb[2])
+                dm = abs(mm[0] * mm[3] - mm[1] * mm[2])
+                if min(da, db) > 0.01 and dm < 0.35 * min(da, db):
+                    raise ValueError(
+                        f"{reanim_path.name}: track {tname!r} frame {idx}->{idx+1} collapses "
+                        f"(|det| {da:.3f} -> {dm:.3f} -> {db:.3f})"
+                    )
+
+        reanim_path.write_bytes(b"".join(ET.tostring(t) for t in root))
+        print(f"{reanim_path.name}: {len(tracks)} tracks, {next(iter(frame_counts))} frames, {len({r.text for r in refs if r.text})} textures (0 flip/collapse intervals)")
+
+    def strip_and_split_flip_tracks(cols, total_frames, scale, anchor, drop_suffixes):
+        world = p2r.global_matrix(scale, anchor)
+        cleaned = {}
+        for name, column in cols.items():
+            # Drop invisible 1x1 dummy anchors and pale mask overlays.
+            first_leaf = next((lf for lf in column if lf is not None), None)
+            if first_leaf is None:
+                continue
+            if any(first_leaf.image_id.endswith(suf) for suf in drop_suffixes):
+                continue
+            seg = 0
+            seg_col = [None] * total_frames
+            prev_det = None
+            prev_kx = None
+            prev_ky = None
+            for fi, lf in enumerate(column):
+                if lf is None:
+                    prev_det = prev_kx = prev_ky = None
+                    continue
+                mat = p2r.mat_mul(world, lf.mat)
+                det = mat[0] * mat[3] - mat[1] * mat[2]
+                dec = p2r.decompose_matrix(mat, prev_kx, prev_ky)
+                need_split = False
+                if prev_det is not None and (det * prev_det < 0.0):
+                    need_split = True
+                elif prev_kx is not None and (abs(dec["kx"] - prev_kx) > 60.0 or abs(dec["ky"] - prev_ky) > 60.0):
+                    need_split = True
+                if need_split:
+                    if any(x is not None for x in seg_col):
+                        cleaned[f"{name}__s{seg}"] = seg_col
+                    seg += 1
+                    seg_col = [None] * total_frames
+                    dec = p2r.decompose_matrix(mat, None, None)
+                seg_col[fi] = p2r.Leaf(
+                    key=lf.key + (seg,),
+                    track_name=f"{name}__s{seg}",
+                    image_id=lf.image_id,
+                    mat=lf.mat,
+                    alpha=lf.alpha,
+                    sprite_name=lf.sprite_name,
+                )
+                prev_det = det
+                prev_kx = dec["kx"]
+                prev_ky = dec["ky"]
+            if any(x is not None for x in seg_col):
+                cleaned[f"{name}__s{seg}"] = seg_col
+        return cleaned
+
+    def make_linear_track(root_el, track_name, total_frames, frame_fn):
+        tr = ET.SubElement(root_el, "track")
+        ET.SubElement(tr, "name").text = track_name
+        for i in range(total_frames):
+            t_el = ET.SubElement(tr, "t")
+            spec = frame_fn(i)
+            if spec is None:
+                ET.SubElement(t_el, "f").text = "-1"
+                continue
+            x, y, sx, sy, kx, ky, alpha, img_id = spec
+            ET.SubElement(t_el, "x").text = str(round(x, 4))
+            ET.SubElement(t_el, "y").text = str(round(y, 4))
+            ET.SubElement(t_el, "sx").text = str(round(sx, 4))
+            ET.SubElement(t_el, "sy").text = str(round(sy, 4))
+            ET.SubElement(t_el, "kx").text = str(round(kx, 4))
+            ET.SubElement(t_el, "ky").text = str(round(ky, 4))
+            ET.SubElement(t_el, "f").text = "0"
+            ET.SubElement(t_el, "a").text = str(round(max(0.0, min(1.0, alpha)), 4))
+            ET.SubElement(t_el, "i").text = img_id
+
+    orange_jets = [
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_125X90", 125.0, 90.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_137X96", 137.0, 96.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_150X103", 150.0, 103.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_163X108", 163.0, 108.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_180X113", 180.0, 113.0),
+    ]
+    pf_fireballs = [
+        ("IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_01", 258.0, 136.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_02", 254.0, 138.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_03", 248.0, 134.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_04", 248.0, 136.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_PLANTFOOD_FIREBALLS_SNAPDRAGON_PLANTFOOD_FIREBALL_FRAME_05", 256.0, 132.0),
+    ]
+
+    # 1) 0-2 star per-row 1x2 breath (25 frames, 100% native organic flame textures, <= 45 tracks):
+    #    Drops Flash-mask flat-edged bars (160X38, 203X68, 33X183) and invisible 1X1 anchors so
+    #    every row renders rich, organic billowing orange-gold fire sweeping across cols +1..+2.
     fire_doc = p2r.PamDocument(fire_pam, ())
     fire_act = fire_doc.find_label("animation")
     fire_cols = {}
     p2r.build_columns(fire_doc, fire_act, fire_cols, fire_act.frame_count, 0, "")
+    fire_scale = 0.46
+    fire_anchor = (185.0, 198.0)
+    fire_cols = strip_and_split_flip_tracks(
+        fire_cols, fire_act.frame_count, fire_scale, fire_anchor,
+        ("_1X1", "_1X1_2", "_1X1_3", "_33X183", "_160X38", "_203X68"),
+    )
     fire_reanim = folder / "SnapdragonFire.reanim"
-    p2r.write_reanim(fire_reanim, fire_doc.fps, fire_cols, {}, 0.43, (100.0, 176.0))
+    p2r.write_reanim(fire_reanim, fire_doc.fps, fire_cols, {}, fire_scale, fire_anchor)
+
+    fire_root = ET.fromstring("<root>" + fire_reanim.read_text(encoding="utf-8") + "</root>")
+    jet_holder = ET.Element("root")
+    nf = fire_act.frame_count
+
+    # Organic rich orange-red flame jets (FIRE_125X90..180X113) sweeping smoothly across cols +1..+2 (x in [4..178], y in [-42..+42])
+    def regular_jet_plume(i):
+        if i >= nf - 1:
+            return None
+        prog = i / float(nf - 2)
+        img_id, lw, lh = orange_jets[(i // 2) % len(orange_jets)]
+        sx = 0.46 + 0.24 * math.sin(prog * math.pi)
+        sy = 0.50 + 0.24 * math.sin(prog * math.pi)
+        x = -2.0 + prog * 44.0
+        y = -0.5 * lh * sy + 3.0 * math.sin(prog * math.pi * 2.0)
+        alpha = min(1.0, (i + 1) / 3.0) if prog < 0.68 else max(0.0, 1.0 - (prog - 0.68) / 0.32)
+        return (x, y, sx, sy, 0.0, 0.0, alpha * 0.90, img_id)
+
+    def regular_jet_main(i):
+        if i >= nf - 1:
+            return None
+        prog = i / float(nf - 2)
+        img_id, lw, lh = orange_jets[min(len(orange_jets) - 1, int(prog * len(orange_jets)))]
+        sx = 0.52 + 0.28 * math.sin(min(1.0, prog * 1.1) * math.pi * 0.72)
+        sy = 0.54 + 0.26 * math.sin(min(1.0, prog * 1.1) * math.pi * 0.72)
+        x = 6.0 + prog * 72.0
+        y = -0.5 * lh * sy
+        alpha = min(1.0, (i + 1) / 2.5) if prog < 0.72 else max(0.0, 1.0 - (prog - 0.72) / 0.28)
+        return (x, y, sx, sy, 0.0, 0.0, alpha, img_id)
+
+    def regular_jet_glow(i):
+        if i >= nf - 1:
+            return None
+        prog = i / float(nf - 2)
+        s = 0.65 + 0.35 * math.sin(prog * math.pi)
+        x = 18.0 + prog * 88.0
+        y = -0.5 * 83.0 * s
+        alpha = min(1.0, (i + 1) / 3.0) if prog < 0.70 else max(0.0, 1.0 - (prog - 0.70) / 0.30)
+        return (x, y, s, s, 0.0, 0.0, alpha * 0.85, "IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_83X83")
+
+    make_linear_track(jet_holder, "snap_orange_jet_glow", nf, regular_jet_glow)
+    make_linear_track(jet_holder, "snap_orange_jet_plume", nf, regular_jet_plume)
+    make_linear_track(jet_holder, "snap_orange_jet_main", nf, regular_jet_main)
+    for offset, tr in enumerate(list(jet_holder)):
+        fire_root.insert(1 + offset, tr)
+    fire_reanim.write_bytes(b"".join(ET.tostring(t) for t in fire_root))
     rewrite_and_validate(fire_reanim)
 
-    # 2) 3 star 3x3 Explosive Dragon Breath: SNAPDRAGON_FIRE.PAM.json [plantfood] (26 frames, 120 tracks)
-    #    + 3 forward-sweeping fireball lanes from SNAPDRAGON_PLANTFOOD_FIREBALLS.PAM.json (3 tracks -> 123 tracks <= 192)
-    pf_act = fire_doc.find_label("plantfood")
-    burst_cols = {}
-    p2r.build_columns(fire_doc, pf_act, burst_cols, pf_act.frame_count, 0, "")
+    # 2) 3-star per-row 1x3 Explosive Dragon Breath (26 frames, 100% native organic fireballs & plumes):
+    #    Strictly 1-row tall (y in [-46..+46]) and 3-cols wide (x in [4..265]) with zero square flash artifacts.
     burst_reanim = folder / "SnapdragonBurst.reanim"
-    p2r.write_reanim(burst_reanim, fire_doc.fps, burst_cols, {}, 0.60, (105.0, 129.0))
+    nb = 26
+    burst_root = ET.Element("root")
+    ET.SubElement(burst_root, "fps").text = "24"
 
-    fb_doc = p2r.PamDocument(burst_pam, ())
-    fb_act = fb_doc.find_label("animation")
-    fb_frames = []
-    for fi in range(fb_act.start, fb_act.end):
-        leaves = fb_doc.flatten(-1, fi, fb_doc.main)
-        if leaves:
-            fb_frames.append(leaves[0].image_id)
-    if not fb_frames:
-        raise ValueError("SNAPDRAGON_PLANTFOOD_FIREBALLS.PAM.json produced no frames")
+    # 3 staggered billowing orange flame plumes covering cols +1, +2, +3
+    for plume_idx, (start_f, x0, x1, y_off, peak_s) in enumerate((
+        (0, 0.0, 74.0, -4.0, 0.72),
+        (2, 34.0, 134.0, 4.0, 0.82),
+        (4, 72.0, 178.0, -2.0, 0.86),
+    )):
+        def make_plume_fn(sf=start_f, sx0=x0, sx1=x1, yo=y_off, ps=peak_s, pidx=plume_idx):
+            def fn(i):
+                if i < sf or i >= nb - 1:
+                    return None
+                prog = (i - sf) / float(max(1, nb - 2 - sf))
+                img_id, lw, lh = orange_jets[(i + pidx) % len(orange_jets)]
+                scale = ps * (0.58 + 0.42 * math.sin(min(1.0, prog * 1.1) * math.pi * 0.78))
+                x = sx0 + (sx1 - sx0) * prog
+                y = yo - 0.5 * lh * scale
+                alpha = min(1.0, (i - sf + 1) / 3.0) if prog < 0.74 else max(0.0, 1.0 - (prog - 0.74) / 0.26)
+                return (x, y, scale, scale * 0.92, 0.0, 0.0, alpha * 0.94, img_id)
+            return fn
+        make_linear_track(burst_root, f"burst_orange_plume_{plume_idx}", nb, make_plume_fn())
 
-    burst_root = ET.fromstring("<root>" + burst_reanim.read_text(encoding="utf-8") + "</root>")
-    total_frames = pf_act.frame_count
-    for lane_name, lane_y in (("burst_fireball_top", -88.0), ("burst_fireball_mid", 0.0), ("burst_fireball_bot", 88.0)):
-        tr = ET.SubElement(burst_root, "track")
-        ET.SubElement(tr, "name").text = lane_name
-        for i in range(total_frames):
-            t_el = ET.SubElement(tr, "t")
-            if i < 2 or i >= total_frames - 2:
-                ET.SubElement(t_el, "f").text = "-1"
-                continue
-            prog = (i - 2) / max(1, total_frames - 5)
-            # Fireball sprite logical size ~252x136; scale ~0.48 -> ~121x65 px sweeping across cols 1..3.
-            scale = 0.42 + 0.12 * (1.0 - abs(prog - 0.5) * 2.0)
-            x = 10.0 + prog * 215.0
-            y = lane_y - 68.0 * scale
-            alpha = 1.0 if prog < 0.72 else max(0.0, 1.0 - (prog - 0.72) / 0.28)
-            img_id = fb_frames[(i * 2) % len(fb_frames)]
-            ET.SubElement(t_el, "x").text = str(round(x, 4))
-            ET.SubElement(t_el, "y").text = str(round(y, 4))
-            ET.SubElement(t_el, "sx").text = str(round(scale, 4))
-            ET.SubElement(t_el, "sy").text = str(round(scale, 4))
-            ET.SubElement(t_el, "f").text = "0"
-            ET.SubElement(t_el, "a").text = str(round(alpha, 4))
-            ET.SubElement(t_el, "i").text = img_id
+    # Soft orange glow trails (FIRE_83X83 & FIRE_78X81)
+    for glow_idx, (img_id, gw, gh, x0, x1, yo) in enumerate((
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_83X83", 83.0, 83.0, 12.0, 152.0, -4.0),
+        ("IMAGE_EFFECTS_SNAPDRAGON_FIRE_SNAPDRAGON_FIRE_78X81", 78.0, 81.0, 48.0, 218.0, 4.0),
+    )):
+        def make_glow_fn(iid=img_id, h=gh, gx0=x0, gx1=x1, gyo=yo):
+            def fn(i):
+                if i >= nb - 1:
+                    return None
+                prog = i / float(nb - 2)
+                s = 0.80 + 0.45 * math.sin(prog * math.pi)
+                x = gx0 + (gx1 - gx0) * prog
+                y = gyo - 0.5 * h * s
+                alpha = min(1.0, (i + 1) / 3.0) if prog < 0.72 else max(0.0, 1.0 - (prog - 0.72) / 0.28)
+                return (x, y, s, s, 0.0, 0.0, alpha * 0.88, iid)
+            return fn
+        make_linear_track(burst_root, f"burst_glow_{glow_idx}", nb, make_glow_fn())
+
+    # Primary huge Plant Food dragon fireball sweeping across cols +1..+3
+    def burst_fireball_main(i):
+        if i >= nb - 1:
+            return None
+        prog = i / float(nb - 2)
+        img_id, lw, lh = pf_fireballs[(i // 2) % len(pf_fireballs)]
+        scale = 0.48 + 0.14 * math.sin(prog * math.pi)
+        x = 6.0 + prog * 144.0
+        y = -0.5 * lh * scale
+        alpha = min(1.0, (i + 1) / 2.0) if prog < 0.78 else max(0.0, 1.0 - (prog - 0.78) / 0.22)
+        return (x, y, scale, scale, 0.0, 0.0, alpha, img_id)
+
+    make_linear_track(burst_root, "burst_dragon_fireball", nb, burst_fireball_main)
+
+    # Secondary trailing dragon fireball burst at col +2..+3 (organic fireball swell, zero hard square edges)
+    def burst_fireball_surge(i):
+        if i < 6 or i >= nb - 1:
+            return None
+        prog = (i - 6) / float(nb - 8)
+        img_id, lw, lh = pf_fireballs[((i + 2) // 2) % len(pf_fireballs)]
+        scale = 0.42 + 0.18 * math.sin(prog * math.pi * 0.8)
+        x = 46.0 + prog * 114.0
+        y = -0.5 * lh * scale + 2.0 * math.sin(prog * math.pi * 2.0)
+        alpha = min(1.0, (i - 5) / 3.0) if prog < 0.65 else max(0.0, 1.0 - (prog - 0.65) / 0.35)
+        return (x, y, scale, scale, 0.0, 0.0, alpha * 0.85, img_id)
+
+    make_linear_track(burst_root, "burst_dragon_fireball_surge", nb, burst_fireball_surge)
     burst_reanim.write_bytes(b"".join(ET.tostring(t) for t in burst_root))
     rewrite_and_validate(burst_reanim)
 
