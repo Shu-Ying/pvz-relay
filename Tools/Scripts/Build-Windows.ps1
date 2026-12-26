@@ -178,7 +178,9 @@ $requiredUiAssets = @(
     'hud_tomb_crest.png',
     'hud_tomb_panel.png',
     'hud_rush_medallion.png',
-    'fx_star_sparkle.png'
+    'fx_star_sparkle.png',
+    'plant_detail_panel.png',
+    'plant_info_badge.png'
 )
 $uiFont = Join-Path $root 'local\zh-CN\data\zh-CN-font.ttf'
 if (Test-Path -LiteralPath $uiFont -PathType Leaf) {
@@ -197,6 +199,10 @@ if ($Configuration -eq 'Release') {
         $plantPack = Join-Path $root 'local\zh-CN\ext_plants.pak'
         if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
             Copy-Item -LiteralPath $plantPack -Destination $outputDir -Force
+        }
+        $mapPack = Join-Path $root 'local\zh-CN\ext_maps.pak'
+        if (Test-Path -LiteralPath $mapPack -PathType Leaf) {
+            Copy-Item -LiteralPath $mapPack -Destination $outputDir -Force
         }
     }
     Copy-Item -LiteralPath (Join-Path $root 'server\game_config.json') -Destination $outputDir -Force

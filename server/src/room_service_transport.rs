@@ -196,6 +196,7 @@ impl Service {
     fn handle(&self, socket: AcceptedConnection, token: u64) -> io::Result<()> {
         socket.stream.set_nonblocking(false)?;
         socket.stream.set_nodelay(true)?;
+        crate::network::enable_tcp_keepalive(&socket.stream);
         socket.stream.set_read_timeout(Some(HEARTBEAT))?;
         socket
             .stream

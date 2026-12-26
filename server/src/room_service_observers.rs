@@ -55,17 +55,44 @@ impl RoomState {
     }
 
     pub(super) fn tick_observers(&mut self, now: Instant) {
-        for slot in &mut self.observers {
+        let reservation = if self.phase == Phase::Waiting {
+            WAITING_RESERVATION
+        } else {
+            MATCH_OBSERVER_RESERVATION
+        };
+        #[cfg(feature = "online-server")]
+        let phase_label = self.phase_label();
+        #[cfg(feature = "online-server")]
+        let online_hosted = self.settings.port.is_none();
+        for (obs_idx, slot) in self.observers.iter_mut().enumerate() {
             let Some(member) = slot else { continue };
             let silence = member.last_traffic + HEARTBEAT;
             if member.online() && now >= silence {
                 member.connection = None;
                 member.disconnected_at = Some(silence);
+                #[cfg(feature = "online-server")]
+                if online_hosted {
+                    let seat = PLAYER_SEATS + obs_idx + 1;
+                    eprintln!(
+                        "pvz-relay-server room offline room={} seat={seat} role=observer phase={phase_label} reason=heartbeat_timeout",
+                        self.id
+                    );
+                }
             }
-            if member.expired(now, WAITING_RESERVATION) {
+            if member.expired(now, reservation) {
+                #[cfg(feature = "online-server")]
+                if online_hosted {
+                    let seat = PLAYER_SEATS + obs_idx + 1;
+                    eprintln!(
+                        "pvz-relay-server room evict room={} seat={seat} role=observer phase={phase_label} reason=observer_timeout",
+                        self.id
+                    );
+                }
                 preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, member);
                 *slot = None;
             }
+            #[cfg(not(feature = "online-server"))]
+            let _ = obs_idx;
         }
     }
 

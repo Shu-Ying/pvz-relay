@@ -1750,8 +1750,14 @@ fn lan_fingerprints_and_version_gate() {
         assert!(command(&mut room, 2, "SYNC", now).lines().any(|s| s == expected.trim_end()));
         if n > 0 {
             let short = format!("ext={}", fields[..n - 1].join(","));
-            assert_eq!(room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
-                "room-id", "watch-key", "watch-id", "0", "41", "-", "0", &short], now), Err("EXTENSIONS"));
+            let dropped_visual_map = crate::stage::is_map_theme_slot(n - 1);
+            let watch_res = room.handshake_v4(3, false, "host-secret", &["WATCH", ROOM_HANDSHAKE_VERSION,
+                "room-id", "watch-key", "watch-id", "0", "41", "-", "0", &short], now);
+            if dropped_visual_map {
+                assert!(watch_res.is_ok(), "dropping visual-only map slot {} must not reject WATCH", n - 1);
+            } else {
+                assert_eq!(watch_res, Err("EXTENSIONS"));
+            }
         }
         room.disconnect(2, now);
         if n > 0 {
@@ -1929,34 +1935,37 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
     assert_eq!(
-        command(&mut room, 1, "PING", now + Duration::from_secs(5)),
+        command(&mut room, 1, "PING", now + Duration::from_secs(9)),
         "PONG\n"
     );
     assert!(
-        command(&mut room, 1, "SYNC", now + Duration::from_secs(6)).contains("STATE 0 1 R 0 10\n")
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(9)).contains("STATE 1 0 R 0 11\n")
     );
-    for second in (11..306).step_by(5) {
+    assert!(
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(10)).contains("STATE 0 1 R 0 10\n")
+    );
+    for second in (15..310).step_by(5) {
         assert_eq!(
             command(&mut room, 1, "PING", now + Duration::from_secs(second)),
             "PONG\n"
         );
     }
-    // At 36s (6s heartbeat + 30s trigger), vote-kick is offered instead of immediate abort.
-    let at_36 = {
+    // At 40s (10s heartbeat + 30s trigger), vote-kick is offered instead of immediate abort.
+    let at_40 = {
         let (mut r2, t0) = self::room(&["2", "0", "27015", "-", "-"]);
         join(&mut r2, 2, "guest-key", "guest-id", "-", t0).unwrap();
         start(&mut r2, t0, &[2]);
-        for s in [5, 10, 15, 20, 25, 30, 35] {
+        for s in [5, 10, 15, 20, 25, 30, 35, 39] {
             assert_eq!(command(&mut r2, 1, "PING", t0 + Duration::from_secs(s)), "PONG\n");
         }
-        command(&mut r2, 1, "SYNC", t0 + Duration::from_secs(36))
+        command(&mut r2, 1, "SYNC", t0 + Duration::from_secs(40))
     };
-    assert!(at_36.contains("ROOM P 1 2 0 27015 "), "{at_36}");
-    assert!(at_36.contains("KICK_VOTE 1 2 "), "{at_36}");
+    assert!(at_40.contains("ROOM P 1 2 0 27015 "), "{at_40}");
+    assert!(at_40.contains("KICK_VOTE 1 2 "), "{at_40}");
 
-    // At 306s (6s heartbeat + 300s single-seat hard cap), match aborts cleanly.
+    // At 310s (10s heartbeat + 300s single-seat hard cap), match aborts cleanly.
     assert!(
-        command(&mut room, 1, "SYNC", now + Duration::from_secs(306))
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(310))
             .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A 0 1 0 0 RESULTS ANIM\n")
     );
     assert_eq!(
@@ -1965,16 +1974,16 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
             false,
             "host-secret",
             &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key"],
-            now + Duration::from_secs(306)
+            now + Duration::from_secs(310)
         ),
         Err("SESSION")
     );
     assert_eq!(
-        command(&mut room, 1, "M 2 CLEAR 0", now + Duration::from_secs(306)),
+        command(&mut room, 1, "M 2 CLEAR 0", now + Duration::from_secs(310)),
         "ERR MATCH\n"
     );
     assert!(
-        command(&mut room, 1, "SYNC", now + Duration::from_secs(311))
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(315))
             .contains("ROOM W 0 2 0 27015 0 1 1 0 0 - room-id - R\n")
     );
     assert_eq!(
@@ -2082,13 +2091,17 @@ fn room_service_waiting_reservation_keeps_the_trailing_seat_until_expiration() {
         "ERR CAPACITY\n"
     );
     assert!(command(&mut room, 1, "SYNC", now).contains("MEMBER 4 2 0 0 1 4775657374 "));
-    for second in [5, 10] {
+    for second in [8, 16, 24] {
         assert_eq!(
             command(&mut room, 1, "PING", now + Duration::from_secs(second)),
             "PONG\n"
         );
     }
-    let expired = now + Duration::from_secs(15);
+    assert_eq!(
+        command(&mut room, 1, "CONFIG 3 0 27015 - -", now + Duration::from_secs(29)),
+        "ERR CAPACITY\n"
+    );
+    let expired = now + Duration::from_secs(30);
     assert_eq!(
         command(&mut room, 1, "CONFIG 3 0 27015 - -", expired),
         "OK\n"
@@ -3192,7 +3205,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "49");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "50");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -5078,15 +5091,15 @@ fn waiting_room_with_partner_debt(promote: bool) -> (RoomState, Instant) {
         assert_eq!(command(&mut state, 3, "LEAVE", t), "LEFT\n");
     }
     let host = if promote { 3 } else { 1 };
-    for seconds in [4, 8, 12, 14, 16] {
+    for seconds in [8, 16, 24, 29, 31] {
         let at = until + Duration::from_secs(seconds);
         assert_eq!(command(&mut state, host, "PING", at), "PONG\n");
         let present = state.seat_matching(|m| m.key == "k2").is_some()
             || state.partner_matching(|m| m.key == "k2").is_some();
-        assert_eq!(present, seconds < 15);
+        assert_eq!(present, seconds < 30);
     }
     assert!(!state.coop_host_kicked_keys.contains("k2"));
-    (state, until + Duration::from_secs(16))
+    (state, until + Duration::from_secs(31))
 }
 
 fn resume_credit_owner(state: &mut RoomState, conn: u64, now: Instant) -> Result<(), super::RoomError> {
@@ -5222,10 +5235,10 @@ fn waiting_coin_partial_save_survives_second_timeout() {
     assert!(command(&mut state, 4, "SYNC 0", now).contains("COOP_COINS_CREDIT 4294967297 25"));
     assert_eq!(command(&mut state, 4, "COOP_COINS_SAVED 4294967297", now), "OK\n");
     state.disconnect(4, now);
-    for sec in [4, 8, 12, 16] {
+    for sec in [8, 16, 24, 31] {
         command(&mut state, 1, "PING", now + Duration::from_secs(sec));
     }
-    let later = now + Duration::from_secs(16);
+    let later = now + Duration::from_secs(31);
     assert_eq!(state.evicted_coin_credits["k2"].credits, [(4294967298, 40)]);
     resume_credit_owner(&mut state, 5, later).unwrap();
     let sync = command(&mut state, 5, "SYNC 0", later);
@@ -5243,7 +5256,7 @@ fn hosted_finished_host_expires_after_lobby_grace_and_next_game_starts() {
     state.finish(now, 'D');
     state.disconnect(1, now);
     let super::Phase::Finished { until, .. } = state.phase else { panic!() };
-    for t in [0, 4, 8, 12, 14] {
+    for t in [0, 8, 16, 24, 29] {
         command(&mut state, 2, "PING", until + Duration::from_secs(t));
         assert_eq!(state.host_seat(), Some(1));
     }
@@ -5562,4 +5575,410 @@ fn puppeteer_skips_full_pool_zomboss_and_score_mode_and_hands_off_on_leave() {
         sync_after.contains("PUPPETEER 1 0 1 2 2 13500 2700\n"),
         "{sync_after}"
     );
+}
+
+#[test]
+fn observer_staged_reservation_waiting_30s_and_match_120s() {
+    let (mut state, now) = room(&["2", "0", "27015", "-", "-"]);
+    state.settings.port = None;
+    state.settings.allow_spectate = true;
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    let watch_profile = super::MemberProfile {
+        extensions: &[],
+        key: "obs-k1",
+        identity: "obs-i1",
+        avatar: "0",
+        name_hex: "4f6273",
+        sunflower_trophy: 0,
+    };
+    state
+        .admit(
+            10,
+            super::RoomAdmission::Watch {
+                profile: watch_profile,
+                password_hex: "-",
+            },
+            now,
+        )
+        .unwrap();
+    // 1. Waiting phase: observer survives 29s offline, evicted at 30s.
+    state.disconnect(10, now);
+    for s in [8, 16, 24, 29] {
+        let t = now + Duration::from_secs(s);
+        assert_eq!(command(&mut state, 1, "PING", t), "PONG\n");
+        assert_eq!(command(&mut state, 2, "PING", t), "PONG\n");
+    }
+    assert!(
+        state
+            .admit(
+                11,
+                super::RoomAdmission::Resume {
+                    key: "obs-k1",
+                    extensions: &[],
+                },
+                now + Duration::from_secs(29)
+            )
+            .is_ok()
+    );
+    let t_disc = now + Duration::from_secs(29);
+    state.disconnect(11, t_disc);
+    for s in [8, 16, 24, 30] {
+        let t = t_disc + Duration::from_secs(s);
+        assert_eq!(command(&mut state, 1, "PING", t), "PONG\n");
+        assert_eq!(command(&mut state, 2, "PING", t), "PONG\n");
+    }
+    assert_eq!(
+        state.admit(
+            12,
+            super::RoomAdmission::Resume {
+                key: "obs-k1",
+                extensions: &[],
+            },
+            t_disc + Duration::from_secs(30)
+        ),
+        Err("SESSION")
+    );
+
+    // 2. Match phase (Playing): observer survives 60s and 119s offline, evicted at 120s.
+    let t_match = t_disc + Duration::from_secs(31);
+    start(&mut state, t_match, &[2]);
+    state
+        .admit(
+            13,
+            super::RoomAdmission::Watch {
+                profile: watch_profile,
+                password_hex: "-",
+            },
+            t_match,
+        )
+        .unwrap();
+    state.disconnect(13, t_match);
+    for s in (8..=60).step_by(8) {
+        let t = t_match + Duration::from_secs(s);
+        assert_eq!(command(&mut state, 1, "PING", t), "PONG\n");
+        assert_eq!(command(&mut state, 2, "PING", t), "PONG\n");
+    }
+    let t_60 = t_match + Duration::from_secs(60);
+    assert_eq!(command(&mut state, 1, "PING", t_60), "PONG\n");
+    assert_eq!(command(&mut state, 2, "PING", t_60), "PONG\n");
+    assert!(
+        state
+            .admit(
+                14,
+                super::RoomAdmission::Resume {
+                    key: "obs-k1",
+                    extensions: &[],
+                },
+                t_60
+            )
+            .is_ok()
+    );
+    state.disconnect(14, t_60);
+    for s in (8..=112).step_by(8) {
+        let t = t_60 + Duration::from_secs(s);
+        assert_eq!(command(&mut state, 1, "PING", t), "PONG\n");
+        assert_eq!(command(&mut state, 2, "PING", t), "PONG\n");
+    }
+    assert_eq!(command(&mut state, 1, "PING", t_60 + Duration::from_secs(119)), "PONG\n");
+    assert_eq!(command(&mut state, 2, "PING", t_60 + Duration::from_secs(119)), "PONG\n");
+    assert!(state.observer_matching(|m| m.key == "obs-k1").is_some());
+    assert_eq!(command(&mut state, 1, "PING", t_60 + Duration::from_secs(120)), "PONG\n");
+    assert!(state.observer_matching(|m| m.key == "obs-k1").is_none());
+    assert_eq!(
+        state.admit(
+            15,
+            super::RoomAdmission::Resume {
+                key: "obs-k1",
+                extensions: &[],
+            },
+            t_60 + Duration::from_secs(120)
+        ),
+        Err("SESSION")
+    );
+}
+
+#[test]
+fn all_offline_abort_120s_and_loading_reconnect_refreshes_last_tick() {
+    let (mut state, now) = room(&["2", "0", "27015", "-", "-"]);
+    state.settings.port = None;
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert!(matches!(state.phase, super::Phase::Loading { .. }));
+
+    // Both players drop in Loading for 90s: room stays in Loading and reconnect does not hit LOAD_TIMEOUT.
+    state.disconnect(1, now);
+    state.disconnect(2, now);
+    for s in (10..=90).step_by(10) {
+        state.tick(now + Duration::from_secs(s));
+        assert!(matches!(state.phase, super::Phase::Loading { .. }));
+    }
+    let t_90 = now + Duration::from_secs(90);
+    state
+        .admit(
+            11,
+            super::RoomAdmission::Resume {
+                key: "host-key",
+                extensions: &[],
+            },
+            t_90,
+        )
+        .unwrap();
+    state
+        .admit(
+            12,
+            super::RoomAdmission::Resume {
+                key: "k2",
+                extensions: &[],
+            },
+            t_90,
+        )
+        .unwrap();
+    // Tick 1s later: last_tick was refreshed while offline, so LOAD_TIMEOUT must not fire.
+    state.tick(t_90 + Duration::from_secs(1));
+    assert!(matches!(state.phase, super::Phase::Loading { .. }));
+
+    // Drop both again: stays alive at 119s, aborts back to Waiting and evicts at 120s.
+    let t_drop2 = t_90 + Duration::from_secs(1);
+    state.disconnect(11, t_drop2);
+    state.disconnect(12, t_drop2);
+    state.tick(t_drop2);
+    state.tick(t_drop2 + Duration::from_secs(119));
+    assert!(matches!(state.phase, super::Phase::Loading { .. }));
+    state.tick(t_drop2 + Duration::from_secs(120));
+    assert!(matches!(state.phase, super::Phase::Waiting));
+    assert!(state.members.iter().all(Option::is_none));
+}
+
+#[test]
+fn kick_vote_with_10s_heartbeat_and_coop_coin_settlement() {
+    let (mut state, now) = room(&["3", "0", "27015", "-", "-"]);
+    state.settings.port = None;
+    state.settings.allow_spectate = false;
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    // Seat 2 takes a co-op partner (connection 3) before starting.
+    join(&mut state, 3, "k3", "i3", "-", now).unwrap();
+    for id in [2, 3] {
+        assert_eq!(command(&mut state, id, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut state, 2, "COOP_INVITE 3 3", now), "OK\n");
+    assert_eq!(command(&mut state, 3, "COOP_REPLY 1 2", now), "OK\n");
+    start(&mut state, now, &[2]);
+
+    // Queue an unconfirmed co-op coin credit for seat 2's partner.
+    assert_eq!(
+        command(&mut state, 2, "COOP_COINS 3 4294967297 50 SHARED", now),
+        "COOP_COINS_ACCEPTED 4294967297\n"
+    );
+
+    // Seat 2 goes silent while seat 1 & partner keep pinging.
+    for s in [5, 9] {
+        let t = now + Duration::from_secs(s);
+        assert_eq!(command(&mut state, 1, "PING", t), "PONG\n");
+        assert_eq!(command(&mut state, 3, "PING", t), "PONG\n");
+    }
+    assert!(state.member(2).online(), "seat 2 must still be online at 9s");
+
+    // At 10s heartbeat timeout, seat 2 transitions offline.
+    let t_10 = now + Duration::from_secs(10);
+    assert_eq!(command(&mut state, 1, "PING", t_10), "PONG\n");
+    assert_eq!(command(&mut state, 3, "PING", t_10), "PONG\n");
+    assert!(!state.member(2).online(), "seat 2 must be offline at 10s");
+
+    // Keep seat 1 & partner alive until 10s + 30s = 40s, when kick vote triggers.
+    for s in [15, 20, 25, 30, 35, 39] {
+        let t = now + Duration::from_secs(s);
+        assert_eq!(command(&mut state, 1, "PING", t), "PONG\n");
+        assert_eq!(command(&mut state, 3, "PING", t), "PONG\n");
+    }
+    let t_40 = now + Duration::from_secs(40);
+    let sync_40 = command(&mut state, 1, "SYNC 0", t_40);
+    assert!(sync_40.contains("KICK_VOTE 1 2 "), "{sync_40}");
+
+    // Seat 1 votes YES -> seat 2 gets VOTE_KICKED, partner gets COOP_COINS_CREDIT before ERR COOP_HOST_KICKED.
+    assert_eq!(command(&mut state, 1, "KICK_VOTE_CAST 1 yes", t_40), "OK\n");
+    assert_eq!(
+        state.admit(
+            20,
+            super::RoomAdmission::Resume {
+                key: "k2",
+                extensions: &[],
+            },
+            t_40
+        ),
+        Err("VOTE_KICKED")
+    );
+    let partner_reply = state
+        .revocation_reply(3)
+        .expect("partner must receive atomic coin settlement + COOP_HOST_KICKED");
+    assert!(super::is_live_coin_settlement(&partner_reply), "{partner_reply}");
+    assert_eq!(
+        partner_reply,
+        "COOP_COINS_CREDIT 4294967297 50\nERR COOP_HOST_KICKED\n"
+    );
+}
+
+#[test]
+fn ext_maps_shared_extensions_roll_and_missing_fallback() {
+    use crate::stage::{
+        assign_stage_map_themes, MapTheme, StageConfig, StageMap, ANCIENT_EGYPT_SLOT, DARK_AGES_SLOT,
+    };
+
+    let cfg = std::sync::Arc::new(
+        crate::game_config::GameConfig::parse(
+            br#"{
+                "mapThemes": [
+                    { "id": "ancient_egypt", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": 10000, "scoreWeight": 10000 },
+                    { "id": "dark_ages", "themeId": 2, "baseMap": "night", "extSlot": 33, "raceWeight": 10000, "scoreWeight": 10000 }
+                ]
+            }"#,
+        )
+        .unwrap(),
+    );
+
+    let mut both_maps = vec![0u64; 34];
+    both_maps[ANCIENT_EGYPT_SLOT] = 0x1111_2222_3333_4444;
+    both_maps[DARK_AGES_SLOT] = 0x5555_6666_7777_8888;
+
+    let mut stages = vec![
+        StageConfig { map: StageMap::Day, map_theme: MapTheme::Classic, flags: 2, base: 10.0, step: 1.0, zombie_pool: &[] },
+        StageConfig { map: StageMap::Night, map_theme: MapTheme::Classic, flags: 2, base: 10.0, step: 1.0, zombie_pool: &[] },
+        StageConfig { map: StageMap::Pool, map_theme: MapTheme::Classic, flags: 2, base: 10.0, step: 1.0, zombie_pool: &[] },
+    ];
+    assign_stage_map_themes(&mut stages, false, &cfg, &both_maps, 12345);
+    assert_eq!(stages[0].map_theme, MapTheme::AncientEgypt);
+    assert_eq!(stages[1].map_theme, MapTheme::DarkAges);
+    assert_eq!(stages[2].map_theme, MapTheme::Classic);
+
+    // Room-level intersection: when seat 2 lacks ext_maps.pak, intersection zeroes slots 32/33 and falls back to Classic without rejecting.
+    let now = Instant::now();
+    let settings = RoomSettings::parse(&["2", "1", "27015", "1", "4d6170", "-"]).unwrap();
+    let mut state = RoomState::with_game_config("map-room".into(), settings, now, cfg.clone());
+    state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &both_maps, key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
+    }), now).unwrap();
+    state.admit(2, super::RoomAdmission::Join {
+        profile: super::MemberProfile {
+            extensions: &[], key: "k2", identity: "id2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
+        },
+        password_hex: "-",
+    }, now).unwrap();
+    let shared = state.shared_extensions();
+    assert_eq!(shared.get(ANCIENT_EGYPT_SLOT).copied().unwrap_or(0), 0);
+    assert_eq!(shared.get(DARK_AGES_SLOT).copied().unwrap_or(0), 0);
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    for s in &state.run.as_ref().unwrap().stages {
+        assert_eq!(s.map_theme, MapTheme::Classic);
+    }
+
+    // When both players have matching ext_maps.pak fingerprints, Day/Night stages roll themes cleanly (Score mode).
+    let mut state2 = RoomState::with_game_config(
+        "map-room-score".into(),
+        RoomSettings::parse(&["2", "1", "27015", "1", "4d6170", "-", "1"]).unwrap(),
+        now,
+        cfg,
+    );
+    state2.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &both_maps, key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
+    }), now).unwrap();
+    state2.admit(2, super::RoomAdmission::Join {
+        profile: super::MemberProfile {
+            extensions: &both_maps, key: "k2", identity: "id2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
+        },
+        password_hex: "-",
+    }, now).unwrap();
+    assert_eq!(command(&mut state2, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state2, 1, "START", now), "OK\n");
+    let run2 = state2.run.as_ref().unwrap();
+    assert!(run2.stages.iter().any(|s| s.map_theme == MapTheme::AncientEgypt || s.map_theme == MapTheme::DarkAges));
+}
+
+#[test]
+fn ext_maps_visual_slots_optional_for_observer_and_reconnect() {
+    use crate::stage::{ANCIENT_EGYPT_SLOT, DARK_AGES_SLOT};
+
+    let mut required = vec![0u64; 34];
+    required[0] = 0xAABB_CCDD;
+    required[ANCIENT_EGYPT_SLOT] = 0x1111_2222;
+    required[DARK_AGES_SLOT] = 0x3333_4444;
+
+    // Client has mandatory unit slot 0, but lacks map slots 32/33 -> allowed for both observer and participant!
+    let only_unit = vec![0xAABB_CCDD];
+    assert!(super::supports_extensions(&only_unit, &required, false));
+    assert!(super::supports_extensions(&only_unit, &required, true));
+
+    // Client has mismatched map fingerprints on 32/33 -> still allowed!
+    let mut mismatch_map = vec![0u64; 34];
+    mismatch_map[0] = 0xAABB_CCDD;
+    mismatch_map[ANCIENT_EGYPT_SLOT] = 0x9999_9999;
+    assert!(super::supports_extensions(&mismatch_map, &required, false));
+    assert!(super::supports_extensions(&mismatch_map, &required, true));
+
+    // Client missing mandatory unit slot 0 -> still rejected!
+    let mut missing_unit = vec![0u64; 34];
+    missing_unit[ANCIENT_EGYPT_SLOT] = 0x1111_2222;
+    assert!(!super::supports_extensions(&missing_unit, &required, false));
+    assert!(!super::supports_extensions(&missing_unit, &required, true));
+}
+
+#[test]
+fn ext_maps_current_stage_strong_mutator_exclusions() {
+    use crate::boss_zomboss::BossState;
+    use crate::stage::{
+        Difficulty, MapTheme, StageConfig, StageMap, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL,
+        LIGHTNING_NIGHT, WATERWAY_TRACKS,
+    };
+
+    let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    let boss_cfg = state.game_config.clone();
+    {
+        let run = state.run.as_mut().unwrap();
+        run.stage_index = 0;
+
+        // 1. Normal Day + AncientEgypt -> preserved
+        run.stages[0] = StageConfig { map: StageMap::Day, map_theme: MapTheme::AncientEgypt, flags: 2, base: 10.0, step: 1.0, zombie_pool: &[] };
+        run.mutators.active_mutator_id = None;
+        run.boss = None;
+        assert_eq!(run.current_stage().map_theme, MapTheme::AncientEgypt);
+
+        // 2. Boss active -> forced Classic
+        run.boss = Some(BossState::new(&boss_cfg, Difficulty::Normal, 2));
+        assert_eq!(run.current_stage().map_theme, MapTheme::Classic);
+        run.boss = None;
+
+        // 3. FULL_POOL, COLUMN_LIKE_YOU_SEE_EM, WATERWAY_TRACKS -> forced Classic
+        for mutator_id in [FULL_POOL, COLUMN_LIKE_YOU_SEE_EM, WATERWAY_TRACKS] {
+            run.stages[0].map = StageMap::Day;
+            run.stages[0].map_theme = MapTheme::AncientEgypt;
+            run.mutators.active_mutator_id = Some(mutator_id.into());
+            assert_eq!(run.current_stage().map_theme, MapTheme::Classic, "mutator {mutator_id}");
+
+            run.stages[0].map = StageMap::Night;
+            run.stages[0].map_theme = MapTheme::DarkAges;
+            run.mutators.active_mutator_id = Some(mutator_id.into());
+            assert_eq!(run.current_stage().map_theme, MapTheme::Classic, "dark_ages mutator {mutator_id}");
+        }
+
+        // 4. LIGHTNING_NIGHT + AncientEgypt -> forced Classic
+        run.stages[0].map = StageMap::Day;
+        run.stages[0].map_theme = MapTheme::AncientEgypt;
+        run.mutators.active_mutator_id = Some(LIGHTNING_NIGHT.into());
+        assert_eq!(run.current_stage().map_theme, MapTheme::Classic);
+
+        // 5. LIGHTNING_NIGHT + DarkAges -> PRESERVED!
+        run.stages[0].map = StageMap::Night;
+        run.stages[0].map_theme = MapTheme::DarkAges;
+        run.mutators.active_mutator_id = Some(LIGHTNING_NIGHT.into());
+        assert_eq!(run.current_stage().map_theme, MapTheme::DarkAges);
+    }
+
+    // 6. STAGE line includes trailing map_theme (2 for DarkAges)
+    let sync = command(&mut state, 1, "SYNC 0", now);
+    let stage_line = sync.lines().find(|l| l.starts_with("STAGE ")).expect("STAGE line");
+    let tokens: Vec<&str> = stage_line.split_whitespace().collect();
+    assert_eq!(tokens.last().copied(), Some("2"), "expected DarkAges=2 at end of STAGE line: {stage_line}");
 }

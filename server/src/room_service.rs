@@ -47,14 +47,15 @@ mod transport;
 mod v4;
 pub use transport::serve;
 
-const HEARTBEAT: Duration = Duration::from_secs(6);
+const HEARTBEAT: Duration = Duration::from_secs(10);
 const PARTNER_TAKEOVER: Duration = Duration::from_secs(30);
-const WAITING_RESERVATION: Duration = Duration::from_secs(15);
+const WAITING_RESERVATION: Duration = Duration::from_secs(30);
+const MATCH_OBSERVER_RESERVATION: Duration = Duration::from_secs(120);
 const MATCH_RESERVATION: Duration = Duration::from_secs(30);
 const KICK_VOTE_DURATION: Duration = Duration::from_secs(30);
 const KICK_VOTE_COOLDOWN: Duration = Duration::from_secs(30);
 const SINGLE_OFFLINE_ABORT: Duration = Duration::from_secs(300);
-const ALL_OFFLINE_ABORT: Duration = Duration::from_secs(60);
+const ALL_OFFLINE_ABORT: Duration = Duration::from_secs(120);
 // Count only active play. Missing uploads or acknowledgements must not block
 // weather and the receiving lawn's final CLEAR indefinitely.
 const SNOW_HANDOFF_TIMEOUT: Duration = Duration::from_secs(15);
@@ -62,8 +63,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-// Active LAN room handshake version ("49"); corresponds to online protocol VERSION = 47.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "49";
+// Active LAN room handshake version ("50"); corresponds to online protocol VERSION = 48.
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "50";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -248,7 +249,8 @@ impl PlayerProgress {
     }
 }
 
-// Wire order is fixed by slot: 0..5 = plants (53, 75, 76, 77, 78, 79), 6 = Explorer (33), 7 = Puppeteer (34), 8 = Snapdragon (80). Zero means unavailable.
+// Wire order is fixed by slot: 0..5 = plants (53, 75, 76, 77, 78, 79), 6 = Explorer (33), 7 = Puppeteer (34), 8 = Snapdragon (80),
+// 32..63 = visual-only optional map themes (32 = ancient_egypt, 33 = dark_ages). Zero means unavailable.
 pub(crate) const MAX_EXTENSIONS: usize = 64;
 type Extensions = Vec<u64>;
 
@@ -269,7 +271,9 @@ pub(crate) fn split_extensions<'a, 'b>(parts: &'a [&'b str]) -> Result<(Extensio
 
 fn supports_extensions(local: &[u64], required: &[u64], observer: bool) -> bool {
     required.iter().enumerate().all(|(i, &want)| {
-        want == 0 || local.get(i) == Some(&want)
+        want == 0
+            || crate::stage::is_map_theme_slot(i)
+            || local.get(i) == Some(&want)
             || (observer && i == crate::stage::EXPLORER_SLOT && !crate::stage::has_explorer(local))
             || (observer && i == crate::stage::PUPPETEER_SLOT && !crate::stage::has_puppeteer(local))
     })
@@ -482,12 +486,23 @@ struct RunState {
 impl RunState {
     fn current_stage(&self) -> StageConfig {
         let mut stage = self.stages[self.stage_index];
+        let mutator = self.mutators.active_mutator_id();
         if self.boss.is_some() {
             stage.map = StageMap::Roof;
-        } else if self.mutators.active_mutator_id() == Some(FULL_POOL) {
+            stage.map_theme = crate::stage::MapTheme::Classic;
+        } else if mutator == Some(FULL_POOL) {
             stage.map = StageMap::Pool;
-        } else if self.mutators.active_mutator_id() == Some(COLUMN_LIKE_YOU_SEE_EM) {
+            stage.map_theme = crate::stage::MapTheme::Classic;
+        } else if mutator == Some(COLUMN_LIKE_YOU_SEE_EM) {
             stage.map = StageMap::Roof;
+            stage.map_theme = crate::stage::MapTheme::Classic;
+        } else if mutator == Some(crate::stage::WATERWAY_TRACKS) {
+            stage.map_theme = crate::stage::MapTheme::Classic;
+        } else if mutator == Some(LIGHTNING_NIGHT) && stage.map_theme == crate::stage::MapTheme::AncientEgypt {
+            stage.map_theme = crate::stage::MapTheme::Classic;
+        }
+        if stage.map_theme.base_map().is_some_and(|base| base != stage.map) {
+            stage.map_theme = crate::stage::MapTheme::Classic;
         }
         stage
     }
@@ -1236,6 +1251,13 @@ impl RoomState {
         let name = member.name.clone();
         if self.kick_vote.as_ref().is_some_and(|v| v.target_seat == seat) {
             self.kick_vote = None;
+            #[cfg(feature = "online-server")]
+            if self.settings.port.is_none() {
+                eprintln!(
+                    "pvz-relay-server room kick_vote room={} target_seat={seat} outcome=cancelled",
+                    self.id
+                );
+            }
             self.announce_system(format!("kick_vote_cancel:{seat}:{name}"));
         }
         self.all_offline_since = None;
@@ -2532,22 +2554,26 @@ impl RoomState {
         if self.cloud.resume_code.is_some() {
             self.cloud = Default::default();
         }
-        let score_seed = (self.settings.game_mode == GameMode::Score).then(rand::random::<u64>);
-        let (stages, score_plans) = if let Some(seed) = score_seed {
+        let shared_ext = self.shared_extensions();
+        let opening_seed: u64 = rand::random();
+        let (stages, score_plans) = if self.settings.game_mode == GameMode::Score {
             // Reproduce the four plans from the opening wave seed without consuming wave RNG.
-            let mut terrain_rng = StdRng::seed_from_u64(seed ^ 0x5445_5252_4149_4e53);
+            let mut terrain_rng = StdRng::seed_from_u64(opening_seed ^ 0x5445_5252_4149_4e53);
             let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
             let snow_allow_fog = self.game_config.boolean(&["stage_mutators", SNOW_SKATING, "allowFog"], false);
-            let plans = crate::score_mode::build_score_stage_plans(
+            let mut plans = crate::score_mode::build_score_stage_plans(
                 &self.stage_mutator_registry,
                 snow_allow_fog,
                 &score_cfg,
                 &mut terrain_rng,
             );
+            crate::score_mode::assign_score_stage_themes(&mut plans, &self.game_config, &shared_ext, opening_seed);
             let cfgs = crate::score_mode::build_score_stage_configs(&plans);
             (cfgs, plans)
         } else {
-            (build_configured_run_stages(difficulty, &self.game_config), Vec::new())
+            let mut cfgs = build_configured_run_stages(difficulty, &self.game_config);
+            crate::stage::assign_stage_map_themes(&mut cfgs, false, &self.game_config, &shared_ext, opening_seed);
+            (cfgs, Vec::new())
         };
         self.swaps.clear();
         self.kicked_identities.clear();
@@ -2601,14 +2627,14 @@ impl RoomState {
         }
         #[cfg(feature = "online-server")]
         self.start_speedrun(now);
-        let mut fresh = self.fresh_run(stages, difficulty, self.shared_extensions());
+        let mut fresh = self.fresh_run(stages, difficulty, shared_ext);
         fresh.score_plans = score_plans;
         #[cfg(feature = "online-server")]
         {
             fresh.stats_match_id = self.stats.as_ref().map(|s| s.id);
         }
         self.run = Some(fresh);
-        self.prepare_stage(now, true, score_seed.unwrap_or_else(rand::random));
+        self.prepare_stage(now, true, opening_seed);
         Ok(())
     }
 
@@ -3728,6 +3754,37 @@ impl RoomState {
         boss.tick(elapsed, run.stage_participants, &mut rng);
     }
 
+    #[cfg(feature = "online-server")]
+    pub(super) fn phase_label(&self) -> &'static str {
+        match self.phase {
+            Phase::Waiting => "waiting",
+            Phase::Loading { .. } => "loading",
+            Phase::Choosing => "choosing",
+            Phase::Prep => "prep",
+            Phase::Playing => "playing",
+            Phase::Finished { .. } => "finished",
+            Phase::Closed => "closed",
+        }
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn room_id(&self) -> &str {
+        &self.id
+    }
+
+    #[cfg(feature = "online-server")]
+    pub(crate) fn connection_role(&self, connection: u64) -> &'static str {
+        if self.connection_seat(connection).is_some() {
+            "player"
+        } else if self.partner_connection_seat(connection).is_some() {
+            "partner"
+        } else if self.observer_connection(connection).is_some() {
+            "observer"
+        } else {
+            "none"
+        }
+    }
+
     pub fn tick(&mut self, now: Instant) {
         self.tick_room(now);
         self.update_coop(now);
@@ -3742,15 +3799,27 @@ impl RoomState {
             return;
         }
         self.tick_observers(now);
+        #[cfg(feature = "online-server")]
+        let phase_label = self.phase_label();
         for seat in 1..=self.members.len() {
             if let Some(member) = &self.members[seat - 1] {
                 let silence = member.last_traffic + HEARTBEAT;
                 if member.online() && now >= silence {
                     self.mark_offline(seat, silence);
+                    #[cfg(feature = "online-server")]
+                    if self.settings.port.is_none() {
+                        eprintln!(
+                            "pvz-relay-server room offline room={} seat={seat} role=player phase={phase_label} reason=heartbeat_timeout",
+                            self.id
+                        );
+                    }
                 }
             }
         }
-        for partner in self.members.iter_mut().flatten().filter_map(|member| member.partner.as_deref_mut()) {
+        for (idx, slot) in self.members.iter_mut().enumerate() {
+            let Some(partner) = slot.as_mut().and_then(|member| member.partner.as_deref_mut()) else {
+                continue;
+            };
             let silence = partner.last_traffic + HEARTBEAT;
             if partner.online() && now >= silence {
                 partner.connection = None;
@@ -3758,6 +3827,16 @@ impl RoomState {
                 if self.phase == Phase::Waiting && self.settings.port.is_none() {
                     partner.hosted_resume_until = Some(silence + WAITING_RESERVATION);
                 }
+                #[cfg(feature = "online-server")]
+                if self.settings.port.is_none() {
+                    let seat = idx + 1;
+                    eprintln!(
+                        "pvz-relay-server room offline room={} seat={seat} role=partner phase={phase_label} reason=heartbeat_timeout",
+                        self.id
+                    );
+                }
+                #[cfg(not(feature = "online-server"))]
+                let _ = idx;
             }
         }
         self.tick_enemy_hex(now);
@@ -3811,10 +3890,23 @@ impl RoomState {
     fn tick_hosted(&mut self, now: Instant) {
         self.kicked_keys.retain(|_, expires| expires.is_none_or(|until| now < until));
         if self.phase == Phase::Waiting {
-            for member in self.members.iter_mut().flatten() {
+            for (idx, slot) in self.members.iter_mut().enumerate() {
+                let Some(member) = slot.as_mut() else {
+                    continue;
+                };
                 if let Some(mut partner) = member.partner.take_if(|p| {
                     p.hosted_resume_until.is_some_and(|deadline| now >= deadline)
                 }) {
+                    #[cfg(feature = "online-server")]
+                    {
+                        let seat = idx + 1;
+                        eprintln!(
+                            "pvz-relay-server room evict room={} seat={seat} role=partner phase=waiting reason=waiting_timeout",
+                            self.id
+                        );
+                    }
+                    #[cfg(not(feature = "online-server"))]
+                    let _ = idx;
                     preserve_unconfirmed_coin_credits(&mut self.evicted_coin_credits, &mut partner);
                 }
             }
@@ -3824,6 +3916,11 @@ impl RoomState {
                     .hosted_resume_until
                     .is_some_and(|deadline| now >= deadline)
             {
+                #[cfg(feature = "online-server")]
+                eprintln!(
+                    "pvz-relay-server room evict room={} seat={host} role=player phase=waiting reason=waiting_timeout",
+                    self.id
+                );
                 self.leave(host, now);
             }
             for seat in 1..=self.members.len() {
@@ -3832,6 +3929,11 @@ impl RoomState {
                         .hosted_resume_until
                         .is_some_and(|deadline| now >= deadline)
                 }) {
+                    #[cfg(feature = "online-server")]
+                    eprintln!(
+                        "pvz-relay-server room evict room={} seat={seat} role=player phase=waiting reason=waiting_timeout",
+                        self.id
+                    );
                     self.leave(seat, now);
                 }
             }
@@ -3901,6 +4003,23 @@ impl RoomState {
             if !expired_seats.is_empty() || now >= since + ALL_OFFLINE_ABORT {
                 self.all_offline_since = None;
                 #[cfg(feature = "online-server")]
+                if self.settings.port.is_none() {
+                    let phase_label = self.phase_label();
+                    if !expired_seats.is_empty() {
+                        for &seat in &expired_seats {
+                            eprintln!(
+                                "pvz-relay-server room evict room={} seat={seat} role=player phase={phase_label} reason=single_offline_abort",
+                                self.id
+                            );
+                        }
+                    } else {
+                        eprintln!(
+                            "pvz-relay-server room evict room={} seat=0 role=all phase={phase_label} reason=all_offline_abort",
+                            self.id
+                        );
+                    }
+                }
+                #[cfg(feature = "online-server")]
                 self.end_stats(now, "disconnect");
                 if self.settings.port.is_some() {
                     self.phase = Phase::Closed;
@@ -3920,6 +4039,16 @@ impl RoomState {
 
         if !expired_seats.is_empty() {
             self.kick_vote = None;
+            #[cfg(feature = "online-server")]
+            if self.settings.port.is_none() {
+                let phase_label = self.phase_label();
+                for &seat in &expired_seats {
+                    eprintln!(
+                        "pvz-relay-server room evict room={} seat={seat} role=player phase={phase_label} reason=single_offline_abort",
+                        self.id
+                    );
+                }
+            }
             #[cfg(feature = "online-server")]
             self.end_stats(now, "disconnect");
             if self.phase == Phase::Playing
@@ -3978,11 +4107,25 @@ impl RoomState {
             .is_some_and(|m| m.id == target_id && !m.online());
         if !target_still_offline {
             self.kick_vote = None;
+            #[cfg(feature = "online-server")]
+            if self.settings.port.is_none() {
+                eprintln!(
+                    "pvz-relay-server room kick_vote room={} target_seat={target_seat} outcome=cancelled",
+                    self.id
+                );
+            }
             return true;
         }
         let voters = self.eligible_kick_voters(target_seat);
         if voters.is_empty() {
             self.kick_vote = None;
+            #[cfg(feature = "online-server")]
+            if self.settings.port.is_none() {
+                eprintln!(
+                    "pvz-relay-server room kick_vote room={} target_seat={target_seat} outcome=cancelled",
+                    self.id
+                );
+            }
             return true;
         }
         if let Some(vote) = &mut self.kick_vote {
@@ -4002,6 +4145,13 @@ impl RoomState {
         let undecided = total.saturating_sub(yes + no);
         if yes >= needed {
             self.kick_vote = None;
+            #[cfg(feature = "online-server")]
+            if self.settings.port.is_none() {
+                eprintln!(
+                    "pvz-relay-server room kick_vote room={} target_seat={target_seat} outcome=passed",
+                    self.id
+                );
+            }
             self.evict_offline_seat(target_seat, now);
             return true;
         }
@@ -4009,6 +4159,13 @@ impl RoomState {
             let name = self.member(target_seat).name.clone();
             self.member_mut(target_seat).kick_vote_cooldown_until = Some(now + KICK_VOTE_COOLDOWN);
             self.kick_vote = None;
+            #[cfg(feature = "online-server")]
+            if self.settings.port.is_none() {
+                eprintln!(
+                    "pvz-relay-server room kick_vote room={} target_seat={target_seat} outcome=failed",
+                    self.id
+                );
+            }
             self.announce_system(format!("kick_vote_fail:{target_seat}:{name}"));
             return true;
         }

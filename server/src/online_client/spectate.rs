@@ -19,8 +19,9 @@ use tokio_tungstenite::tungstenite::{Bytes, Message};
 
 use super::{
     net::{
-        Code, Endpoint, INVALID_RESPONSE, ServerSocket, TIMEOUT, UNAVAILABLE, open_websocket, read_frame,
-        read_message, send, send_message,
+        Code, Endpoint, INVALID_RESPONSE, SPECTATE_WRITE_TIMEOUT, ServerSocket, TIMEOUT, UNAVAILABLE,
+        open_websocket, read_frame_with_timeout, read_message_with_timeout, send_message_with_timeout,
+        send_with_timeout,
     },
     peer::Peer,
 };
@@ -499,16 +500,17 @@ impl Spectate {
             // Drain priority v2 control frames (e.g. RC with hot cursor) before JSON Watch
             // so the server receives RC first and preserves hot delta resume.
             while let Some(ctrl) = self.pop_v2_control(session) {
-                send_message(socket, Message::Binary(ctrl)).await?;
+                send_message_with_timeout(socket, Message::Binary(ctrl), SPECTATE_WRITE_TIMEOUT).await?;
             }
             let target = desire.borrow_and_update().target;
             if watched != target {
-                send(
+                send_with_timeout(
                     socket,
                     Request::Watch {
                         seat: target.seat,
                         generation: target.generation,
                     },
+                    SPECTATE_WRITE_TIMEOUT,
                 )
                 .await?;
                 watched = target;
@@ -526,14 +528,14 @@ impl Spectate {
                     }
                     let active = limits.fps != 0;
                     next_ping = now + Duration::from_millis(if active { 500 } else { 2000 });
-                    send_message(socket, Message::Ping(probe.ping(now, active))).await?;
+                    send_message_with_timeout(socket, Message::Ping(probe.ping(now, active)), SPECTATE_WRITE_TIMEOUT).await?;
                 }
                 message = socket.next() => {
                     read_deadline = Instant::now() + READ_IDLE_TIMEOUT;
                     if let Some(Ok(Message::Pong(data))) = &message {
                         probe.echo(data, Instant::now(), &mut pacing);
                     }
-                    match read_message(socket, message).await? {
+                    match read_message_with_timeout(socket, message, SPECTATE_WRITE_TIMEOUT).await? {
                         Some(Message::Text(text)) => match parse_reply(&text)? {
                             Reply::Publish { max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms } => {
                                 let next = Limits::new(max_bytes_per_sec, max_fps, max_frame_bytes, recommended_interval_ms);
@@ -560,7 +562,7 @@ impl Spectate {
                     if counts_as_frame {
                         last_upload = sent_at;
                     }
-                    send_message(socket, Message::Binary(frame)).await?;
+                    send_message_with_timeout(socket, Message::Binary(frame), SPECTATE_WRITE_TIMEOUT).await?;
                     let now = Instant::now();
                     if counts_as_frame {
                         byte_deadline = now + interval;
@@ -605,17 +607,18 @@ async fn connect(
 
 async fn bind(address: &Endpoint, ticket: &str) -> Result<ServerSocket, Code> {
     let mut socket = open_websocket(address, "/spectate", WS_MESSAGE_LIMIT).await?;
-    send(
+    send_with_timeout(
         &mut socket,
         Request::Bind {
             ticket,
             protocol_version: super::net::VERSION,
         },
+        SPECTATE_WRITE_TIMEOUT,
     )
     .await?;
     loop {
         let message = socket.next().await;
-        if let Some(text) = read_frame(&mut socket, message).await? {
+        if let Some(text) = read_frame_with_timeout(&mut socket, message, SPECTATE_WRITE_TIMEOUT).await? {
             return match parse_reply(&text)? {
                 Reply::Bound => Ok(socket),
                 Reply::Error { code } => Err(side_error(&code)),

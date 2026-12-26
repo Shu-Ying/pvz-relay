@@ -144,11 +144,91 @@ fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     assert_eq!(config.seat_modifiers(3).budget_mult, 2.0);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapThemeConfig {
+    pub id: String,
+    pub theme_id: u8,
+    pub base_map: crate::stage::StageMap,
+    pub ext_slot: usize,
+    pub race_weight: u32,
+    pub score_weight: u32,
+}
+
 pub struct GameConfig {
     json: Vec<u8>,
     hash: String,
     values: Value,
     day_waterways: Option<[[u8; 9]; 5]>,
+    map_themes: Vec<MapThemeConfig>,
+}
+
+fn parse_map_themes(values: &Value) -> io::Result<Vec<MapThemeConfig>> {
+    let Some(raw) = values.get("mapThemes").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let invalid = |reason: &str| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("mapThemes: {reason}"))
+    };
+    let items = raw.as_array().ok_or_else(|| invalid("must be an array"))?;
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_themes = std::collections::HashSet::new();
+    for item in items {
+        let obj = item.as_object().ok_or_else(|| invalid("entry must be an object"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            })
+            .ok_or_else(|| invalid("id must be a non-empty lowercase ASCII identifier"))?;
+        if !seen_ids.insert(id.to_owned()) {
+            return Err(invalid("duplicate id"));
+        }
+        let theme_id_raw = obj
+            .get("themeId")
+            .and_then(Value::as_u64)
+            .filter(|&v| (1..=255).contains(&v))
+            .ok_or_else(|| invalid("themeId must be an integer in 1..=255"))?;
+        let theme_id = theme_id_raw as u8;
+        if !seen_themes.insert(theme_id) {
+            return Err(invalid("duplicate themeId"));
+        }
+        let base_map = match obj.get("baseMap").and_then(Value::as_str) {
+            Some("day") => crate::stage::StageMap::Day,
+            Some("night") => crate::stage::StageMap::Night,
+            _ => return Err(invalid("baseMap must be \"day\" or \"night\"")),
+        };
+        let ext_slot_raw = obj
+            .get("extSlot")
+            .and_then(Value::as_u64)
+            .filter(|&v| (32..64).contains(&v))
+            .ok_or_else(|| invalid("extSlot must be an integer in 32..64"))?;
+        let race_weight = obj
+            .get("raceWeight")
+            .and_then(Value::as_u64)
+            .filter(|&v| v <= 1_000_000)
+            .ok_or_else(|| invalid("raceWeight must be a non-negative integer"))?
+            as u32;
+        let score_weight = obj
+            .get("scoreWeight")
+            .and_then(Value::as_u64)
+            .filter(|&v| v <= 1_000_000)
+            .ok_or_else(|| invalid("scoreWeight must be a non-negative integer"))?
+            as u32;
+        out.push(MapThemeConfig {
+            id: id.to_owned(),
+            theme_id,
+            base_map,
+            ext_slot: ext_slot_raw as usize,
+            race_weight,
+            score_weight,
+        });
+    }
+    Ok(out)
 }
 
 // 0 is LAND. 1..=4 are POOL with END, LEFT, UP and DOWN respectively.
@@ -252,11 +332,16 @@ impl GameConfig {
         }
         let hash = hex(ring::digest::digest(&ring::digest::SHA256, &json).as_ref());
         let day_waterways = parse_day_waterways(&values)?;
-        Ok(Self { json, hash, values, day_waterways })
+        let map_themes = parse_map_themes(&values)?;
+        Ok(Self { json, hash, values, day_waterways, map_themes })
     }
 
     pub(crate) fn day_waterways(&self) -> Option<&[[u8; 9]; 5]> {
         self.day_waterways.as_ref()
+    }
+
+    pub fn map_themes(&self) -> &[MapThemeConfig] {
+        &self.map_themes
     }
 
     pub fn from_file(path: &std::path::Path) -> io::Result<Self> {
@@ -1121,4 +1206,75 @@ fn boss_puppeteer_config_matches_shipped_example_and_bounds() {
     assert_eq!(parsed.visit_duration_ticks, defaults.visit_duration_ticks);
     assert_eq!(parsed.exposed_window_ticks, defaults.exposed_window_ticks);
     assert_eq!(parsed.summon_interval_ticks, defaults.summon_interval_ticks);
+}
+
+#[test]
+fn map_themes_config_matches_shipped_example_and_validation() {
+    let raw_shipped = include_bytes!("../game_config.json");
+    let raw_example = include_bytes!("../game_config.example.json");
+    assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
+
+    let shipped = GameConfig::parse(raw_shipped).unwrap();
+    let themes = shipped.map_themes();
+    assert_eq!(themes.len(), 2);
+    assert_eq!(themes[0].id, "ancient_egypt");
+    assert_eq!(themes[0].theme_id, 1);
+    assert_eq!(themes[0].base_map, crate::stage::StageMap::Day);
+    assert_eq!(themes[0].ext_slot, 32);
+    assert_eq!(themes[0].race_weight, 35);
+    assert_eq!(themes[0].score_weight, 35);
+    assert_eq!(themes[1].id, "dark_ages");
+    assert_eq!(themes[1].theme_id, 2);
+    assert_eq!(themes[1].base_map, crate::stage::StageMap::Night);
+    assert_eq!(themes[1].ext_slot, 33);
+    assert_eq!(themes[1].race_weight, 35);
+    assert_eq!(themes[1].score_weight, 35);
+
+    // Omitting mapThemes is valid (defaults to empty).
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert!(empty.map_themes().is_empty());
+
+    // Zero weight is valid (hot-disable).
+    let disabled = GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "ancient_egypt", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": 0, "scoreWeight": 0 }] }"#,
+    )
+    .unwrap();
+    assert_eq!(disabled.map_themes()[0].race_weight, 0);
+
+    // Invalid themeId == 0
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 0, "baseMap": "day", "extSlot": 32, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+
+    // Duplicate themeId
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [
+            { "id": "a", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": 10, "scoreWeight": 10 },
+            { "id": "b", "themeId": 1, "baseMap": "night", "extSlot": 33, "raceWeight": 10, "scoreWeight": 10 }
+        ] }"#,
+    )
+    .is_err());
+
+    // Invalid baseMap ("pool")
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "pool", "extSlot": 32, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+
+    // Invalid extSlot (31 and 64)
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "day", "extSlot": 31, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "day", "extSlot": 64, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+
+    // Negative weight
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": -1, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
 }

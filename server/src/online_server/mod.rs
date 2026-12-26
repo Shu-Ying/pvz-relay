@@ -63,6 +63,13 @@ pub async fn run() -> io::Result<()> {
     };
     let config::Candidate { settings, filter } = config::Candidate::read(&config_path)?;
     if check {
+        if let Some(game_cfg) = std::env::var_os("PVZ_GAME_CONFIG").filter(|p| !p.is_empty()) {
+            crate::game_config::GameConfig::from_file(std::path::Path::new(&game_cfg))?;
+        } else if let Some(sibling) = config_path.parent().map(|d| d.join("game_config.json"))
+            && sibling.is_file()
+        {
+            crate::game_config::GameConfig::from_file(&sibling)?;
+        }
         println!(
             "OK {} bind={} max_rooms={}",
             config_path.display(),

@@ -141,7 +141,9 @@ if ($Upstream) {
         'hud_tomb_crest.png',
         'hud_tomb_panel.png',
         'hud_rush_medallion.png',
-        'fx_star_sparkle.png'
+        'fx_star_sparkle.png',
+        'plant_detail_panel.png',
+        'plant_info_badge.png'
     )
     $uiFont = Join-Path $root 'local\zh-CN\data\zh-CN-font.ttf'
     if (Test-Path -LiteralPath $uiFont -PathType Leaf) {

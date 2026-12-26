@@ -37,13 +37,27 @@ pub const ZOMBIE_PUPPETEER: u32 = 34;
 pub const ZOMBIE_PUPPET: u32 = 35;
 pub(crate) const EXPLORER_SLOT: usize = 6;
 pub(crate) const PUPPETEER_SLOT: usize = 7;
+pub(crate) const MAP_THEME_SLOT_BASE: usize = 32;
+pub(crate) const MAP_THEME_SLOT_END: usize = 64;
+#[allow(dead_code)]
+pub(crate) const ANCIENT_EGYPT_SLOT: usize = 32;
+#[allow(dead_code)]
+pub(crate) const DARK_AGES_SLOT: usize = 33;
+
+pub(crate) const fn is_map_theme_slot(slot: usize) -> bool {
+    slot >= MAP_THEME_SLOT_BASE && slot < MAP_THEME_SLOT_END
+}
+
+pub(crate) fn has_extension_slot(extensions: &[u64], slot: usize) -> bool {
+    extensions.get(slot).copied().unwrap_or_default() != 0
+}
 
 pub(crate) fn has_explorer(extensions: &[u64]) -> bool {
-    extensions.get(EXPLORER_SLOT).copied().unwrap_or_default() != 0
+    has_extension_slot(extensions, EXPLORER_SLOT)
 }
 
 pub(crate) fn has_puppeteer(extensions: &[u64]) -> bool {
-    extensions.get(PUPPETEER_SLOT).copied().unwrap_or_default() != 0
+    has_extension_slot(extensions, PUPPETEER_SLOT)
 }
 
 pub const MAX_DIFFICULTY: u8 = 3;
@@ -350,13 +364,51 @@ pub fn row_to_mower_slot(row: u8, is_six_row: bool) -> Option<u8> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapTheme {
+    #[default]
+    Classic = 0,
+    AncientEgypt = 1,
+    DarkAges = 2,
+}
+
+impl MapTheme {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::AncientEgypt,
+            2 => Self::DarkAges,
+            _ => Self::Classic,
+        }
+    }
+
+    pub fn base_map(self) -> Option<StageMap> {
+        match self {
+            Self::Classic => None,
+            Self::AncientEgypt => Some(StageMap::Day),
+            Self::DarkAges => Some(StageMap::Night),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct StageConfig {
     pub map: StageMap,
+    pub map_theme: MapTheme,
     pub flags: u32,
     pub base: f32,
     pub step: f32,
     pub zombie_pool: &'static [u32],
+}
+
+const fn classic_stage(map: StageMap, flags: u32, base: f32, step: f32, zombie_pool: &'static [u32]) -> StageConfig {
+    StageConfig {
+        map,
+        map_theme: MapTheme::Classic,
+        flags,
+        base,
+        step,
+        zombie_pool,
+    }
 }
 
 impl StageConfig {
@@ -403,49 +455,128 @@ pub const LIGHTNING_NIGHT: &str = "lightning_night";
 pub const COLUMN_LIKE_YOU_SEE_EM: &str = "column_like_you_see_em";
 
 pub const FAST_STAGES: &[StageConfig] = &[
-    StageConfig { map: StageMap::Day, flags: 1, base: 2.5, step: 1.50, zombie_pool: FAST_DAY_POOL },
-    StageConfig { map: StageMap::Night, flags: 2, base: 2.0, step: 0.85, zombie_pool: FAST_NIGHT_POOL },
-    StageConfig { map: StageMap::Pool, flags: 2, base: 3.0, step: 1.15, zombie_pool: FAST_POOL_POOL },
-    StageConfig { map: StageMap::Fog, flags: 2, base: 3.5, step: 1.30, zombie_pool: FAST_FOG_POOL },
-    StageConfig { map: StageMap::Roof, flags: 3, base: 3.5, step: 1.05, zombie_pool: FAST_ROOF_POOL },
+    classic_stage(StageMap::Day, 1, 2.5, 1.50, FAST_DAY_POOL),
+    classic_stage(StageMap::Night, 2, 2.0, 0.85, FAST_NIGHT_POOL),
+    classic_stage(StageMap::Pool, 2, 3.0, 1.15, FAST_POOL_POOL),
+    classic_stage(StageMap::Fog, 2, 3.5, 1.30, FAST_FOG_POOL),
+    classic_stage(StageMap::Roof, 3, 3.5, 1.05, FAST_ROOF_POOL),
 ];
 
 pub const NORMAL_STAGES: &[StageConfig] = &[
-    StageConfig { map: StageMap::Day, flags: 1, base: 2.5, step: 1.50, zombie_pool: FAST_DAY_POOL },
-    StageConfig { map: StageMap::Night, flags: 2, base: 2.0, step: 0.85, zombie_pool: FAST_NIGHT_POOL },
-    StageConfig { map: StageMap::Pool, flags: 2, base: 2.5, step: 1.00, zombie_pool: NORMAL_POOL_1 },
-    StageConfig { map: StageMap::Pool, flags: 3, base: 3.0, step: 1.10, zombie_pool: FAST_POOL_POOL },
-    StageConfig { map: StageMap::Fog, flags: 2, base: 3.5, step: 1.30, zombie_pool: FAST_FOG_POOL },
-    StageConfig { map: StageMap::Roof, flags: 3, base: 3.0, step: 1.00, zombie_pool: NORMAL_ROOF_1 },
-    StageConfig { map: StageMap::Roof, flags: 3, base: 3.5, step: 1.15, zombie_pool: FAST_ROOF_POOL },
+    classic_stage(StageMap::Day, 1, 2.5, 1.50, FAST_DAY_POOL),
+    classic_stage(StageMap::Night, 2, 2.0, 0.85, FAST_NIGHT_POOL),
+    classic_stage(StageMap::Pool, 2, 2.5, 1.00, NORMAL_POOL_1),
+    classic_stage(StageMap::Pool, 3, 3.0, 1.10, FAST_POOL_POOL),
+    classic_stage(StageMap::Fog, 2, 3.5, 1.30, FAST_FOG_POOL),
+    classic_stage(StageMap::Roof, 3, 3.0, 1.00, NORMAL_ROOF_1),
+    classic_stage(StageMap::Roof, 3, 3.5, 1.15, FAST_ROOF_POOL),
 ];
 
 pub const HARD_STAGES: &[StageConfig] = &[
-    StageConfig { map: StageMap::Day, flags: 2, base: 2.0, step: 0.80, zombie_pool: FAST_DAY_POOL },
-    StageConfig { map: StageMap::Day, flags: 2, base: 2.5, step: 0.95, zombie_pool: HARD_DAY_2 },
-    StageConfig { map: StageMap::Night, flags: 2, base: 2.5, step: 0.90, zombie_pool: HARD_NIGHT_1 },
-    StageConfig { map: StageMap::Night, flags: 3, base: 2.5, step: 1.00, zombie_pool: HARD_NIGHT_2 },
-    StageConfig { map: StageMap::Pool, flags: 2, base: 2.5, step: 1.00, zombie_pool: NORMAL_POOL_1 },
-    StageConfig { map: StageMap::Pool, flags: 3, base: 3.5, step: 1.15, zombie_pool: HARD_POOL_3 },
-    StageConfig { map: StageMap::Fog, flags: 3, base: 3.5, step: 1.20, zombie_pool: HARD_FOG_2 },
-    StageConfig { map: StageMap::Roof, flags: 3, base: 3.5, step: 1.15, zombie_pool: HARD_ROOF_2 },
-    StageConfig { map: StageMap::Roof, flags: 4, base: 3.5, step: 1.20, zombie_pool: HARD_ROOF_3 },
+    classic_stage(StageMap::Day, 2, 2.0, 0.80, FAST_DAY_POOL),
+    classic_stage(StageMap::Day, 2, 2.5, 0.95, HARD_DAY_2),
+    classic_stage(StageMap::Night, 2, 2.5, 0.90, HARD_NIGHT_1),
+    classic_stage(StageMap::Night, 3, 2.5, 1.00, HARD_NIGHT_2),
+    classic_stage(StageMap::Pool, 2, 2.5, 1.00, NORMAL_POOL_1),
+    classic_stage(StageMap::Pool, 3, 3.5, 1.15, HARD_POOL_3),
+    classic_stage(StageMap::Fog, 3, 3.5, 1.20, HARD_FOG_2),
+    classic_stage(StageMap::Roof, 3, 3.5, 1.15, HARD_ROOF_2),
+    classic_stage(StageMap::Roof, 4, 3.5, 1.20, HARD_ROOF_3),
 ];
 
 pub const EXTREME_STAGES: &[StageConfig] = &[
-    StageConfig { map: StageMap::Day, flags: 2, base: 2.0, step: 0.80, zombie_pool: FAST_DAY_POOL },
-    StageConfig { map: StageMap::Day, flags: 2, base: 2.5, step: 0.95, zombie_pool: HARD_DAY_2 },
-    StageConfig { map: StageMap::Night, flags: 2, base: 2.5, step: 0.90, zombie_pool: HARD_NIGHT_1 },
-    StageConfig { map: StageMap::Night, flags: 3, base: 2.5, step: 1.00, zombie_pool: HARD_NIGHT_2 },
-    StageConfig { map: StageMap::Pool, flags: 2, base: 2.5, step: 1.00, zombie_pool: NORMAL_POOL_1 },
-    StageConfig { map: StageMap::Pool, flags: 3, base: 3.0, step: 1.05, zombie_pool: FAST_POOL_POOL },
-    StageConfig { map: StageMap::Pool, flags: 3, base: 3.5, step: 1.15, zombie_pool: HARD_POOL_3 },
-    StageConfig { map: StageMap::Fog, flags: 2, base: 3.0, step: 1.15, zombie_pool: HARD_FOG_1 },
-    StageConfig { map: StageMap::Fog, flags: 3, base: 3.5, step: 1.20, zombie_pool: HARD_FOG_2 },
-    StageConfig { map: StageMap::Roof, flags: 3, base: 3.0, step: 1.05, zombie_pool: HARD_ROOF_1 },
-    StageConfig { map: StageMap::Roof, flags: 3, base: 3.5, step: 1.15, zombie_pool: HARD_ROOF_2 },
-    StageConfig { map: StageMap::Roof, flags: 4, base: 3.5, step: 1.20, zombie_pool: HARD_ROOF_3 },
+    classic_stage(StageMap::Day, 2, 2.0, 0.80, FAST_DAY_POOL),
+    classic_stage(StageMap::Day, 2, 2.5, 0.95, HARD_DAY_2),
+    classic_stage(StageMap::Night, 2, 2.5, 0.90, HARD_NIGHT_1),
+    classic_stage(StageMap::Night, 3, 2.5, 1.00, HARD_NIGHT_2),
+    classic_stage(StageMap::Pool, 2, 2.5, 1.00, NORMAL_POOL_1),
+    classic_stage(StageMap::Pool, 3, 3.0, 1.05, FAST_POOL_POOL),
+    classic_stage(StageMap::Pool, 3, 3.5, 1.15, HARD_POOL_3),
+    classic_stage(StageMap::Fog, 2, 3.0, 1.15, HARD_FOG_1),
+    classic_stage(StageMap::Fog, 3, 3.5, 1.20, HARD_FOG_2),
+    classic_stage(StageMap::Roof, 3, 3.0, 1.05, HARD_ROOF_1),
+    classic_stage(StageMap::Roof, 3, 3.5, 1.15, HARD_ROOF_2),
+    classic_stage(StageMap::Roof, 4, 3.5, 1.20, HARD_ROOF_3),
 ];
+
+pub const MAP_THEME_CLASSIC_BASE_WEIGHT: u64 = 100;
+
+pub fn roll_stage_map_theme(
+    map: StageMap,
+    stage_index: usize,
+    is_score_mode: bool,
+    config: &GameConfig,
+    shared_extensions: &[u64],
+    wave_seed: u64,
+) -> MapTheme {
+    if !matches!(map, StageMap::Day | StageMap::Night) {
+        return MapTheme::Classic;
+    }
+    let mut candidates: Vec<(MapTheme, u64)> = Vec::new();
+    let mut total_weight = MAP_THEME_CLASSIC_BASE_WEIGHT;
+    for entry in config.map_themes() {
+        if entry.base_map != map {
+            continue;
+        }
+        let theme = MapTheme::from_u8(entry.theme_id);
+        if theme == MapTheme::Classic || theme.base_map() != Some(map) {
+            continue;
+        }
+        if !has_extension_slot(shared_extensions, entry.ext_slot) {
+            continue;
+        }
+        let w = u64::from(if is_score_mode { entry.score_weight } else { entry.race_weight });
+        if w == 0 {
+            continue;
+        }
+        total_weight += w;
+        candidates.push((theme, w));
+    }
+    if candidates.is_empty() {
+        return MapTheme::Classic;
+    }
+    let mode_salt = if is_score_mode { 0x5343_4f52_4500_0000u64 } else { 0u64 };
+    let mut state = wave_seed
+        ^ 0x4d41_5054_4845_4d45u64
+        ^ mode_salt
+        ^ (stage_index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    let roll = z ^ (z >> 31);
+    let mut pick = roll % total_weight;
+    if pick < MAP_THEME_CLASSIC_BASE_WEIGHT {
+        return MapTheme::Classic;
+    }
+    pick -= MAP_THEME_CLASSIC_BASE_WEIGHT;
+    for (theme, w) in candidates {
+        if pick < w {
+            return theme;
+        }
+        pick -= w;
+    }
+    MapTheme::Classic
+}
+
+pub(crate) fn assign_stage_map_themes(
+    stages: &mut [StageConfig],
+    is_score_mode: bool,
+    config: &GameConfig,
+    shared_extensions: &[u64],
+    wave_seed: u64,
+) {
+    for (index, stage) in stages.iter_mut().enumerate() {
+        stage.map_theme = roll_stage_map_theme(
+            stage.map,
+            index,
+            is_score_mode,
+            config,
+            shared_extensions,
+            wave_seed,
+        );
+    }
+}
 
 pub fn stages_for_difficulty(difficulty: Difficulty) -> &'static [StageConfig] {
     match difficulty {
@@ -1195,7 +1326,7 @@ mod progression_tests {
 
     #[test]
     fn explorer_is_filtered_before_sampling_without_resetting_custom_pool() {
-        let stage = StageConfig { map: StageMap::Night, flags: 2, base: 32.0, step: 1.0, zombie_pool: FAST_NIGHT_POOL };
+        let stage = StageConfig { map: StageMap::Night, map_theme: MapTheme::Classic, flags: 2, base: 32.0, step: 1.0, zombie_pool: FAST_NIGHT_POOL };
         let config = GameConfig::parse(br#"{"waves":{"stages":{"fast":{"1":{"zombiePool":[0,33]},"2":{"zombiePool":[0,33]}}}}}"#).unwrap();
         let sample = |key, ext: &[u64], full| generate_room_waves(
             &stage, key, ext, Difficulty::Fast, 0.0, false, full, false, false,

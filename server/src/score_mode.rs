@@ -6,7 +6,7 @@ use crate::{
     game_config::GameConfig,
     stage::{
         ARMORED_SPAWNS, COLUMN_LIKE_YOU_SEE_EM, FULL_POOL, GIANT_TOSS_ARENA, LIGHTNING_NIGHT,
-        MAX_WAVE_ENTRIES, NO_SPAWN_ARMOR, SNOW_SKATING, SpawnArmor, StageConfig, StageMap,
+        MAX_WAVE_ENTRIES, MapTheme, NO_SPAWN_ARMOR, SNOW_SKATING, SpawnArmor, StageConfig, StageMap,
         WATERWAY_TRACKS, ZOMBIE_BACKUP_DANCER, ZOMBIE_BALLOON, ZOMBIE_BOBSLED, ZOMBIE_BUNGEE,
         ZOMBIE_CATAPULT, ZOMBIE_DANCER, ZOMBIE_DIGGER, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_DOOR,
         ZOMBIE_DUCKY_TUBE, ZOMBIE_EXPLORER, ZOMBIE_FLAG, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR,
@@ -417,6 +417,7 @@ pub fn mutator_name(id: &str) -> &str {
 #[derive(Debug, Clone)]
 pub struct ScoreStagePlan {
     pub map: StageMap,
+    pub map_theme: MapTheme,
     pub mutator_id: Option<String>,
 }
 
@@ -459,7 +460,7 @@ pub fn build_score_stage_plans(
     if !cfg.allow_stage_mutators {
         return chosen_maps
             .iter()
-            .map(|&map| ScoreStagePlan { map, mutator_id: None })
+            .map(|&map| ScoreStagePlan { map, map_theme: MapTheme::Classic, mutator_id: None })
             .collect();
     }
 
@@ -493,9 +494,27 @@ pub fn build_score_stage_plans(
             used_mutators.insert(chosen.clone());
             Some(chosen)
         };
-        plans.push(ScoreStagePlan { map, mutator_id });
+        plans.push(ScoreStagePlan { map, map_theme: MapTheme::Classic, mutator_id });
     }
     plans
+}
+
+pub fn assign_score_stage_themes(
+    plans: &mut [ScoreStagePlan],
+    config: &GameConfig,
+    shared_extensions: &[u64],
+    wave_seed: u64,
+) {
+    for (index, plan) in plans.iter_mut().enumerate() {
+        plan.map_theme = crate::stage::roll_stage_map_theme(
+            plan.map,
+            index,
+            true,
+            config,
+            shared_extensions,
+            wave_seed,
+        );
+    }
 }
 
 pub fn build_score_stage_configs(plans: &[ScoreStagePlan]) -> Vec<StageConfig> {
@@ -504,6 +523,7 @@ pub fn build_score_stage_configs(plans: &[ScoreStagePlan]) -> Vec<StageConfig> {
         .iter()
         .map(|plan| StageConfig {
             map: plan.map,
+            map_theme: plan.map_theme,
             flags: 1,
             base: 1.0,
             step: 1.0,

@@ -2,7 +2,7 @@ use super::maintenance;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     io::{self, Cursor},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -37,7 +37,8 @@ use super::{
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_LOGS_PER_SECOND: u32 = 20;
 const HEADER_LIMIT: u64 = 8192;
 const MESSAGE_LIMIT: usize = 4096;
 const GAME_MAX_WRITE_BUFFER: usize = 1024 * 1024;
@@ -119,6 +120,68 @@ impl Route {
 type Socket =
     WebSocketStream<Join<Chain<Cursor<Vec<u8>>, BufReader<OwnedReadHalf>>, spectate::SocketWriter>>;
 
+struct LogRateWindow {
+    window_start: Instant,
+    emitted: u32,
+    suppressed: u64,
+}
+
+pub(super) struct LogRateLimiter {
+    limit_per_sec: u32,
+    state: Mutex<LogRateWindow>,
+}
+
+impl LogRateLimiter {
+    pub(super) fn new(limit_per_sec: u32, start: Instant) -> Self {
+        Self {
+            limit_per_sec,
+            state: Mutex::new(LogRateWindow {
+                window_start: start,
+                emitted: 0,
+                suppressed: 0,
+            }),
+        }
+    }
+
+    pub(super) fn check_at(&self, now: Instant) -> Option<u64> {
+        let mut guard = self.state.lock().unwrap();
+        if now.saturating_duration_since(guard.window_start) >= Duration::from_secs(1) {
+            let prev_suppressed = guard.suppressed;
+            guard.window_start = now;
+            guard.emitted = 1;
+            guard.suppressed = 0;
+            return Some(prev_suppressed);
+        }
+        if guard.emitted < self.limit_per_sec {
+            guard.emitted += 1;
+            Some(0)
+        } else {
+            guard.suppressed += 1;
+            None
+        }
+    }
+}
+
+fn rate_limited_log_check(now: Instant) -> Option<u64> {
+    static LOG_LIMITER: OnceLock<LogRateLimiter> = OnceLock::new();
+    LOG_LIMITER
+        .get_or_init(|| LogRateLimiter::new(MAX_LOGS_PER_SECOND, now))
+        .check_at(now)
+}
+
+fn safe_room_id(raw: &str) -> &str {
+    if !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        raw
+    } else {
+        "invalid"
+    }
+}
+
 pub(super) async fn handle(
     socket: TcpStream,
     connection: u64,
@@ -133,6 +196,7 @@ pub(super) async fn handle(
     if socket.set_nodelay(true).is_err() {
         return;
     }
+    crate::network::enable_tcp_keepalive(&socket);
     let Ok(Ok(Some((mut ws, route, _slot, updates)))) =
         timeout(HTTP_TIMEOUT, accept(socket, settings, rooms, avatar_cache, slots, header_slot)).await
     else {
@@ -439,8 +503,17 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     spectate: Option<&spectate::Service>,
     updates: bool,
 ) {
-    let Ok(Some(Ok(Message::Text(hello)))) = timeout(HELLO_TIMEOUT, ws.next()).await else {
-        return;
+    let hello = match timeout(HELLO_TIMEOUT, ws.next()).await {
+        Ok(Some(Ok(Message::Text(hello)))) => hello,
+        Err(_) => {
+            eprintln!("pvz-relay-server game disconnect room=- role=none reason=hello_timeout");
+            return;
+        }
+        Ok(Some(Err(_))) => {
+            eprintln!("pvz-relay-server game disconnect room=- role=none reason=ws_error");
+            return;
+        }
+        _ => return,
     };
     let min_protocol = settings.min_protocol();
     let mut hello_uid = None;
@@ -476,7 +549,11 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         },
     };
     let authenticated = matches!(reply, Reply::Hello { .. });
-    if write_reply(ws, reply).await.is_err() || !authenticated {
+    if write_reply(ws, reply).await.is_err() {
+        eprintln!("pvz-relay-server game disconnect room=- role=none reason=write_timeout");
+        return;
+    }
+    if !authenticated {
         return;
     }
 
@@ -487,9 +564,11 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut idle = tokio::time::Instant::now() + IDLE_TIMEOUT;
     let mut membership: Option<Membership> = None;
+    let mut last_room_id = String::from("-");
+    let mut last_role: &'static str = "none";
     let mut period_start = Instant::now();
     let mut requests = 0;
-    loop {
+    let disconnect_reason: &'static str = loop {
         let frame = tokio::select! {
             biased;
             revocation = wait_for_revocation(&mut membership) => {
@@ -513,7 +592,7 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
                         let _ = write_reply(ws, Reply::Error { code: rev.code }).await;
                     }
                 }
-                break;
+                break "revoked";
             }
             _ = events.changed(), if updates => {
                 tick.reset_immediately();
@@ -522,13 +601,18 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             _ = tick.tick(), if updates => {
                 if let Some(msg) = status_frame(rooms)
                     && !timeout(WRITE_TIMEOUT, ws.send(msg)).await.is_ok_and(|r| r.is_ok()) {
-                    break;
+                    break "write_timeout";
                 }
                 continue;
             }
             frame = tokio::time::timeout_at(idle, ws.next()) => frame,
         };
-        let Ok(Some(Ok(frame))) = frame else { break };
+        let frame = match frame {
+            Ok(Some(Ok(frame))) => frame,
+            Err(_) => break "idle_timeout",
+            Ok(None) => break "client_eof",
+            Ok(Some(Err(_))) => break "ws_error",
+        };
         idle = tokio::time::Instant::now() + IDLE_TIMEOUT;
         let now = Instant::now();
         if now.duration_since(period_start) >= Duration::from_secs(1) {
@@ -538,17 +622,27 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
         requests += 1;
         if requests > MAX_REQUESTS_PER_SECOND {
             let _ = write_reply(ws, Reply::Error { code: "RATE_LIMIT" }).await;
-            break;
+            break "rate_limit";
         }
         let is_settlement = if membership.is_none() {
             crate::room_service::is_coin_settlement
         } else {
             crate::room_service::is_live_coin_settlement
         };
+        let mut reject_ctx: Option<(&'static str, String)> = None;
         let reply = match frame {
             Message::Text(text) => match serde_json::from_str::<Request>(&text) {
                 Ok(mut request) => {
                     drop(text);
+                    reject_ctx = match &request {
+                        Request::Join { room_id, .. } => {
+                            Some(("join", safe_room_id(room_id).to_owned()))
+                        }
+                        Request::Resume { room_id, .. } => {
+                            Some(("resume", safe_room_id(room_id).to_owned()))
+                        }
+                        _ => None,
+                    };
                     match &mut request {
                         Request::Create { client_uid, .. }
                         | Request::Join { client_uid, .. }
@@ -566,14 +660,42 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
                     .await
                     .is_ok_and(|result| result.is_ok())
                 {
-                    break;
+                    break "write_timeout";
                 }
                 continue;
             }
             Message::Pong(_) => continue,
-            Message::Close(_) => break,
+            Message::Close(_) => break "client_eof",
             _ => Err("INVALID"),
         };
+        if let Some(member) = membership.as_ref() {
+            let (id, role) = member.log_info();
+            last_room_id = id;
+            last_role = role;
+        }
+        if let Some((op, room_id)) = reject_ctx {
+            let rejected_err = match &reply {
+                Err(code) => Some(*code),
+                Ok(Reply::Command { text }) if is_settlement(text) => text
+                    .strip_suffix('\n')
+                    .and_then(|s| s.rsplit_once("\nERR "))
+                    .map(|(_, code)| code),
+                _ => None,
+            };
+            if let Some(err_code) = rejected_err
+                && let Some(suppressed) = rate_limited_log_check(now)
+            {
+                if suppressed > 0 {
+                    eprintln!(
+                        "pvz-relay-server game reject op={op} room={room_id} err={err_code} suppressed={suppressed}"
+                    );
+                } else {
+                    eprintln!(
+                        "pvz-relay-server game reject op={op} room={room_id} err={err_code}"
+                    );
+                }
+            }
+        }
         if updates && matches!(&reply, Ok(Reply::Joined { .. })) {
             tick.reset_immediately();
         }
@@ -583,12 +705,29 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
             .await
             .is_err()
         {
-            break;
+            break "write_timeout";
         }
         if settling {
             wait_coin_receipt(ws, &membership).await;
-            break;
+            break "revoked";
         }
+    };
+    if disconnect_reason == "rate_limit" {
+        if let Some(suppressed) = rate_limited_log_check(Instant::now()) {
+            if suppressed > 0 {
+                eprintln!(
+                    "pvz-relay-server game disconnect room={last_room_id} role={last_role} reason=rate_limit suppressed={suppressed}"
+                );
+            } else {
+                eprintln!(
+                    "pvz-relay-server game disconnect room={last_room_id} role={last_role} reason=rate_limit"
+                );
+            }
+        }
+    } else if disconnect_reason != "client_eof" || last_room_id != "-" {
+        eprintln!(
+            "pvz-relay-server game disconnect room={last_room_id} role={last_role} reason={disconnect_reason}"
+        );
     }
 }
 
@@ -1281,5 +1420,25 @@ async fn serve_avatar(
         AvatarServeResult::BadGateway => {
             write_empty_response(write, "502 Bad Gateway", "Cache-Control: no-store\r\n").await
         }
+    }
+}
+
+#[cfg(test)]
+mod rate_limiter_tests {
+    use super::LogRateLimiter;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn log_rate_limiter_caps_burst_and_reports_suppressed() {
+        let t0 = Instant::now();
+        let limiter = LogRateLimiter::new(20, t0);
+        for _ in 0..20 {
+            assert_eq!(limiter.check_at(t0), Some(0));
+        }
+        for _ in 0..30 {
+            assert_eq!(limiter.check_at(t0), None);
+        }
+        assert_eq!(limiter.check_at(t0 + Duration::from_secs(1)), Some(30));
+        assert_eq!(limiter.check_at(t0 + Duration::from_secs(1)), Some(0));
     }
 }

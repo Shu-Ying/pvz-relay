@@ -2877,5 +2877,23 @@
     "visitDurationTicks": 3000,
     "exposedWindowTicks": 800,
     "summonIntervalTicks": 700
-  }
+  },
+  "mapThemes": [
+    {
+      "id": "ancient_egypt",
+      "themeId": 1,
+      "baseMap": "day",
+      "extSlot": 32,
+      "raceWeight": 35,
+      "scoreWeight": 35
+    },
+    {
+      "id": "dark_ages",
+      "themeId": 2,
+      "baseMap": "night",
+      "extSlot": 33,
+      "raceWeight": 35,
+      "scoreWeight": 35
+    }
+  ]
 }
