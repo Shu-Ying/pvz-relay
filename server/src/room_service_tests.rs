@@ -1918,14 +1918,28 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
     assert!(
         command(&mut room, 1, "SYNC", now + Duration::from_secs(6)).contains("STATE 0 1 R 0 10\n")
     );
-    for second in [11, 16, 21, 26, 31] {
+    for second in (11..306).step_by(5) {
         assert_eq!(
             command(&mut room, 1, "PING", now + Duration::from_secs(second)),
             "PONG\n"
         );
     }
+    // At 36s (6s heartbeat + 30s trigger), vote-kick is offered instead of immediate abort.
+    let at_36 = {
+        let (mut r2, t0) = self::room(&["2", "0", "27015", "-", "-"]);
+        join(&mut r2, 2, "guest-key", "guest-id", "-", t0).unwrap();
+        start(&mut r2, t0, &[2]);
+        for s in [5, 10, 15, 20, 25, 30, 35] {
+            assert_eq!(command(&mut r2, 1, "PING", t0 + Duration::from_secs(s)), "PONG\n");
+        }
+        command(&mut r2, 1, "SYNC", t0 + Duration::from_secs(36))
+    };
+    assert!(at_36.contains("ROOM P 1 2 0 27015 "), "{at_36}");
+    assert!(at_36.contains("KICK_VOTE 1 2 "), "{at_36}");
+
+    // At 306s (6s heartbeat + 300s single-seat hard cap), match aborts cleanly.
     assert!(
-        command(&mut room, 1, "SYNC", now + Duration::from_secs(36))
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(306))
             .contains("ROOM F 1 2 0 27015 0 1 1 0 0 - room-id - A 0 1 0 0 RESULTS ANIM\n")
     );
     assert_eq!(
@@ -1934,16 +1948,16 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
             false,
             "host-secret",
             &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key"],
-            now + Duration::from_secs(36)
+            now + Duration::from_secs(306)
         ),
         Err("SESSION")
     );
     assert_eq!(
-        command(&mut room, 1, "M 2 CLEAR 0", now + Duration::from_secs(36)),
+        command(&mut room, 1, "M 2 CLEAR 0", now + Duration::from_secs(306)),
         "ERR MATCH\n"
     );
     assert!(
-        command(&mut room, 1, "SYNC", now + Duration::from_secs(41))
+        command(&mut room, 1, "SYNC", now + Duration::from_secs(311))
             .contains("ROOM W 0 2 0 27015 0 1 1 0 0 - room-id - R\n")
     );
     assert_eq!(
@@ -1953,7 +1967,7 @@ fn room_service_guest_heartbeat_timeout_pauses_then_aborts_the_battle() {
             "new-key",
             "new-guest",
             "-",
-            now + Duration::from_secs(41)
+            now + Duration::from_secs(311)
         ),
         Ok(())
     );
@@ -2913,7 +2927,7 @@ fn stats_leave_timeout_and_full_queue_do_not_change_gameplay() {
         if reason == "disconnect" {
             room.disconnect(1, now);
             assert!(rx.try_recv().is_err());
-            room.tick(now + super::MATCH_RESERVATION + Duration::from_secs(1));
+            room.tick(now + super::ALL_OFFLINE_ABORT + Duration::from_secs(1));
         } else {
             room.leave(1, now);
         }
@@ -3156,7 +3170,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "47");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "48");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -4419,7 +4433,10 @@ fn online_observer_full_lifecycle_attendance_and_write_rejection() {
 
     // Loading -> Choosing -> Prep -> Playing -> StageClear -> Stage 2 Choosing -> Playing
     let m1 = state.match_id;
-    state.phase = Phase::Loading(now + Duration::from_secs(10));
+    state.phase = Phase::Loading {
+        remaining: Duration::from_secs(10),
+        last_tick: now,
+    };
     check_observer_present(&state, m1, "Stage 1 Loading");
 
     state.phase = Phase::Choosing;
@@ -4715,4 +4732,366 @@ fn upstream_bounced_fire_or_poison_zombie_can_breach_seat_one() {
     // Out-of-range ICECAST flat_damage must return REJECT <seq> (never ERR INVALID that jams client pending).
     state.member_mut(1).has_glacial_epoch = true;
     assert_eq!(command(&mut state, 1, "M 1 ICECAST 77 100 99 0", now), "REJECT 77\n");
+}
+
+#[test]
+fn kick_vote_two_player_pass_ban_sync_ok_and_vacuous_clear() {
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    command(&mut room, 1, "CHAT SYNC", now);
+    start(&mut room, now, &[2]);
+
+    // Seat 1 clears its lawn first, then Seat 2 disconnects.
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0", now), "OK\n");
+    room.disconnect(2, now);
+
+    // Keep Seat 1 alive past 30s trigger.
+    for sec in [5, 10, 15, 20, 25, 30] {
+        assert_eq!(command(&mut room, 1, "PING", now + Duration::from_secs(sec)), "PONG\n");
+    }
+    let full = command(&mut room, 1, "SYNC 0", now + Duration::from_secs(30));
+    assert!(full.contains("KICK_VOTE 1 2 2 30000 0 0 1 1 -1\n"), "{full}");
+    let rev: u64 = full
+        .lines()
+        .find_map(|l| l.strip_prefix("SYNC_REV "))
+        .and_then(|v| v.parse().ok())
+        .expect("SYNC_REV");
+
+    // 5 seconds later, SYNC with known_rev short-circuits to SYNC_OK ... K 25000!
+    let short = command(&mut room, 1, &format!("SYNC {rev}"), now + Duration::from_secs(35));
+    assert_eq!(short, format!("SYNC_OK {rev} K 25000\n"));
+
+    // Seat 1 votes yes -> immediate pass, vacuous clear finishes as Victory ('V'), NOT Abort ('A')!
+    assert_eq!(command(&mut room, 1, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(35)), "OK\n");
+    assert!(matches!(room.phase, super::Phase::Finished { result: 'V', .. }));
+
+    // Evicted Seat 2 receives ERR VOTE_KICKED even well past 30s!
+    assert_eq!(
+        room.handshake_v4(
+            3,
+            false,
+            "host-secret",
+            &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "guest-key"],
+            now + Duration::from_secs(36)
+        ),
+        Err("VOTE_KICKED")
+    );
+    let post = command(&mut room, 1, "SYNC 0", now + Duration::from_secs(36));
+    assert!(!post.contains("KICK_VOTE "), "{post}");
+    assert!(post.contains("CHAT_MSG ") && post.contains("system kick_vote_pass:2:"), "{post}");
+
+    // Return to waiting room lifts VOTE_KICKED ban.
+    room.return_to_waiting(false, now + Duration::from_secs(45));
+    assert_eq!(join(&mut room, 4, "guest-key", "guest-id", "-", now + Duration::from_secs(45)), Ok(()));
+}
+
+#[test]
+fn kick_vote_three_player_majority_reject_cooldown_and_reconnect_cancel() {
+    let (mut room, now) = room(&["3", "0", "27015", "-", "-"]);
+    join(&mut room, 2, "k2", "i2", "-", now).unwrap();
+    join(&mut room, 3, "k3", "i3", "-", now).unwrap();
+    watch_room(&mut room, 10, "ko", "io", "-", now).unwrap();
+    command(&mut room, 1, "CHAT SYNC", now);
+    start(&mut room, now, &[2, 3]);
+
+    room.disconnect(2, now);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut room, 1, "PING", now + Duration::from_secs(sec));
+        command(&mut room, 3, "PING", now + Duration::from_secs(sec));
+        command(&mut room, 10, "PING", now + Duration::from_secs(sec));
+    }
+    // Observer cannot vote and is not disconnected.
+    assert_eq!(command(&mut room, 10, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "ERR WATCH_ROLE\n");
+    assert_eq!(command(&mut room, 10, "PING", now + Duration::from_secs(30)), "PONG\n");
+
+    // 2 online 1P voters -> needed = 2. One "no" makes pass impossible -> immediate early reject + 30s cooldown!
+    assert_eq!(command(&mut room, 3, "KICK_VOTE_CAST 1 no", now + Duration::from_secs(31)), "OK\n");
+    let after_fail = command(&mut room, 1, "SYNC 0", now + Duration::from_secs(31));
+    assert!(!after_fail.contains("KICK_VOTE "), "{after_fail}");
+    assert!(after_fail.contains("system kick_vote_fail:2:"), "{after_fail}");
+    // Idempotent OK after vote ended.
+    assert_eq!(command(&mut room, 1, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(31)), "OK\n");
+
+    // Still in cooldown at +55s; re-triggers at +61s!
+    for sec in [36, 41, 46, 51, 56, 61] {
+        command(&mut room, 1, "PING", now + Duration::from_secs(sec));
+        command(&mut room, 3, "PING", now + Duration::from_secs(sec));
+    }
+    let retriggered = command(&mut room, 1, "SYNC 0", now + Duration::from_secs(61));
+    assert!(retriggered.contains("KICK_VOTE 2 2 2 30000 0 0 2 2 -1\n"), "{retriggered}");
+
+    // Target reconnects mid-vote -> cancels vote immediately and broadcasts notice.
+    room.handshake_v4(
+        20,
+        false,
+        "host-secret",
+        &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "k2"],
+        now + Duration::from_secs(62),
+    )
+    .unwrap();
+    let after_resume = command(&mut room, 1, "SYNC 0", now + Duration::from_secs(62));
+    assert!(!after_resume.contains("KICK_VOTE "), "{after_resume}");
+    assert!(after_resume.contains("system kick_vote_cancel:2:"), "{after_resume}");
+    assert!(after_resume.contains("STATE 1 0 R 0 111\n"), "{after_resume}");
+}
+
+#[test]
+fn kick_vote_loading_pauses_timeout_and_score_prep_preserves_score() {
+    // 1) Loading phase pauses LOAD_TIMEOUT while a player is offline and advances to Choosing on eviction.
+    let (mut room, now) = room(&["2", "0", "27015", "1", "4e", "-", "1"]);
+    join(&mut room, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
+    room.disconnect(2, now);
+    for sec in [5, 10, 15, 20, 25, 30, 35, 40] {
+        assert_eq!(command(&mut room, 1, "PING", now + Duration::from_secs(sec)), "PONG\n");
+    }
+    // 40s > 30s LOAD_TIMEOUT, yet room is still in Loading (NOT expired to Waiting)!
+    assert!(matches!(room.phase, super::Phase::Loading { .. }));
+    assert_eq!(command(&mut room, 1, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(40)), "OK\n");
+    assert!(room.phase == super::Phase::Choosing);
+
+    // 2) Score Mode: evicted seat's score is preserved in raw_total & normalized_rank_score.
+    let (mut score_room, t0) = self::room(&["2", "0", "27015", "1", "4e", "-", "1"]);
+    join(&mut score_room, 2, "k2", "i2", "-", t0).unwrap();
+    assert_eq!(command(&mut score_room, 2, "READY 1", t0), "OK\n");
+    assert_eq!(command(&mut score_room, 1, "START", t0), "OK\n");
+    assert_eq!(command(&mut score_room, 1, "LOAD 1", t0), "OK\n");
+    assert_eq!(command(&mut score_room, 2, "LOAD 1", t0), "OK\n");
+    for s in 1..=2 {
+        for slot in &mut score_room.member_mut(s).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut score_room, s as u64, "PICK 1", t0), "OK\n");
+    }
+    assert!(score_room.phase == super::Phase::Prep);
+    score_room.member_mut(2).seat_output_score = 400;
+    score_room.member_mut(1).seat_output_score = 600;
+    assert_eq!(command(&mut score_room, 1, "PREP_READY 1", t0), "OK\n");
+    score_room.disconnect(2, t0);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut score_room, 1, "PING", t0 + Duration::from_secs(sec));
+    }
+    assert_eq!(command(&mut score_room, 1, "KICK_VOTE_CAST 1 yes", t0 + Duration::from_secs(30)), "OK\n");
+    assert!(score_room.phase == super::Phase::Playing);
+    let sync = command(&mut score_room, 1, "SYNC 0", t0 + Duration::from_secs(30));
+    // raw_total = 600 + 400 = 1000, normalized = (600 + 400) / 2 = 500!
+    assert!(sync.contains("SCORE 1 0 500 1000 600 0\n"), "{sync}");
+}
+
+#[test]
+fn kick_vote_online_host_promote_and_coop_partner_migrate_or_eject() {
+    // Case A: allow_spectate=1 -> online 2P of evicted online host migrates seamlessly to observer!
+    let (mut room, now) = room(&["3", "0", "27015", "1", "4e", "-", "0"]);
+    room.settings.port = None; // online hosted room
+    join(&mut room, 2, "p2-key", "p2-id", "-", now).unwrap();
+    join(&mut room, 3, "g2-key", "g2-id", "-", now).unwrap();
+    for c in [1, 2, 3] {
+        assert_eq!(command(&mut room, c, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "LOAD 1", now), "OK\n");
+    for c in [1, 3] {
+        let seat = room.connection_seat(c).unwrap();
+        for slot in &mut room.member_mut(seat).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut room, c, "PICK 1", now), "OK\n");
+    }
+    assert!(room.phase == super::Phase::Playing);
+    room.member_mut(1).partner.as_mut().unwrap().pending_coin_credit = Some((99, 50));
+
+    // Online host (seat 1) disconnects; 2P (conn 2) & seat 3 (conn 3) stay online.
+    room.disconnect(1, now);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut room, 2, "PING", now + Duration::from_secs(sec));
+        command(&mut room, 3, "PING", now + Duration::from_secs(sec));
+    }
+    // 2P cannot vote!
+    assert_eq!(command(&mut room, 2, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "ERR COOP_ROLE\n");
+    // Seat 3 (conn 3) votes yes -> evicts online host, promotes Seat 3 to host, migrates 2P to observer!
+    assert_eq!(command(&mut room, 3, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "OK\n");
+    assert_eq!(room.host_seat(), Some(3));
+    let obs_sync = command(&mut room, 2, "SYNC 0", now + Duration::from_secs(30));
+    assert!(obs_sync.contains("WATCH_SELF 1\n"), "{obs_sync}");
+    assert!(obs_sync.contains("COOP_COINS_CREDIT 99 50\n"), "{obs_sync}");
+
+    // Case B: allow_spectate=0 -> online 2P gets ERR COOP_HOST_KICKED (with pending credit drained).
+    let (mut room2, t0) = self::room(&["3", "0", "27015", "0", "4e", "-", "0"]);
+    room2.settings.port = None;
+    join(&mut room2, 2, "p2-key", "p2-id", "-", t0).unwrap();
+    join(&mut room2, 3, "g2-key", "g2-id", "-", t0).unwrap();
+    for c in [1, 2, 3] {
+        command(&mut room2, c, "COOP_CAP 1 2", t0);
+    }
+    command(&mut room2, 1, "COOP_INVITE 2 2", t0);
+    command(&mut room2, 2, "COOP_REPLY 1 1", t0);
+    command(&mut room2, 3, "READY 1", t0);
+    command(&mut room2, 1, "START", t0);
+    command(&mut room2, 1, "LOAD 1", t0);
+    command(&mut room2, 3, "LOAD 1", t0);
+    for c in [1, 3] {
+        let seat = room2.connection_seat(c).unwrap();
+        for slot in &mut room2.member_mut(seat).augments {
+            slot.draft.status = 3;
+        }
+        command(&mut room2, c, "PICK 1", t0);
+    }
+    room2.member_mut(1).partner.as_mut().unwrap().pending_coin_credit = Some((77, 25));
+    room2.disconnect(1, t0);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut room2, 2, "PING", t0 + Duration::from_secs(sec));
+        command(&mut room2, 3, "PING", t0 + Duration::from_secs(sec));
+    }
+    assert_eq!(command(&mut room2, 3, "KICK_VOTE_CAST 1 yes", t0 + Duration::from_secs(30)), "OK\n");
+    assert_eq!(room2.revocation_reason(2), Some("COOP_HOST_KICKED"));
+    assert_eq!(
+        command(&mut room2, 2, "SYNC 0", t0 + Duration::from_secs(30)),
+        "COOP_COINS_CREDIT 77 25\nERR COOP_HOST_KICKED\n"
+    );
+}
+
+#[cfg(feature = "online-server")]
+#[test]
+fn kick_vote_detaches_cloud_save_and_disqualifies_speedrun() {
+    let (mut room, now) = room(&["2", "0", "27015", "1", "4e", "-", "0"]);
+    room.settings.port = None;
+    room.speedrun.enabled = true;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    room.cloud.tx = Some(tx);
+    room.cloud.binding = Some(super::cloud_save::RoomCloudSaveBinding {
+        save_code: "ABCD-EFGH".into(),
+        slot_index: 1,
+        write_token: "secret-write-token".into(),
+        next_snapshot_seq: 1,
+        last_failed_snapshot: None,
+        retry_available: false,
+        finalized: false,
+        latest: 0,
+    });
+    join(&mut room, 2, "k2", "i2", "-", now).unwrap();
+    room.set_leaderboard(1, Some("lb-token-1".into()), true);
+    command(&mut room, 1, "CHAT SYNC", now);
+    start(&mut room, now, &[2]);
+    assert!(room.speedrun.active.is_some());
+
+    room.disconnect(2, now);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut room, 1, "PING", now + Duration::from_secs(sec));
+    }
+    assert_eq!(command(&mut room, 1, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "OK\n");
+    assert!(room.cloud.binding.is_none());
+    assert!(room.speedrun.active.is_none());
+    let sync = command(&mut room, 1, "SYNC 0", now + Duration::from_secs(30));
+    assert!(sync.contains("system cloud_detached"), "{sync}");
+    // Defeat/Victory afterwards must NEVER enqueue a cloud DELETE job!
+    room.finish(now + Duration::from_secs(31), 'D');
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn throw_bounce_skips_sparse_evicted_seat_upstream() {
+    let (mut state, now) = room(&["3", "0", "27015", "1", "4e", "-", "0"]);
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    join(&mut state, 3, "k3", "i3", "-", now).unwrap();
+    start(&mut state, now, &[2, 3]);
+
+    // Evict middle seat 2 via vote-kick.
+    state.disconnect(2, now);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut state, 1, "PING", now + Duration::from_secs(sec));
+        command(&mut state, 3, "PING", now + Duration::from_secs(sec));
+    }
+    assert_eq!(command(&mut state, 1, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "OK\n");
+    assert_eq!(command(&mut state, 3, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "OK\n");
+
+    // Seat 3 bounces a zombie upstream -> skips evicted Seat 2 and arrives at Seat 1!
+    let bounce = "M 1 BREACH 1 24 2 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0 THROW umbrella 5 1 0 0";
+    assert_eq!(command(&mut state, 3, bounce, now + Duration::from_secs(31)), "BREACHED 1\n");
+    let seat1_sync = command(&mut state, 1, "SYNC 0", now + Duration::from_secs(31));
+    assert!(seat1_sync.contains("ZOMBIE 3 1 24 "), "{seat1_sync}");
+}
+
+#[test]
+fn kick_vote_loading_all_offline_reconnect_does_not_trigger_instant_load_timeout() {
+    let (mut state, now) = room(&["2", "0", "27015", "1", "4e", "-", "0"]);
+    state.settings.port = None; // hosted path
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert!(matches!(state.phase, super::Phase::Loading { .. }));
+
+    // Both seats disconnect at t0 + 2s during Loading.
+    state.disconnect(1, now + Duration::from_secs(2));
+    state.disconnect(2, now + Duration::from_secs(2));
+
+    // Advance to t0 + 40s (> 30s LOAD_TIMEOUT, < 60s ALL_OFFLINE_ABORT) and reconnect both.
+    let reconnect = now + Duration::from_secs(40);
+    assert_eq!(
+        state.handshake_v4(11, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "host-key"], reconnect),
+        Ok(())
+    );
+    assert_eq!(
+        state.handshake_v4(12, false, "host-secret", &["RESUME", ROOM_HANDSHAKE_VERSION, "room-id", "k2"], reconnect),
+        Ok(())
+    );
+
+    // SYNC 1s later must remain in Loading (NOT instant LOAD_TIMEOUT).
+    let sync = command(&mut state, 11, "SYNC 0", reconnect + Duration::from_secs(1));
+    assert!(sync.contains("ROOM L 1 "), "{sync}");
+    assert!(matches!(state.phase, super::Phase::Loading { .. }));
+
+    // Completing LOAD transitions cleanly to Choosing.
+    assert_eq!(command(&mut state, 11, "LOAD 1", reconnect + Duration::from_secs(2)), "OK\n");
+    assert_eq!(command(&mut state, 12, "LOAD 1", reconnect + Duration::from_secs(2)), "OK\n");
+    assert!(state.phase == super::Phase::Choosing);
+}
+
+#[test]
+fn kick_vote_evicted_coop_partner_preserves_pending_and_queued_coin_credits() {
+    let (mut state, now) = room(&["2", "0", "27015", "0", "4e", "-", "0"]);
+    state.settings.port = None;
+    state.coop_enabled = true;
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 1, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(command(&mut state, 2, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    // Pair Seat 2 onto Seat 1 as 2P partner first, freeing Seat 2 for Player 3.
+    let seat2_id = state.member(2).id;
+    assert_eq!(command(&mut state, 1, &format!("COOP_INVITE 2 {seat2_id}"), now), "OK\n");
+    let seat1_id = state.member(1).id;
+    assert_eq!(command(&mut state, 2, &format!("COOP_REPLY 1 {seat1_id}"), now), "OK\n");
+    join(&mut state, 3, "k3", "i3", "-", now).unwrap();
+    start(&mut state, now, &[3]);
+
+    // Queue BOTH pending_coin_credit and queued_coin_credit on 2P partner.
+    {
+        let partner = state.member_mut(1).partner.as_deref_mut().unwrap();
+        partner.queue_coin_credit(101, 25);
+        partner.queue_coin_credit(102, 40);
+        assert_eq!(partner.pending_coin_credit, Some((101, 25)));
+        assert_eq!(partner.queued_coin_credit, Some((102, 40)));
+    }
+
+    // Seat 1 disconnects; Seat 3 votes Seat 1 out at 30s (allow_spectate=0 -> COOP_HOST_KICKED).
+    state.disconnect(1, now);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        command(&mut state, 3, "PING", now + Duration::from_secs(sec));
+        command(&mut state, 2, "PING", now + Duration::from_secs(sec));
+    }
+    assert_eq!(command(&mut state, 3, "KICK_VOTE_CAST 1 yes", now + Duration::from_secs(30)), "OK\n");
+    assert_eq!(state.revocation_reason(2), Some("COOP_HOST_KICKED"));
+    assert_eq!(
+        command(&mut state, 2, "SYNC 0", now + Duration::from_secs(30)),
+        "COOP_COINS_CREDIT 101 25\nCOOP_COINS_CREDIT 102 40\nERR COOP_HOST_KICKED\n"
+    );
+    // Credits are drained once and never re-emitted.
+    assert_eq!(
+        command(&mut state, 2, "SYNC 0", now + Duration::from_secs(31)),
+        "ERR COOP_HOST_KICKED\n"
+    );
 }

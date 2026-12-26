@@ -598,6 +598,10 @@ def render_frame(defn: ParsedReanim, frame_index: int, parts: dict[str, Part],
         k = supersample / 2.0  # 2x source pixels -> 1x logical -> supersampled
         B = (a * k, b * k, c * k, d * k,
              supersample * (ox + frame.x), supersample * (oy + frame.y))
+        if abs(B[0] * B[3] - B[1] * B[2]) < 1e-12:
+            # Degenerate zero-area transform (zero scale or 90-degree edge-on shear):
+            # rasterizes zero pixels in the engine, so skip instead of inverting.
+            continue
         patch = Image.open(part.path_2x).convert("RGBA")
         corners = [mat_apply(B, px, py) for px, py in
                    ((0, 0), (patch.width, 0), (0, patch.height), (patch.width, patch.height))]
@@ -673,18 +677,117 @@ def attack_sheet(path: Path, animation: ParsedReanim, parts: dict[str, Part],
     return audit
 
 
+def _frame_logical_bbox(defn: ParsedReanim, frame_index: int,
+                        parts: dict[str, Part]) -> tuple[float, float, float, float] | None:
+    xs: list[float] = []
+    ys: list[float] = []
+    for name, frames in defn.tracks.items():
+        if not frames:
+            continue
+        frame = frames[min(frame_index, len(frames) - 1)]
+        if frame.f < 0 or frame.a <= 0.001 or not frame.i:
+            continue
+        part = parts.get(frame.i)
+        if part is None:
+            raise ValueError(f"Unresolved part {frame.i} on track {name}, frame {frame_index}")
+        m = compose_matrix(frame.__dict__)
+        x0, y0, x1, y1 = part.alpha_bbox
+        for px, py in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+            x, y = mat_apply(m, px, py)
+            xs.append(x)
+            ys.append(y)
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def save_seed_icon(path: Path, defn: ParsedReanim, parts: dict[str, Part],
-                   supersample: int) -> None:
+                   supersample: int, frame_start: int = 0,
+                   frame_end: int | None = None,
+                   preferred_frame: int | None = None) -> None:
     from PIL import Image
 
-    width = height = 260
-    # Generous canvas so tall accessories are not clipped before cropping.
-    image = render_frame(defn, 0, parts, width, height, (width / 2, height * 0.72),
-                         supersample, False)
-    bbox = image.getchannel("A").getbbox()
-    if not bbox or bbox == (0, 0, width, height):
+    total = frame_count(defn)
+    start = max(0, min(frame_start, total - 1))
+    end = total if frame_end is None else max(start + 1, min(frame_end, total))
+
+    if preferred_frame is not None:
+        if preferred_frame < 0 or preferred_frame >= total:
+            raise ValueError(
+                f"--seed-icon-frame {preferred_frame} out of range [0, {total - 1}]"
+            )
+        candidates = [preferred_frame]
+    else:
+        # Try requested action's frames first (starting at frame_start), then fall
+        # back to any remaining frame in the reanim if the entire action is blank.
+        candidates = list(range(start, end)) + [
+            i for i in range(total) if i < start or i >= end
+        ]
+
+    default_size = 260
+    default_origin = (default_size / 2.0, default_size * 0.72)
+    margin = 16
+    max_canvas = 2048
+
+    selected_image = None
+    selected_bbox = None
+    last_canvas_size = (default_size, default_size)
+    saw_touching_full_canvas = False
+
+    for frame_index in candidates:
+        logical_bbox = _frame_logical_bbox(defn, frame_index, parts)
+        if logical_bbox is None:
+            continue
+        lx0, ly0, lx1, ly1 = logical_bbox
+        # Preserve the exact original 260x260 canvas whenever the artwork sits
+        # safely inside it with transparent margin, keeping existing plants
+        # pixel-identical.
+        ox, oy = default_origin
+        fits_default = (
+            lx0 + ox >= margin and ly0 + oy >= margin
+            and lx1 + ox <= default_size - margin
+            and ly1 + oy <= default_size - margin
+        )
+        if fits_default:
+            width = height = default_size
+            origin = default_origin
+        else:
+            width = math.ceil(lx1 - lx0) + 2 * margin
+            height = math.ceil(ly1 - ly0) + 2 * margin
+            if width > max_canvas or height > max_canvas:
+                raise ValueError(
+                    f"Expected isolated seed artwork on a transparent canvas "
+                    f"(artwork exceeds safe canvas limit: {width}x{height} > {max_canvas}; "
+                    f"check --reference-frame / --target-height)"
+                )
+            width = max(default_size, width)
+            height = max(default_size, height)
+            origin = ((width - (lx0 + lx1)) / 2.0, (height - (ly0 + ly1)) / 2.0)
+
+        image = render_frame(defn, frame_index, parts, width, height, origin,
+                             supersample, False)
+        bbox = image.getchannel("A").getbbox()
+        last_canvas_size = (width, height)
+        if not bbox:
+            continue
+        if bbox == (0, 0, width, height):
+            saw_touching_full_canvas = True
+            if preferred_frame is not None:
+                break
+            continue
+        selected_image = image
+        selected_bbox = bbox
+        break
+
+    if selected_image is None or selected_bbox is None:
+        if saw_touching_full_canvas:
+            raise ValueError(
+                f"Expected isolated seed artwork on a transparent canvas "
+                f"(canvas {last_canvas_size[0]}x{last_canvas_size[1]} completely covered)"
+            )
         raise ValueError("Expected isolated seed artwork on a transparent canvas")
-    image = image.crop(bbox)
+
+    image = selected_image.crop(selected_bbox)
     image.thumbnail((110, 110), Image.Resampling.LANCZOS)
     square = Image.new("RGBA", (128, 128))
     square.alpha_composite(image, ((128 - image.width) // 2, (128 - image.height) // 2))
@@ -726,7 +829,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="logical height of the plant body in 800x600 space")
     parser.add_argument("--reference-sprite", default="body",
                         help="sprite name substring used to measure body height/anchor")
-    parser.add_argument("--reference-frame", type=int, default=0)
+    parser.add_argument("--reference-frame", type=int, default=None,
+                        help="PAM main-sprite frame index used to measure body height/anchor "
+                             "(default: first visible frame of --idle-label)")
+    parser.add_argument("--seed-icon-action", default=None,
+                        help="action name/label/track used for seed icon "
+                             "(default: idle; supports idle, attack, or any --extra-action)")
+    parser.add_argument("--seed-icon-frame", type=int, default=None,
+                        help="0-based frame offset within --seed-icon-action "
+                             "(default: first non-empty frame)")
     parser.add_argument("--supersample", type=int, default=3)
     parser.add_argument("--preview-width", type=int, default=200)
     parser.add_argument("--preview-height", type=int, default=180)
@@ -775,23 +886,39 @@ def main(argv: list[str] | None = None) -> int:
             print(f"        {action.name:<18} frames {action.start:>3}-{action.end - 1:>3} "
                   f"({action.frame_count:>3} frames, {action.frame_count / doc.fps:.3f}s)")
 
-    reference_leaves = main_doc.flatten(-1, args.reference_frame, main_doc.main)
+    reanim_dir = out / "reanim"
+    idle = main_doc.find_label(args.idle_label)
+    attack = main_doc.find_label(args.attack_label)
+
+    if args.reference_frame is not None:
+        reference_frame = args.reference_frame
+        reference_leaves = main_doc.flatten(-1, reference_frame, main_doc.main)
+    else:
+        reference_frame = idle.start
+        reference_leaves = []
+        for fi in range(idle.start, idle.end):
+            candidate = main_doc.flatten(-1, fi, main_doc.main)
+            if any(leaf.alpha > 0.001 and leaf.image_id in parts for leaf in candidate):
+                reference_frame = fi
+                reference_leaves = candidate
+                break
+        if not reference_leaves:
+            reference_leaves = main_doc.flatten(-1, idle.start, main_doc.main)
+
     if args.reference_sprite:
         focused = [leaf for leaf in reference_leaves
-                   if args.reference_sprite.lower() in leaf.sprite_name.lower()]
+                   if args.reference_sprite.lower() in leaf.sprite_name.lower()
+                   and leaf.alpha > 0.001 and leaf.image_id in parts]
         if focused:
             reference_leaves = focused
     bbox = leaves_bbox(reference_leaves, parts)
     reference_height = max(1.0, bbox[3] - bbox[1])
     scale = args.target_height / reference_height
     anchor = ((bbox[0] + bbox[2]) / 2.0, bbox[3])
-    print(f"[3/5] Layout: reference height {reference_height:.2f} PAM units -> "
+    print(f"[3/5] Layout: reference frame {reference_frame} height {reference_height:.2f} PAM units -> "
           f"{args.target_height:g} logical px, scale={scale:.6f}, "
           f"foot anchor=({anchor[0]:.2f}, {anchor[1]:.2f})")
 
-    reanim_dir = out / "reanim"
-    idle = main_doc.find_label(args.idle_label)
-    attack = main_doc.find_label(args.attack_label)
     main_total = idle.frame_count + attack.frame_count
 
     # Optional extra actions are appended to the SAME main .reanim timeline.
@@ -899,7 +1026,39 @@ def main(argv: list[str] | None = None) -> int:
                               "gif": str(egif), "sheet": str(esheet),
                               "frame_audit": eaudit})
     seed = preview / f"{preview_prefix}_seed_icon_2x.png"
-    save_seed_icon(seed, preview_entries["idle"][0], parts, args.supersample)
+    seed_action_spans: dict[str, tuple[int, int]] = {
+        args.attack_label: (idle.frame_count, main_total),
+        args.attack_track: (idle.frame_count, main_total),
+        "attack": (idle.frame_count, main_total),
+        args.idle_label: (0, idle.frame_count),
+        args.idle_track: (0, idle.frame_count),
+        "idle": (0, idle.frame_count),
+    }
+    for pam_label, reanim_track, start, end in extra_offsets:
+        seed_action_spans[pam_label] = (start, end)
+        seed_action_spans[reanim_track] = (start, end)
+    if args.seed_icon_action is None:
+        seed_start, seed_end = 0, idle.frame_count
+    else:
+        if args.seed_icon_action not in seed_action_spans:
+            raise KeyError(
+                f"--seed-icon-action {args.seed_icon_action!r} not in exported actions: "
+                f"{sorted(seed_action_spans)}"
+            )
+        seed_start, seed_end = seed_action_spans[args.seed_icon_action]
+    if args.seed_icon_frame is None:
+        seed_preferred = None
+    else:
+        span_len = seed_end - seed_start
+        if args.seed_icon_frame < 0 or args.seed_icon_frame >= span_len:
+            raise ValueError(
+                f"--seed-icon-frame {args.seed_icon_frame} out of range [0, {span_len - 1}] "
+                f"for action {args.seed_icon_action or 'idle'!r}"
+            )
+        seed_preferred = seed_start + args.seed_icon_frame
+    save_seed_icon(seed, main_reanim, parts, args.supersample,
+                   frame_start=seed_start, frame_end=seed_end,
+                   preferred_frame=seed_preferred)
     print(f"      {seed}")
 
     report = {
@@ -917,6 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "scale": scale,
         "anchor_pam": list(anchor),
+        "reference_frame_pam": reference_frame,
         "reference_height_pam": reference_height,
         "max_matrix_reconstruction_error": max_error,
         "fps": {"main": main_doc.fps, **{name: doc.fps for doc, name, _ in aux_docs}},

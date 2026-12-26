@@ -26,6 +26,7 @@ struct SyncClocks {
     snow_ticks: Option<u64>,
     finish_ms: Option<u64>,
     vote_ms: Option<u64>,
+    kick_vote_ms: Option<u64>,
 }
 
 fn parse_sync_known_rev(parts: &[&str]) -> Option<u64> {
@@ -175,6 +176,25 @@ fn normalize_sync_reply(reply: &str) -> (bool, String, SyncClocks) {
                     }
                 }
             }
+        } else if line.starts_with("KICK_VOTE ") {
+            let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+            if tokens.len() >= 10 {
+                if let Ok(rem_ms) = tokens[4].parse::<u64>() {
+                    clocks.kick_vote_ms = Some(rem_ms);
+                    for (idx, tok) in tokens.iter().enumerate() {
+                        if idx > 0 {
+                            discrete.push(' ');
+                        }
+                        if idx == 4 {
+                            discrete.push('*');
+                        } else {
+                            discrete.push_str(tok);
+                        }
+                    }
+                    discrete.push('\n');
+                    continue;
+                }
+            }
         }
         discrete.push_str(line);
         discrete.push('\n');
@@ -207,6 +227,9 @@ fn format_sync_ok(rev: u64, clocks: &SyncClocks) -> String {
     }
     if let Some(rem_ms) = clocks.vote_ms {
         let _ = write!(out, " V {rem_ms}");
+    }
+    if let Some(rem_ms) = clocks.kick_vote_ms {
+        let _ = write!(out, " K {rem_ms}");
     }
     out.push('\n');
     out
@@ -320,6 +343,7 @@ pub(super) enum RoomCommand<'a> {
     SwapCancel,
     Configure(&'a [&'a str]),
     Kick(&'a str, &'a str),
+    KickVoteCast(&'a str, &'a str),
     Start,
     Load(&'a str),
     Pick(&'a str),
@@ -401,6 +425,7 @@ impl<'a> RoomCommand<'a> {
             ["SWAPCANCEL"] => Self::SwapCancel,
             ["CONFIG", settings @ ..] => Self::Configure(settings),
             ["KICK", target, member_id] => Self::Kick(target, member_id),
+            ["KICK_VOTE_CAST", seq, choice] => Self::KickVoteCast(seq, choice),
             ["START"] => Self::Start,
             ["LOAD", id] => Self::Load(id),
             ["PICK", id] => Self::Pick(id),
@@ -630,6 +655,20 @@ impl RoomState {
     /// Apply a V4 command from an attached connection and encode the reply.
     pub fn command(&mut self, connection: u64, parts: &[&str], now: Instant) -> String {
         self.tick(now);
+        if let Some(reason) = self.revocation_reason(connection) {
+            if reason == "COOP_HOST_KICKED"
+                && let Some(credits) = self.evicted_coin_credits.remove(&connection)
+                && !credits.is_empty()
+            {
+                let mut out = String::new();
+                for (batch, amount) in credits {
+                    let _ = writeln!(out, "COOP_COINS_CREDIT {batch} {amount}");
+                }
+                let _ = writeln!(out, "ERR {reason}");
+                return out;
+            }
+            return error_reply(reason);
+        }
         let side = self.partner_connection_seat(connection);
         if let Some(seat) = side {
             self.member_mut(seat).partner.as_mut().unwrap().last_traffic = now;
@@ -1271,7 +1310,9 @@ impl RoomState {
         }
         let (swap_from, swap_to) = if observer.is_some() { (0, 0) } else { self.swap_for(seat).unwrap_or((0, 0)) };
         let result = self.phase.result();
-        let host = self.host_seat().expect("joined host");
+        let Some(host) = self.host_seat() else {
+            return error_reply("CLOSED");
+        };
         let password = if seat == host && !is_partner && observer.is_none() {
             &self.settings.password
         } else {
@@ -1306,6 +1347,7 @@ impl RoomState {
             reply.push('\n');
             writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
             writeln!(reply, "GAME_MODE {}", self.settings.game_mode.as_u8()).expect("string writer");
+            self.append_kick_vote(None, false, now, &mut reply);
             if let Some(run) = &self.run {
                 let stage = run.current_stage();
                 let (yeti_wave, yeti_seat) = run
@@ -1373,7 +1415,7 @@ impl RoomState {
                     append_augment_drafts(&mut reply, self.match_id, member);
                     append_personal_corruptions(&mut reply, self.match_id, member, &hex_cfg);
                 }
-            } else if matches!(self.phase, Phase::Loading(_) | Phase::Prep | Phase::Playing) {
+            } else if matches!(self.phase, Phase::Loading { .. } | Phase::Prep | Phase::Playing) {
                 for member in self.members.iter().flatten() {
                     append_held_augments(&mut reply, self.match_id, member);
                     append_personal_corruptions(&mut reply, self.match_id, member, &hex_cfg);
@@ -1428,6 +1470,7 @@ impl RoomState {
         reply.push('\n');
         writeln!(reply, "ALLOW_SPECTATE {}", u8::from(self.settings.allow_spectate)).expect("string writer");
         writeln!(reply, "GAME_MODE {}", self.settings.game_mode.as_u8()).expect("string writer");
+        self.append_kick_vote(Some(seat), is_partner, now, &mut reply);
         // ROOM replaces client RoomInfo, so cloud fields must follow it.
         #[cfg(feature = "online-server")]
         self.append_cloud(&mut reply, seat, viewer, false);
@@ -1475,7 +1518,7 @@ impl RoomState {
                 };
                 writeln!(reply, "OPENING_SUN {} {opening_sun}", self.match_id).expect("string writer");
             }
-            if matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep) {
+            if matches!(self.phase, Phase::Loading { .. } | Phase::Choosing | Phase::Prep) {
                 append_stage_sun(&mut reply, self.match_id, self.member(seat));
             }
             let stage = run.current_stage();
@@ -1519,7 +1562,7 @@ impl RoomState {
                 run.snow_columns,
             )
             .expect("string writer");
-            if !is_partner && matches!(self.phase, Phase::Loading(_) | Phase::Choosing | Phase::Prep) {
+            if !is_partner && matches!(self.phase, Phase::Loading { .. } | Phase::Choosing | Phase::Prep) {
                 append_waves(&mut reply, &seat_stage.waves);
             }
             if self.settings.game_mode == GameMode::Score {
@@ -1531,7 +1574,7 @@ impl RoomState {
         }
         self.append_enemy_hexes(seat, is_partner, now, &mut reply);
         let hex_cfg = self.corruption_config();
-        if matches!(self.phase, Phase::Loading(_) | Phase::Prep) {
+        if matches!(self.phase, Phase::Loading { .. } | Phase::Prep) {
             append_personal_corruptions(&mut reply, self.match_id, self.member(seat), &hex_cfg);
         }
         if is_partner {
@@ -1626,6 +1669,69 @@ impl RoomState {
         }
         reply
     }
+
+    fn append_kick_vote(
+        &self,
+        viewer_seat: Option<SeatId>,
+        is_partner: bool,
+        now: Instant,
+        reply: &mut String,
+    ) {
+        let Some(vote) = &self.kick_vote else {
+            return;
+        };
+        let voters = self.eligible_kick_voters(vote.target_seat);
+        if voters.is_empty() {
+            return;
+        }
+        let total = voters.len();
+        let needed = total / 2 + 1;
+        let yes = vote
+            .votes
+            .iter()
+            .filter(|(id, choice)| **choice && voters.contains(id))
+            .count();
+        let no = vote
+            .votes
+            .iter()
+            .filter(|(id, choice)| !**choice && voters.contains(id))
+            .count();
+        let rem_ms = (vote.deadline.saturating_duration_since(now).as_millis() as u64).min(30_000);
+        let my_vote: i8 = match viewer_seat {
+            Some(s) if !is_partner && s != vote.target_seat => {
+                let my_id = self.member(s).id;
+                match vote.votes.get(&my_id) {
+                    Some(true) => 1,
+                    Some(false) => 0,
+                    None => -1,
+                }
+            }
+            _ => -2,
+        };
+        write!(
+            reply,
+            "KICK_VOTE {} {} {} {} {} {} {} {} {}",
+            vote.seq,
+            vote.target_seat,
+            vote.target_id,
+            rem_ms,
+            yes,
+            no,
+            needed,
+            total,
+            my_vote
+        )
+        .expect("string writer");
+        for (idx, slot) in self.members.iter().enumerate() {
+            if let Some(member) = slot
+                && voters.contains(&member.id)
+                && let Some(&choice) = vote.votes.get(&member.id)
+            {
+                write!(reply, " {}:{}", idx + 1, u8::from(choice)).expect("string writer");
+            }
+        }
+        reply.push('\n');
+    }
 }
 
 impl RoomSettings {
@@ -1703,7 +1809,7 @@ impl Phase {
     fn code(self) -> char {
         match self {
             Self::Waiting => 'W',
-            Self::Loading(_) => 'L',
+            Self::Loading { .. } => 'L',
             Self::Choosing => 'C',
             Self::Prep => 'R',
             Self::Playing => 'P',

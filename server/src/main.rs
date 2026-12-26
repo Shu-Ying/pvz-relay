@@ -205,8 +205,8 @@ mod tests {
         assert_eq!(room.report_breach(id, Zombie { row: 4, ..zombie.clone() }), Err(Error::BreachIdReused));
 
         room.remove_seat(2).unwrap();
-        assert_eq!(room.report_breach(breach(3, 2), zombie.clone()), Ok(Outcome::Exited));
-        assert!(room.pending(1).unwrap().is_empty());
+        assert_eq!(room.report_breach(breach(3, 2), zombie.clone()), Ok(Outcome::Relayed { to: 1 }));
+        assert_eq!(room.pending(1).unwrap().len(), 1);
         assert_eq!(room.report_breach(breach(1, 1), Zombie { row: 0, ..zombie }), Ok(Outcome::Exited));
         assert_eq!(room.status(), MatchStatus::Running);
     }

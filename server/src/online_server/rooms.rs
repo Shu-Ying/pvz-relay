@@ -33,17 +33,22 @@ pub(super) struct Rooms {
     empty_ttl: Duration,
 }
 
+pub(super) struct Revocation {
+    pub code: RoomError,
+    pub coin_credits: Vec<(u64, u32)>,
+}
+
 pub(super) struct Membership {
     room: RoomHandle,
     connection: u64,
-    pub revoked: oneshot::Receiver<Option<RoomError>>,
+    pub revoked: oneshot::Receiver<Option<Revocation>>,
 }
 
 struct HostedRoom {
     state: RoomState,
     speedrun: Option<Client>,
     spectate: Arc<Hub>,
-    connections: BTreeMap<u64, oneshot::Sender<Option<RoomError>>>,
+    connections: BTreeMap<u64, oneshot::Sender<Option<Revocation>>>,
     empty_since: Option<Instant>,
     retired: bool,
 }
@@ -377,12 +382,15 @@ impl HostedRoom {
             .collect();
         for connection in detached {
             if let Some(sender) = self.connections.remove(&connection) {
-                let reason = self
-                    .state
-                    .spectate_disabled_connections
-                    .contains(&connection)
-                    .then_some("SPECTATE_DISABLED");
-                let _ = sender.send(reason);
+                let revocation = self.state.revocation_reason(connection).map(|code| {
+                    let coin_credits = if code == "COOP_HOST_KICKED" {
+                        self.state.take_evicted_coin_credits(connection)
+                    } else {
+                        Vec::new()
+                    };
+                    Revocation { code, coin_credits }
+                });
+                let _ = sender.send(revocation);
             }
         }
         if self.state.is_empty() {

@@ -532,6 +532,15 @@ async fn serve_commands(
                     continue;
                 }
                 let Some(text) = read_frame(ws, frame).await? else { continue; };
+                if let Ok(Reply::Command { text: cmd_text }) = parse_reply(&text)
+                    && cmd_text.ends_with("\nERR COOP_HOST_KICKED\n")
+                    && cmd_text
+                        .lines()
+                        .all(|l| l.starts_with("COOP_COINS_CREDIT ") || l == "ERR COOP_HOST_KICKED")
+                {
+                    connection.push_reply(&cmd_text)?;
+                    return Ok(());
+                }
                 if replies.is_empty() {
                     if let Ok(Reply::Error { code }) = parse_reply(&text) {
                         connection.push_reply(&error_line(&code))?;

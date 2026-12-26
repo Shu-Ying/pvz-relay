@@ -63,6 +63,16 @@ pub const PLANT_DIRTY_ACTION: u8 = 1 << 0;
 pub const PLANT_DIRTY_HEALTH: u8 = 1 << 1;
 pub const PLANT_DIRTY_ELEMENT: u8 = 1 << 2;
 pub const PLANT_DIRTY_ROLLING: u8 = 1 << 3;
+pub const PLANT_DIRTY_VISUAL: u8 = 1 << 4;
+
+pub const PLANT_VISUAL_SQUISHED: u8 = 1 << 0;
+pub const PLANT_VISUAL_EATEN_FLASH: u8 = 1 << 1;
+pub const PLANT_VISUAL_CAFFEINE: u8 = 1 << 2;
+pub const PLANT_VISUAL_BURNING: u8 = 1 << 3;
+pub const PLANT_VISUAL_REFLECTED_SLOW: u8 = 1 << 4;
+pub const PLANT_VISUAL_REFLECTED_PARALYZE: u8 = 1 << 5;
+pub const PLANT_VISUAL_REFLECTED_BURN: u8 = 1 << 6;
+pub const PLANT_VISUAL_MINI_CHERRY: u8 = 1 << 7;
 
 // Bit assignments shared with RelaySyncV2.h.
 pub const ZOMBIE_CHARMED: u16 = 1 << 0;
@@ -108,11 +118,43 @@ pub const WEATHER_SNOW_DETAILS: u8 = 1 << 6;
 pub const SPRITE_BOSS_POSE: u8 = 1;
 pub const SPRITE_GROUND: u8 = 2;
 pub const SPRITE_ABSOLUTE_FRAME: u8 = 4;
+pub const SPRITE_ROW_SHIFT: u8 = 3;
+pub const SPRITE_ROW_MASK: u8 = 0x38;
+pub const SPRITE_ROW_TOP: u8 = 6;
+pub const SPRITE_ROW_SORTED: u8 = 1 << 6;
+pub const SPRITE_HIDE_IMP: u8 = 1 << 7;
+
+pub const SPRITE_ASSET_MAGNET_BASE: u32 = 0x0001_0000;
+pub const SPRITE_ASSET_COB_TARGET: u32 = 0x0002_0000;
+
+pub const FX_KIND_NATIVE_PARTICLE: u8 = 10;
+pub const FX_KIND_BOARD_TRANSIENT: u8 = 11;
+
+pub const GRID_KIND_POTATO_SCORCH: u8 = 100;
+pub const GRID_KIND_ELEMENT_MIST: u8 = 101;
+pub const GRID_KIND_FRIENDLY_ICE: u8 = 102;
 
 pub const ZOMBIE_DIRTY_POS: u8 = 1 << 0;
 pub const ZOMBIE_DIRTY_HEALTH: u8 = 1 << 1;
 pub const ZOMBIE_DIRTY_ELEMENTS: u8 = 1 << 2;
+pub const ZOMBIE_DIRTY_TRACKS: u8 = 1 << 3;
 pub const ZOMBIE_DIRTY_ANIM: u8 = 1 << 4;
+pub const ZOMBIE_DIRTY_VISUAL: u8 = 1 << 5;
+
+pub const ZOMBIE_DYING_FLAG: u8 = 1 << 0;
+pub const ZOMBIE_NO_SHADOW_FLAG: u8 = 1 << 1;
+pub const ZOMBIE_ELECTRIC_CHAR_FLAG: u8 = 1 << 2;
+pub const ZOMBIE_DYING_FLAGS_MASK: u8 = ZOMBIE_DYING_FLAG | ZOMBIE_NO_SHADOW_FLAG | ZOMBIE_ELECTRIC_CHAR_FLAG;
+
+pub const ZOMBIE_VISUAL_BURNED_BLACK: u8 = 1 << 0;
+pub const ZOMBIE_VISUAL_MOWERED: u8 = 1 << 1;
+pub const ZOMBIE_VISUAL_JACK_RUSHING: u8 = 1 << 2;
+pub const ZOMBIE_VISUAL_PLANT_STUNNED: u8 = 1 << 3;
+pub const ZOMBIE_VISUAL_PYRO_POISON_DOT: u8 = 1 << 4;
+pub const ZOMBIE_VISUAL_SPIKE_SLOW: u8 = 1 << 5;
+pub const ZOMBIE_VISUAL_KELP_SLOW: u8 = 1 << 6;
+pub const ZOMBIE_VISUAL_BOUNCING_SPIN: u8 = 1 << 7;
+
 pub const HUD_SHOVEL: u8 = 1;
 pub const HUD_GLOVE: u8 = 2;
 pub const HUD_SHOVEL_HELD: u8 = 4;
@@ -125,7 +167,6 @@ pub const SLOT_DIM: u8 = 16;
 pub const SLOT_HELD: u8 = 32;
 pub const SLOT_CHOSEN: u8 = 64;
 pub const SLOT_MACHINE: u8 = 128;
-pub const ZOMBIE_DIRTY_TRACKS: u8 = 1 << 3;
 
 pub const MAX_RAW_PAYLOAD_LEN: usize = 32_768;
 pub const MAX_WIRE_FRAME_BYTES: usize = 33_000;
@@ -733,6 +774,7 @@ pub struct PlantSpawn {
     pub armor: u16,
     pub max_armor: u16,
     pub action_tag: u8,
+    pub visual_flags: u8,
     pub clips: [AnimClip; 4],
 }
 
@@ -748,6 +790,7 @@ pub struct PlantPatch {
     pub elem_gauge_bp: u16,
     pub roll_x_q4: i16,
     pub roll_y_q4: i16,
+    pub visual_flags: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -792,7 +835,10 @@ pub struct ZombieSpawn {
     pub shield_hp: u16,
     pub shield_max_hp: u16,
     pub clip: AnimClip,
+    /// Packed 3-bit mask: ZOMBIE_DYING_FLAG (0x01) | ZOMBIE_NO_SHADOW_FLAG (0x02) | ZOMBIE_ELECTRIC_CHAR_FLAG (0x04).
     pub dying: u8,
+    pub zombie_phase: u8,
+    pub visual_flags: u8,
     pub track_bitmap: Vec<u8>,
     pub track_groups: Vec<TrackGroupChange>,
 }
@@ -816,7 +862,10 @@ pub struct ZombiePatch {
     pub death_mark_stacks: u8,
     pub state_flags: u16,
     pub clip: AnimClip,
+    /// Packed 3-bit mask: ZOMBIE_DYING_FLAG (0x01) | ZOMBIE_NO_SHADOW_FLAG (0x02) | ZOMBIE_ELECTRIC_CHAR_FLAG (0x04).
     pub dying: u8,
+    pub zombie_phase: u8,
+    pub visual_flags: u8,
     pub track_changes: Vec<TrackGroupChange>,
 }
 
@@ -1298,6 +1347,7 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&s.armor.to_le_bytes());
             out.extend_from_slice(&s.max_armor.to_le_bytes());
             out.push(s.action_tag);
+            out.push(s.visual_flags);
             write_plant_clips(&mut out, &s.clips);
         }
         for p in &pl.patches {
@@ -1318,6 +1368,9 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             if (p.dirty_bits & PLANT_DIRTY_ROLLING) != 0 {
                 out.extend_from_slice(&p.roll_x_q4.to_le_bytes());
                 out.extend_from_slice(&p.roll_y_q4.to_le_bytes());
+            }
+            if (p.dirty_bits & PLANT_DIRTY_VISUAL) != 0 {
+                out.push(p.visual_flags);
             }
         }
         for r in &pl.removes {
@@ -1359,6 +1412,8 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             out.extend_from_slice(&s.shield_max_hp.to_le_bytes());
             write_clip(&mut out, &s.clip);
             out.push(s.dying);
+            out.push(s.zombie_phase);
+            out.push(s.visual_flags);
             out.push(s.track_bitmap.len() as u8);
             out.extend_from_slice(&s.track_bitmap);
             out.push(s.track_groups.len() as u8);
@@ -1403,6 +1458,10 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
                     out.push(g.track_idx);
                     out.push(g.render_group as u8);
                 }
+            }
+            if (p.dirty_bits & ZOMBIE_DIRTY_VISUAL) != 0 {
+                out.push(p.zombie_phase);
+                out.push(p.visual_flags);
             }
         }
         for r in &zb.removes {
@@ -1741,6 +1800,7 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                 armor: r.u16()?,
                 max_armor: r.u16()?,
                 action_tag: r.u8()?,
+                visual_flags: r.u8()?,
                 clips: read_plant_clips(&mut r)?,
             });
         }
@@ -1763,6 +1823,9 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             if (dirty_bits & PLANT_DIRTY_ROLLING) != 0 {
                 p.roll_x_q4 = r.i16()?;
                 p.roll_y_q4 = r.i16()?;
+            }
+            if (dirty_bits & PLANT_DIRTY_VISUAL) != 0 {
+                p.visual_flags = r.u8()?;
             }
             pl.patches.push(p);
         }
@@ -1807,6 +1870,11 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             let shield_max_hp = r.u16()?;
             let clip = read_clip(&mut r)?;
             let dying = r.u8()?;
+            if (dying & !ZOMBIE_DYING_FLAGS_MASK) != 0 {
+                return Err(SyncDecodeError::InvalidHeader);
+            }
+            let zombie_phase = r.u8()?;
+            let visual_flags = r.u8()?;
             let bmp_len = usize::from(r.u8()?);
             if bmp_len > 24 {
                 return Err(SyncDecodeError::CountOutOfBounds);
@@ -1823,7 +1891,8 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             zb.spawns.push(ZombieSpawn {
                 zombie_id, kind, row, x_q4, y_q4, vx_q8, altitude_q4, state_flags, charm_owner_seat,
                 helm_type, extra_helm_type, shield_type, body_hp, body_max_hp, helm_hp, helm_max_hp,
-                extra_helm_hp, extra_helm_max_hp, shield_hp, shield_max_hp, clip, dying, track_bitmap, track_groups,
+                extra_helm_hp, extra_helm_max_hp, shield_hp, shield_max_hp, clip, dying,
+                zombie_phase, visual_flags, track_bitmap, track_groups,
             });
         }
         for _ in 0..patch_n {
@@ -1833,6 +1902,9 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
             if (dirty_bits & ZOMBIE_DIRTY_ANIM) != 0 {
                 p.clip = read_clip(&mut r)?;
                 p.dying = r.u8()?;
+                if (p.dying & !ZOMBIE_DYING_FLAGS_MASK) != 0 {
+                    return Err(SyncDecodeError::InvalidHeader);
+                }
             }
             if (dirty_bits & ZOMBIE_DIRTY_POS) != 0 {
                 p.pos_mode = r.u8()?;
@@ -1865,6 +1937,10 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                 for _ in 0..n {
                     p.track_changes.push(TrackGroupChange { track_idx: r.u8()?, render_group: r.i8()? });
                 }
+            }
+            if (dirty_bits & ZOMBIE_DIRTY_VISUAL) != 0 {
+                p.zombie_phase = r.u8()?;
+                p.visual_flags = r.u8()?;
             }
             zb.patches.push(p);
         }
@@ -2194,11 +2270,12 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 armor: 4000,
                 max_armor: 4000,
                 action_tag: 2,
+                visual_flags: PLANT_VISUAL_CAFFEINE,
                 clips: [walk.clone(), walk.clone(), Default::default(), Default::default()],
             }],
             patches: vec![PlantPatch {
                 plant_id: 101,
-                dirty_bits: PLANT_DIRTY_ACTION | PLANT_DIRTY_HEALTH | PLANT_DIRTY_ELEMENT | PLANT_DIRTY_ROLLING,
+                dirty_bits: PLANT_DIRTY_ACTION | PLANT_DIRTY_HEALTH | PLANT_DIRTY_ELEMENT | PLANT_DIRTY_ROLLING | PLANT_DIRTY_VISUAL,
                 action_tag: 3,
                 clips: [walk.clone(), shoot.clone(), Default::default(), Default::default()],
                 hp: 280,
@@ -2207,6 +2284,7 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 elem_gauge_bp: 4500,
                 roll_x_q4: 3200,
                 roll_y_q4: 1600,
+                visual_flags: PLANT_VISUAL_EATEN_FLASH | PLANT_VISUAL_BURNING,
             }],
             removes: vec![PlantRemove { plant_id: 99, remove_reason: 5 }],
         }),
@@ -2232,14 +2310,18 @@ pub(crate) fn golden_iframe_payload() -> SyncFramePayloadV2 {
                 extra_helm_max_hp: 420,
                 shield_hp: 1300,
                 shield_max_hp: 1300,
-                clip: walk, dying: 0,
+                clip: walk, dying: ZOMBIE_NO_SHADOW_FLAG,
+                zombie_phase: 0,
+                visual_flags: ZOMBIE_VISUAL_SPIKE_SLOW,
                 track_bitmap: vec![0xFF, 0x05],
                 track_groups: vec![TrackGroupChange { track_idx: 12, render_group: -1 }],
             }],
             patches: vec![ZombiePatch {
                 zombie_id: 501,
-                clip: shoot, dying: 1,
-                dirty_bits: ZOMBIE_DIRTY_ANIM | ZOMBIE_DIRTY_POS | ZOMBIE_DIRTY_HEALTH | ZOMBIE_DIRTY_ELEMENTS | ZOMBIE_DIRTY_TRACKS,
+                clip: shoot, dying: ZOMBIE_DYING_FLAG | ZOMBIE_ELECTRIC_CHAR_FLAG,
+                zombie_phase: 3,
+                visual_flags: ZOMBIE_VISUAL_BURNED_BLACK | ZOMBIE_VISUAL_PLANT_STUNNED,
+                dirty_bits: ZOMBIE_DIRTY_ANIM | ZOMBIE_DIRTY_POS | ZOMBIE_DIRTY_HEALTH | ZOMBIE_DIRTY_ELEMENTS | ZOMBIE_DIRTY_TRACKS | ZOMBIE_DIRTY_VISUAL,
                 pos_mode: 1,
                 x_q4: 12_640,
                 y_q4: 4_000,
@@ -2562,4 +2644,150 @@ fn mutator_terrain_full_pool_waterway_acid_rain_snow_roundtrip() {
     let (hdr, decoded) = decode_single_frame(&wire).unwrap();
     assert!(hdr.is_iframe());
     assert_eq!(decoded.env_hud.unwrap().terrain.unwrap(), terrain);
+}
+
+#[test]
+fn batch_c_cross_language_golden_vector() {
+    let payload = SyncFramePayloadV2 {
+        plants: Some(PlantsSection {
+            spawns: vec![PlantSpawn {
+                plant_id: 11,
+                row: 2,
+                col: 3,
+                layer: 1,
+                seed_type: 2, // SEED_CHERRYBOMB
+                imitater_type: 48, // SEED_IMITATER
+                star_and_flags: 0x03,
+                hp: 300,
+                max_hp: 300,
+                armor: 0,
+                max_armor: 0,
+                action_tag: 1,
+                visual_flags: PLANT_VISUAL_SQUISHED | PLANT_VISUAL_MINI_CHERRY,
+                clips: Default::default(),
+            }],
+            patches: vec![PlantPatch {
+                plant_id: 11,
+                dirty_bits: PLANT_DIRTY_ROLLING | PLANT_DIRTY_VISUAL,
+                roll_x_q4: 3200,
+                roll_y_q4: 1920,
+                visual_flags: PLANT_VISUAL_EATEN_FLASH
+                    | PLANT_VISUAL_CAFFEINE
+                    | PLANT_VISUAL_BURNING
+                    | PLANT_VISUAL_REFLECTED_SLOW,
+                ..Default::default()
+            }],
+            removes: vec![],
+        }),
+        zombies: Some(ZombiesSection {
+            spawns: vec![ZombieSpawn {
+                zombie_id: 22,
+                kind: 12, // ZOMBIE_ZAMBONI
+                row: 1,
+                x_q4: 9600,
+                y_q4: 2720,
+                vx_q8: -64,
+                altitude_q4: 0,
+                state_flags: ZOMBIE_SHOCKED,
+                charm_owner_seat: 0,
+                helm_type: 0,
+                extra_helm_type: 0,
+                shield_type: 0,
+                body_hp: 1350,
+                body_max_hp: 1350,
+                helm_hp: 0,
+                helm_max_hp: 0,
+                extra_helm_hp: 0,
+                extra_helm_max_hp: 0,
+                shield_hp: 0,
+                shield_max_hp: 0,
+                clip: AnimClip { start: 0, count: 12, rate_q8: 3072, phase: 64, loop_type: 0, blend_ticks: 0, styles: vec![] },
+                dying: ZOMBIE_NO_SHADOW_FLAG, // 0x02: live shadowless
+                zombie_phase: 0,
+                visual_flags: ZOMBIE_VISUAL_JACK_RUSHING | ZOMBIE_VISUAL_PLANT_STUNNED,
+                track_bitmap: vec![0xFF],
+                track_groups: vec![],
+            }],
+            patches: vec![ZombiePatch {
+                zombie_id: 22,
+                dirty_bits: ZOMBIE_DIRTY_ANIM | ZOMBIE_DIRTY_VISUAL,
+                clip: AnimClip { start: 12, count: 8, rate_q8: 2560, phase: 128, loop_type: 1, blend_ticks: 0, styles: vec![] },
+                dying: ZOMBIE_DYING_FLAG | ZOMBIE_ELECTRIC_CHAR_FLAG, // 0x05
+                zombie_phase: 2, // PHASE_ZOMBIE_BURNED
+                visual_flags: ZOMBIE_VISUAL_BURNED_BLACK
+                    | ZOMBIE_VISUAL_PYRO_POISON_DOT
+                    | ZOMBIE_VISUAL_SPIKE_SLOW
+                    | ZOMBIE_VISUAL_KELP_SLOW
+                    | ZOMBIE_VISUAL_BOUNCING_SPIN,
+                ..Default::default()
+            }],
+            removes: vec![],
+        }),
+        grid_and_fx: Some(GridAndFxSection {
+            mower_mask: Some(0x1B),
+            grid_ops: vec![
+                GridOp { op: 0, grid_id: 0xF00B, kind: GRID_KIND_POTATO_SCORCH, row: 1, col: 2, hp: 180, aux: 0 },
+                GridOp { op: 0, grid_id: 0xF114, kind: GRID_KIND_ELEMENT_MIST, row: 2, col: 4, hp: 36, aux: 0 },
+                GridOp { op: 0, grid_id: 0xF20C, kind: GRID_KIND_FRIENDLY_ICE, row: 3, col: 0x80 | 45, hp: (-120i16) as u16, aux: 760 },
+            ],
+            fx_events: vec![
+                FxEvent { fx_kind: FX_KIND_NATIVE_PARTICLE, source_id: 0, x_q4: 6400, y_q4: 3200, param: 63 | (2 << 8), targets: vec![] },
+                FxEvent { fx_kind: FX_KIND_BOARD_TRANSIENT, source_id: 0, x_q4: 16, y_q4: 64, param: 2, targets: vec![] },
+            ],
+            sounds: vec![],
+        }),
+        custom_sprites: Some(CustomSpritesSection {
+            entries: vec![
+                CustomSpriteEntry {
+                    sprite_id: 0x1005,
+                    asset_hash: 100,
+                    x_q4: 4800,
+                    y_q4: 3200,
+                    scale_x_q8: 256,
+                    scale_y_q8: 256,
+                    alpha: 255,
+                    flags: ((2 << SPRITE_ROW_SHIFT) & SPRITE_ROW_MASK) | SPRITE_ROW_SORTED | SPRITE_HIDE_IMP,
+                    frame_idx: 7,
+                },
+                CustomSpriteEntry {
+                    sprite_id: 0x8008,
+                    asset_hash: SPRITE_ASSET_MAGNET_BASE + 1,
+                    x_q4: 5120,
+                    y_q4: 2880,
+                    scale_x_q8: 256,
+                    scale_y_q8: 256,
+                    alpha: 255,
+                    flags: (SPRITE_ROW_TOP << SPRITE_ROW_SHIFT),
+                    frame_idx: 0,
+                },
+                CustomSpriteEntry {
+                    sprite_id: 0xFFFE,
+                    asset_hash: SPRITE_ASSET_COB_TARGET,
+                    x_q4: 6400,
+                    y_q4: 4000,
+                    scale_x_q8: 256,
+                    scale_y_q8: 256,
+                    alpha: 255,
+                    flags: (SPRITE_ROW_TOP << SPRITE_ROW_SHIFT),
+                    frame_idx: 0,
+                },
+            ],
+        }),
+        ..Default::default()
+    };
+
+    const EXPECTED_GOLDEN_HEX: &str =
+        "52531210e2000900a60000002a00000000000000e80300000100010000000b000203010230032c0100002c010000000000000181000b0018800c80071e01000100000016000c018025a00ac0ff0000001000000000460500004605000000000000000000000000000000000c00000c4000000002000c01ff001600300c000800000a800100000502f1011b0300000bf0640102b40000000014f165020424000000000cf26603ad88fff80202000a00000019800c3f02000b000010004000020000000300051064000000c012800c00010001ffd007000880010001000014400b00010001ff300000feff000002000019a00f00010001ff300000";
+    let wire = encode_single_frame_raw(true, 0, 1, 9, 42, 0, 1000, &payload).unwrap();
+    let hex_str: String = wire.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex_str, EXPECTED_GOLDEN_HEX);
+    let (hdr, decoded) = decode_single_frame(&wire).unwrap();
+    assert!(hdr.is_iframe());
+    assert_eq!(decoded, payload);
+
+    // Reject illegal reserved bits in dying bitmask (0x08).
+    let mut bad_payload = payload.clone();
+    bad_payload.zombies.as_mut().unwrap().spawns[0].dying = 0x08;
+    let bad_wire = encode_single_frame_raw(true, 0, 1, 9, 42, 0, 1000, &bad_payload).unwrap();
+    assert_eq!(decode_single_frame(&bad_wire).unwrap_err(), SyncDecodeError::InvalidHeader);
 }

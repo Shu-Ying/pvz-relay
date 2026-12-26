@@ -26,11 +26,16 @@ fn host_expiry_releases_the_pause_and_keeps_the_live_match() {
     }
     let expired = now + Duration::from_secs(30);
     let sync = room.command(2, &["SYNC"], expired);
-    assert!(sync.contains("ROOM P 1 2 0 0 2 2 "));
-    assert!(sync.contains("STATE 1 0 R "));
+    assert!(sync.contains("ROOM P 1 2 0 0 2 1 "));
+    assert!(sync.contains("STATE 0 1 R "));
+    assert!(sync.contains("KICK_VOTE 1 1 1 30000 0 0 1 1 -1\n"));
+    assert_eq!(room.command(2, &["KICK_VOTE_CAST", "1", "yes"], expired), "OK\n");
+    let after_kick = room.command(2, &["SYNC"], expired);
+    assert!(after_kick.contains("ROOM P 1 2 0 0 2 2 "));
+    assert!(after_kick.contains("STATE 1 0 R "));
     assert_eq!(
         room.admit(3, RoomAdmission::Resume { extensions: &[], key: "host-key" }, expired),
-        Err("SESSION")
+        Err("VOTE_KICKED")
     );
 }
 

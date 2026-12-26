@@ -216,7 +216,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 45);
+    assert_eq!(VERSION, 46);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -797,7 +797,7 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
-    assert_eq!(VERSION, 45);
+    assert_eq!(VERSION, 46);
     let mut partner = Peer::authenticated(&url).await;
     let mut other = Peer::authenticated(&url).await;
     assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");
@@ -1216,6 +1216,112 @@ async fn observer_waiting_room_full_lifecycle_sync_wake_and_v2_frames() {
     assert_eq!(received_seqs, vec![1, 2], "observer must receive Stage 1 V2 I-frame and P-frame immediately");
 
     service.abort();
+}
+
+#[test]
+fn online_kick_vote_eviction_flushes_pending_and_queued_coin_credits_on_revocation() {
+    let rooms = Rooms::new(16, Duration::from_secs(30));
+    let now = Instant::now();
+    let settings = RoomSettings::hosted_with_spectate(2, 0, false, "4e", "-").unwrap();
+    let p1 = MemberProfile {
+        extensions: &[],
+        key: "k1",
+        identity: "id1",
+        avatar: "0",
+        name_hex: "5031",
+        sunflower_trophy: 0,
+    };
+    let p2 = MemberProfile {
+        extensions: &[],
+        key: "k2",
+        identity: "id2",
+        avatar: "1",
+        name_hex: "5032",
+        sunflower_trophy: 0,
+    };
+    let p3 = MemberProfile {
+        extensions: &[],
+        key: "k3",
+        identity: "id3",
+        avatar: "2",
+        name_hex: "5033",
+        sunflower_trophy: 0,
+    };
+    let (room_id, m1) = rooms.create(1, settings, p1, now).unwrap();
+    let mut m2 = rooms
+        .attach(&room_id, 2, RoomAdmission::Join { profile: p2, password_hex: "-" }, now)
+        .unwrap();
+    assert_eq!(m1.command(&["COOP_CAP", "1", "2"], now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(m2.command(&["COOP_CAP", "1", "2"], now), "COOP_CAPABLE 1 2\n");
+
+    // Extract Seat 2 member id from SYNC, invite Seat 2 as 2P partner of Seat 1, freeing Seat 2 for Player 3.
+    let s1 = m1.command(&["SYNC", "0"], now);
+    let seat2_id: String = s1
+        .lines()
+        .find(|l| l.starts_with("MEMBER 2 "))
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(2)
+        .unwrap()
+        .to_owned();
+    let seat1_id: String = s1
+        .lines()
+        .find(|l| l.starts_with("MEMBER 1 "))
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(2)
+        .unwrap()
+        .to_owned();
+    assert_eq!(m1.command(&["COOP_INVITE", "2", &seat2_id], now), "OK\n");
+    assert_eq!(m2.command(&["COOP_REPLY", "1", &seat1_id], now), "OK\n");
+    let m3 = rooms
+        .attach(&room_id, 3, RoomAdmission::Join { profile: p3, password_hex: "-" }, now)
+        .unwrap();
+    assert_eq!(m3.command(&["COOP_CAP", "1", "2"], now), "COOP_CAPABLE 1 2\n");
+    assert_eq!(m3.command(&["READY", "1"], now), "OK\n");
+    assert_eq!(m1.command(&["START"], now), "OK\n");
+    assert_eq!(m1.command(&["LOAD", "1"], now), "OK\n");
+    assert_eq!(m3.command(&["LOAD", "1"], now), "OK\n");
+    let c1 = m1.command(&["SYNC", "0"], now);
+    let tier = c1
+        .lines()
+        .find(|l| l.starts_with("AUGMENT "))
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(4)
+        .unwrap()
+        .to_owned();
+    assert_eq!(m1.command(&["AUGMENT", "1", "1", &tier, "1", "0", "3", "-"], now), "OK\n");
+    assert_eq!(m3.command(&["AUGMENT", "1", "1", &tier, "1", "0", "3", "-"], now), "OK\n");
+    assert_eq!(m1.command(&["PICK", "1"], now), "OK\n");
+    assert_eq!(m3.command(&["PICK", "1"], now), "OK\n");
+
+    // Seat 1 sends two COOP_COINS transfers to 2P (creating both pending_coin_credit and queued_coin_credit).
+    let b1 = (1u64 << 32) | 1;
+    let b2 = (1u64 << 32) | 2;
+    let b1s = b1.to_string();
+    let b2s = b2.to_string();
+    assert_eq!(m1.command(&["COOP_COINS", &seat2_id, &b1s, "25"], now), format!("COOP_COINS_ACCEPTED {b1}\n"));
+    assert_eq!(m1.command(&["COOP_COINS", &seat2_id, &b2s, "40"], now), format!("COOP_COINS_ACCEPTED {b2}\n"));
+
+    // Seat 1 disconnects (Drop uses Instant::now(), slightly after `now`); advance to +31s so 30s threshold is reached.
+    drop(m1);
+    for sec in [5, 10, 15, 20, 25, 30, 31] {
+        let t = now + Duration::from_secs(sec);
+        assert_eq!(m3.command(&["PING"], t), "PONG\n");
+        assert_eq!(m2.command(&["PING"], t), "PONG\n");
+    }
+    let t_vote = now + Duration::from_secs(31);
+    assert_eq!(m3.command(&["KICK_VOTE_CAST", "1", "yes"], t_vote), "OK\n");
+
+    // HostedRoom::update() must immediately deliver Revocation with BOTH coin batches to 2P.
+    let rev = m2
+        .revoked
+        .try_recv()
+        .expect("2P must be revoked immediately")
+        .expect("revocation payload");
+    assert_eq!(rev.code, "COOP_HOST_KICKED");
+    assert_eq!(rev.coin_credits, vec![(b1, 25), (b2, 40)]);
 }
 
 #[path = "config_tests.rs"]

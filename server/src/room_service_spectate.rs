@@ -349,8 +349,8 @@ impl SpectateHub {
         now: Instant,
     ) -> Result<String, RoomError> {
         state.tick(now);
-        if state.kicked_connections.contains(&connection) {
-            return Err("KICKED");
+        if let Some(reason) = state.revocation_reason(connection) {
+            return Err(reason);
         }
         let (seat, member_id) = if let Some(seat) = state.connection_seat(connection) {
             let member = state.member_mut(seat);
@@ -1581,7 +1581,10 @@ fn lan_observer_waiting_room_to_loading_choosing_playing_wakes_p1_and_delivers_v
 
     // 1) Loading (L): observer SYNC has STAGE + HELD_AUGMENTS + STATE; SPECTATE succeeds and wakes seat 1 demand!
     let t1 = now + Duration::from_millis(20);
-    state.phase = Phase::Loading(t1 + Duration::from_secs(5));
+    state.phase = Phase::Loading {
+        remaining: Duration::from_secs(5),
+        last_tick: t1,
+    };
     let sync_load = state.command(99, &["SYNC"], t1);
     assert!(sync_load.contains("ROOM L "), "{sync_load}");
     assert!(sync_load.contains("STAGE "), "{sync_load}");

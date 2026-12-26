@@ -812,11 +812,10 @@ impl Room {
         {
             return Err(Error::InvalidZombie);
         }
-        // Bounces go to the immediately adjacent seat. Charm routing can skip gaps.
+        // Bounces and charm routing scan upstream for the nearest active seat, skipping evicted gaps.
         let target = if bounce {
-            from.checked_sub(1).and_then(|to| {
-                self.seats.get_mut(to).filter(|seat| seat.active).map(|seat| (to, seat))
-            })
+            self.seats[..from].iter_mut().enumerate()
+                .rev().find(|(_, seat)| seat.active)
         } else {
             match zombie.relay_direction {
                 RelayDirection::Downstream => self.seats.iter_mut().enumerate()

@@ -75,6 +75,11 @@ impl RoomState {
         password: &str,
         now: Instant,
     ) -> Result<(), RoomError> {
+        if self.vote_kicked_identities.contains(profile.identity)
+            || self.vote_kicked_keys.contains(profile.key)
+        {
+            return Err("VOTE_KICKED");
+        }
         if self.kicked_identities.contains(profile.identity)
             || self.kicked_keys.contains_key(profile.key)
         {

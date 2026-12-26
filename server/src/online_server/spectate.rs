@@ -354,11 +354,13 @@ impl Hub {
 
     pub fn set_attendance(&self, attendance: Attendance) {
         let mut match_changed = false;
+        let mut prev_players = [None; VIEWER_SEATS];
         self.attendance.send_if_modified(|previous| {
             if *previous == attendance {
                 return false;
             }
             match_changed = previous.match_id != attendance.match_id || attendance.match_id == 0;
+            prev_players = previous.players;
             *previous = attendance;
             true
         });
@@ -386,6 +388,56 @@ impl Hub {
             room.sync_v2.reset_publish_state_all();
             for ctrl in &mut room.coop_p1_control {
                 ctrl.clear();
+            }
+            room.refresh_demand(attendance);
+        } else if prev_players != attendance.players {
+            let now = Instant::now();
+            let mut room = self.room.lock().unwrap();
+            let mut cleared_publishers = [false; PLAYER_SEATS];
+            for idx in 0..room.participants.len() {
+                if prev_players[idx] == attendance.players[idx] {
+                    continue;
+                }
+                if prev_players[idx].is_some() {
+                    room.detach_participant_sub(idx, now);
+                    if let Some(participant) = room.participants[idx].as_mut()
+                        && !participant.matches(idx, attendance)
+                    {
+                        participant.v2_control.clear();
+                        participant.v2_publisher = false;
+                    }
+                }
+                if idx < PLAYER_SEATS
+                    && prev_players[idx].is_some()
+                    && attendance.players[idx].is_none()
+                {
+                    if let Some(cache) = room.sync_v2.seat_mut(idx) {
+                        cache.clear_publish_state();
+                    }
+                    room.coop_p1_control[idx].clear();
+                    cleared_publishers[idx] = true;
+                }
+            }
+            if cleared_publishers.iter().any(|&c| c) {
+                for viewer_idx in 0..room.participants.len() {
+                    let targeting_cleared = room.participants[viewer_idx]
+                        .as_ref()
+                        .and_then(|v| v.v2_cursor.target_seat)
+                        .is_some_and(|target| {
+                            usize::from(target) < PLAYER_SEATS
+                                && cleared_publishers[usize::from(target)]
+                        });
+                    if targeting_cleared {
+                        room.detach_participant_sub(viewer_idx, now);
+                        if let Some(viewer) = room.participants[viewer_idx].as_mut() {
+                            viewer.v2_cursor.target_seat = None;
+                            viewer.v2_cursor.needs_resync = true;
+                            viewer.v2_cursor.last_epoch = 0;
+                            viewer.v2_cursor.last_sent_seq = 0;
+                            viewer.mailbox.changed.notify_one();
+                        }
+                    }
+                }
             }
             room.refresh_demand(attendance);
         }

@@ -492,9 +492,24 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         let frame = tokio::select! {
             biased;
-            reason = wait_for_revocation(&mut membership) => {
-                if let Some(code) = reason {
-                    let _ = write_reply(ws, Reply::Error { code }).await;
+            revocation = wait_for_revocation(&mut membership) => {
+                if let Some(rev) = revocation {
+                    if rev.code == "COOP_HOST_KICKED" && !rev.coin_credits.is_empty() {
+                        let mut text = String::new();
+                        for (batch, amount) in rev.coin_credits {
+                            let _ = std::fmt::Write::write_fmt(
+                                &mut text,
+                                format_args!("COOP_COINS_CREDIT {batch} {amount}\n"),
+                            );
+                        }
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut text,
+                            format_args!("ERR {}\n", rev.code),
+                        );
+                        let _ = write_reply(ws, Reply::Command { text }).await;
+                    } else {
+                        let _ = write_reply(ws, Reply::Error { code: rev.code }).await;
+                    }
                 }
                 break;
             }
@@ -564,7 +579,7 @@ async fn serve_game<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-async fn wait_for_revocation(membership: &mut Option<Membership>) -> Option<RoomError> {
+async fn wait_for_revocation(membership: &mut Option<Membership>) -> Option<super::rooms::Revocation> {
     match membership {
         Some(member) => (&mut member.revoked).await.ok().flatten(),
         None => std::future::pending().await,

@@ -189,6 +189,14 @@ impl RoomCloud {
             .or_else(|| free.min_by_key(|s| s.seat_index))
             .map(|s| s.seat_index)
     }
+    pub(super) fn detach_on_eviction(&mut self) -> bool {
+        let had_cloud = self.binding.is_some() || self.pending_resume.is_some() || self.resume_code.is_some();
+        self.binding = None;
+        self.pending_resume = None;
+        self.resume_code = None;
+        self.status = None;
+        had_cloud
+    }
     pub(super) fn finalize(&mut self, reason: &'static str) {
         let Some(b) = self.binding.as_mut() else {
             return;
@@ -664,7 +672,7 @@ impl RoomState {
             let _ = writeln!(out, "CLOUD_RUN {} {}", run.cloud.run_id, run.stage_index);
             if run.cloud.restored
                 && !observer
-                && matches!(self.phase, Phase::Loading(_) | Phase::Choosing)
+                && matches!(self.phase, Phase::Loading { .. } | Phase::Choosing)
             {
                 let m = self.member(seat);
                 let mut data = serde_json::to_value(&m.cloud.loadout).unwrap();
@@ -1011,7 +1019,10 @@ impl RoomState {
         self.run = Some(run);
         self.combat = Some(combat);
         self.match_id += 1;
-        self.phase = Phase::Loading(now + LOAD_TIMEOUT);
+        self.phase = Phase::Loading {
+            remaining: LOAD_TIMEOUT,
+            last_tick: now,
+        };
         Ok(())
     }
 }

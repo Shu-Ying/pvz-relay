@@ -261,7 +261,7 @@ impl Service {
                                 room.spectate
                                     .command(&mut room.state, token, route.peer_ip, &parts, now)
                                     .unwrap_or_else(|error| match error {
-                                        "KICKED" | "SESSION" => error_reply(error),
+                                        "KICKED" | "VOTE_KICKED" | "COOP_HOST_KICKED" | "SPECTATE_DISABLED" | "SESSION" => error_reply(error),
                                         _ => "SPECTATE - 0 0\n".into(),
                                     })
                             } else {
@@ -282,8 +282,8 @@ impl Service {
                 connection.get_mut().write_all(response.as_bytes())?;
                 if matches!(
                     response.as_str(),
-                    "LEFT\n" | "CLOSED\n" | "ERR CLOSED\n" | "ERR KICKED\n" | "ERR SESSION\n" | "ERR SPECTATE_DISABLED\n"
-                ) {
+                    "LEFT\n" | "CLOSED\n" | "ERR CLOSED\n" | "ERR KICKED\n" | "ERR VOTE_KICKED\n" | "ERR COOP_HOST_KICKED\n" | "ERR SESSION\n" | "ERR SPECTATE_DISABLED\n"
+                ) || response.ends_with("ERR COOP_HOST_KICKED\n") {
                     break;
                 }
             }

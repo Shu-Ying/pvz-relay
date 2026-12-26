@@ -398,12 +398,15 @@ impl RoomState {
         let Some(state) = &self.run else {
             return;
         };
-        let seat_scores: Vec<i64> = self
+        let mut seat_scores: Vec<i64> = self
             .members
             .iter()
             .flatten()
             .map(|m| m.seat_output_score)
             .collect();
+        if state.departed_seat_score_sum > 0 {
+            seat_scores.push(state.departed_seat_score_sum);
+        }
         let raw_total: i64 = state
             .team_public_score
             .saturating_add(seat_scores.iter().copied().fold(0i64, i64::saturating_add));

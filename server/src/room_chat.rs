@@ -216,6 +216,21 @@ impl RoomState {
         self.chat.next+=1;
     }
 
+    pub(super) fn announce_system(&mut self, payload: String) {
+        if self.chat_history.len() == 50 {
+            self.chat_history.pop_front();
+        }
+        self.chat_history.push_back(ChatMessage {
+            msg_id: self.chat.next,
+            sender_id: 0,
+            sender_label: "system".into(),
+            kind: "system",
+            content: payload,
+            timestamp_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+        });
+        self.chat.next += 1;
+    }
+
     pub(super) fn append_chat(&mut self, c: u64, out: &mut String) {
         let Some(cursor) = self.chat.cursors.get_mut(&c) else {
             return;
