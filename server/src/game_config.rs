@@ -53,6 +53,29 @@ impl Default for SunflowerTrophyBonusConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PuppeteerConfig {
+    pub enabled: bool,
+    pub boss_hp: u32,
+    pub puppet_hp: u32,
+    pub visit_duration_ticks: u32,
+    pub exposed_window_ticks: u32,
+    pub summon_interval_ticks: u32,
+}
+
+impl Default for PuppeteerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            boss_hp: 13_500,
+            puppet_hp: 2_700,
+            visit_duration_ticks: 3_000,
+            exposed_window_ticks: 800,
+            summon_interval_ticks: 700,
+        }
+    }
+}
+
 #[test]
 fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     let config = GameConfig::parse(br#"{"seatModifiers":[{},{},{"bonus_sun":150,"seed_cd_reduction":2}]}"#).unwrap();
@@ -228,6 +251,14 @@ impl GameConfig {
                 "bungee_damage": 20, "gargantuar_throw_damage": 20, "torch_damage": 10
             }));
             static FIRE_GAUGE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(25));
+            static BOSS_PUPPETEER: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "enabled": false,
+                "bossHp": 13500,
+                "puppetHp": 2700,
+                "visitDurationTicks": 3000,
+                "exposedWindowTicks": 800,
+                "summonIntervalTicks": 700
+            }));
             match path {
                 ["zombie_health", "33"] => Some(&EXPLORER_HEALTH),
                 ["zombie_mechanics", "explorer", key] => EXPLORER.get(*key),
@@ -235,6 +266,7 @@ impl GameConfig {
                 ["zombie_mechanics", "iron_door", "fire_burn_gauge_percent"] => Some(&FIRE_GAUGE),
                 ["sun_crit", key] => DEFAULTS.get(*key),
                 ["bonkchoy", key] => BONK_REACH.get(*key),
+                ["boss_puppeteer", key] => BOSS_PUPPETEER.get(*key),
                 _ => None,
             }
         })
@@ -329,6 +361,33 @@ impl GameConfig {
                 0,
                 100,
             ),
+        }
+    }
+
+    pub fn boss_puppeteer(&self) -> PuppeteerConfig {
+        let d = PuppeteerConfig::default();
+        PuppeteerConfig {
+            enabled: self.boolean(&["boss_puppeteer", "enabled"], d.enabled),
+            boss_hp: self.int(&["boss_puppeteer", "bossHp"], d.boss_hp as i32, 1_000, 500_000) as u32,
+            puppet_hp: self.int(&["boss_puppeteer", "puppetHp"], d.puppet_hp as i32, 100, 100_000) as u32,
+            visit_duration_ticks: self.int(
+                &["boss_puppeteer", "visitDurationTicks"],
+                d.visit_duration_ticks as i32,
+                500,
+                12_000,
+            ) as u32,
+            exposed_window_ticks: self.int(
+                &["boss_puppeteer", "exposedWindowTicks"],
+                d.exposed_window_ticks as i32,
+                100,
+                3_000,
+            ) as u32,
+            summon_interval_ticks: self.int(
+                &["boss_puppeteer", "summonIntervalTicks"],
+                d.summon_interval_ticks as i32,
+                100,
+                3_000,
+            ) as u32,
         }
     }
 
@@ -790,4 +849,77 @@ fn jack_in_the_box_config_matches_shipped_and_example() {
         assert_eq!(mechanics["jack_risk_step_bp"], 100);
         assert_eq!(mechanics["jack_risk_max_bp"], 3500);
     }
+}
+
+#[test]
+fn boss_puppeteer_config_matches_shipped_example_and_bounds() {
+    let raw_shipped = include_bytes!("../game_config.json");
+    let raw_example = include_bytes!("../game_config.example.json");
+    assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
+
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(raw_shipped).unwrap();
+    let defaults = PuppeteerConfig::default();
+    assert_eq!(empty.boss_puppeteer(), defaults);
+    assert_eq!(shipped.boss_puppeteer(), defaults);
+    for key in [
+        "enabled",
+        "bossHp",
+        "puppetHp",
+        "visitDurationTicks",
+        "exposedWindowTicks",
+        "summonIntervalTicks",
+    ] {
+        assert_eq!(
+            empty.value(&["boss_puppeteer", key]),
+            shipped.values["boss_puppeteer"].get(key),
+            "{key}"
+        );
+    }
+
+    let custom = GameConfig::parse(
+        br#"{
+            "boss_puppeteer": {
+                "enabled": true,
+                "bossHp": 20000,
+                "puppetHp": 4000,
+                "visitDurationTicks": 2500,
+                "exposedWindowTicks": 600,
+                "summonIntervalTicks": 500
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        custom.boss_puppeteer(),
+        PuppeteerConfig {
+            enabled: true,
+            boss_hp: 20_000,
+            puppet_hp: 4_000,
+            visit_duration_ticks: 2_500,
+            exposed_window_ticks: 600,
+            summon_interval_ticks: 500,
+        }
+    );
+
+    let out_of_range = GameConfig::parse(
+        br#"{
+            "boss_puppeteer": {
+                "enabled": true,
+                "bossHp": 999,
+                "puppetHp": 200000,
+                "visitDurationTicks": 100,
+                "exposedWindowTicks": 9999,
+                "summonIntervalTicks": 0
+            }
+        }"#,
+    )
+    .unwrap();
+    let parsed = out_of_range.boss_puppeteer();
+    assert!(parsed.enabled);
+    assert_eq!(parsed.boss_hp, defaults.boss_hp);
+    assert_eq!(parsed.puppet_hp, defaults.puppet_hp);
+    assert_eq!(parsed.visit_duration_ticks, defaults.visit_duration_ticks);
+    assert_eq!(parsed.exposed_window_ticks, defaults.exposed_window_ticks);
+    assert_eq!(parsed.summon_interval_ticks, defaults.summon_interval_ticks);
 }

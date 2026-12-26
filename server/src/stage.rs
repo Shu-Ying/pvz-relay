@@ -33,10 +33,17 @@ pub const ZOMBIE_JALAPENO_HEAD: u32 = 28;
 pub const ZOMBIE_TALLNUT_HEAD: u32 = 31;
 pub const ZOMBIE_REDEYE_GARGANTUAR: u32 = 32;
 pub const ZOMBIE_EXPLORER: u32 = 33;
+pub const ZOMBIE_PUPPETEER: u32 = 34;
+pub const ZOMBIE_PUPPET: u32 = 35;
 pub(crate) const EXPLORER_SLOT: usize = 6;
+pub(crate) const PUPPETEER_SLOT: usize = 7;
 
 pub(crate) fn has_explorer(extensions: &[u64]) -> bool {
     extensions.get(EXPLORER_SLOT).copied().unwrap_or_default() != 0
+}
+
+pub(crate) fn has_puppeteer(extensions: &[u64]) -> bool {
+    extensions.get(PUPPETEER_SLOT).copied().unwrap_or_default() != 0
 }
 
 pub const MAX_DIFFICULTY: u8 = 3;

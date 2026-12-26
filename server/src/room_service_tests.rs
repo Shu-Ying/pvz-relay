@@ -3170,7 +3170,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "48");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "49");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();
@@ -5331,5 +5331,213 @@ fn kick_vote_evicted_coop_partner_preserves_pending_and_queued_coin_credits() {
     assert_eq!(
         command(&mut state, 2, "SYNC 0", now + Duration::from_secs(31)),
         "ERR COOP_HOST_KICKED\n"
+    );
+}
+
+#[test]
+fn puppeteer_race_lifecycle_bounds_clear_guard_and_sync_ok_bypass() {
+    let (mut state, now) = room(&["2", "0", "27015", "1", "50", "-", "0"]);
+    let cfg = crate::game_config::GameConfig::parse(
+        br#"{
+            "boss_puppeteer": {
+                "enabled": true,
+                "bossHp": 10000,
+                "puppetHp": 2000
+            },
+            "stage_mutators": { "enabled": false }
+        }"#,
+    )
+    .unwrap();
+    state.game_config = std::sync::Arc::new(cfg);
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+
+    // Loading / Choosing emits status=0 (scheduled)
+    let sync_load = command(&mut state, 1, "SYNC 0", now);
+    assert!(
+        sync_load.contains("PUPPETEER 1 0 0 1 1 10000 2000\n"),
+        "{sync_load}"
+    );
+    let rev_load = sync_load
+        .lines()
+        .find_map(|l| l.strip_prefix("SYNC_REV "))
+        .unwrap()
+        .to_string();
+
+    for seat in [1u64, 2] {
+        assert_eq!(command(&mut state, seat, "LOAD 1", now), "OK\n");
+    }
+    for seat in [1u64, 2] {
+        skip_empty_augment(&mut state, seat, now);
+        assert_eq!(command(&mut state, seat, "PICK 1", now), "OK\n");
+    }
+
+    // Entering Playing transitions status 0 -> 1 and must NOT be swallowed by SYNC_OK
+    let sync_play = command(&mut state, 1, &format!("SYNC {rev_load}"), now);
+    assert!(!sync_play.starts_with("SYNC_OK "), "{sync_play}");
+    assert!(
+        sync_play.contains("PUPPETEER 1 0 1 1 1 10000 2000\n"),
+        "{sync_play}"
+    );
+    let rev_play = sync_play
+        .lines()
+        .find_map(|l| l.strip_prefix("SYNC_REV "))
+        .unwrap()
+        .to_string();
+
+    // Unchanged state may short-circuit with SYNC_OK
+    assert!(
+        command(&mut state, 1, &format!("SYNC {rev_play}"), now).starts_with("SYNC_OK ")
+    );
+
+    // Seat 1 cannot CLEAR while still owning active Puppeteer
+    assert_eq!(command(&mut state, 1, "M 1 CLEAR 0", now), "RETRY\n");
+
+    // Strong bounds validation: out-of-range bossHp / puppetHp / wrong seat rejected without mutating
+    assert_eq!(
+        command(&mut state, 1, "M 1 PUPPETEER_END 0 1 10001 0", now),
+        "ERR INVALID\n"
+    );
+    assert_eq!(
+        command(&mut state, 1, "M 1 PUPPETEER_END 0 1 8000 2001", now),
+        "ERR INVALID\n"
+    );
+    assert_eq!(
+        command(&mut state, 2, "M 1 PUPPETEER_END 0 1 8000 1000", now),
+        "ERR SEAT\n"
+    );
+    assert!(
+        command(&mut state, 1, "SYNC 0", now).contains("PUPPETEER 1 0 1 1 1 10000 2000\n")
+    );
+
+    // Valid handoff 1 -> 2, and SYNC_OK must not swallow rotation
+    assert_eq!(
+        command(&mut state, 1, "M 1 PUPPETEER_END 0 1 7500 900", now),
+        "OK\n"
+    );
+    // Idempotent retry of generation 1
+    assert_eq!(
+        command(&mut state, 1, "M 1 PUPPETEER_END 0 1 7500 900", now),
+        "OK\n"
+    );
+    let sync_rot = command(&mut state, 1, &format!("SYNC {rev_play}"), now);
+    assert!(!sync_rot.starts_with("SYNC_OK "), "{sync_rot}");
+    assert!(
+        sync_rot.contains("PUPPETEER 1 0 1 2 2 7500 900\n"),
+        "{sync_rot}"
+    );
+
+    // Now Seat 1 can CLEAR cleanly while Seat 2 owns Puppeteer
+    assert_eq!(command(&mut state, 1, "M 1 CLEAR 0", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "M 1 CLEAR 0", now), "RETRY\n");
+
+    // Seat 2 finishes visit (Seat 1 already cleared -> no other uncleared seat -> status=2)
+    assert_eq!(
+        command(&mut state, 2, "M 1 PUPPETEER_END 0 2 5000 2000", now),
+        "OK\n"
+    );
+    let sync_done = command(&mut state, 2, "SYNC 0", now);
+    assert!(
+        sync_done.contains("PUPPETEER 1 0 2 0 0 0 0\n"),
+        "{sync_done}"
+    );
+    assert_eq!(command(&mut state, 2, "M 1 CLEAR 0", now), "OK\n");
+}
+
+#[test]
+fn puppeteer_skips_full_pool_zomboss_and_score_mode_and_hands_off_on_leave() {
+    // 1. full_pool mutator skips Puppeteer completely
+    let (mut state, now) = room(&["2", "0", "27015", "1", "50", "-", "0"]);
+    state.game_config = std::sync::Arc::new(
+        crate::game_config::GameConfig::parse(
+            br#"{ "boss_puppeteer": { "enabled": true } }"#,
+        )
+        .unwrap(),
+    );
+    state.stage_mutator_registry = vec![crate::stage_mutator::StageMutatorEntry {
+        id: crate::stage::FULL_POOL.to_string(),
+        base_weight: 100.0,
+        min_stage: 1,
+        max_stage: 10,
+        enabled: true,
+    }];
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    start(&mut state, now, &[2]);
+    // Guarantee 100% full_pool trigger on next stage (50% base + 2 * 25% miss bonus = 100%).
+    {
+        let run = state.run.as_mut().unwrap();
+        run.mutators.mutator_miss_streak = 2;
+        run.mutators.last_stage_had_mutator = false;
+        run.mutators
+            .remaining_weights
+            .insert(crate::stage::FULL_POOL.to_string(), 100.0);
+    }
+    state.advance_to_next_stage(now);
+    assert_eq!(
+        state.run.as_ref().unwrap().mutators.active_mutator_id(),
+        Some(crate::stage::FULL_POOL)
+    );
+    let sync_pool = command(&mut state, 1, "SYNC 0", now);
+    assert!(!sync_pool.contains("PUPPETEER "), "{sync_pool}");
+    for seat in [1u64, 2] {
+        assert_eq!(command(&mut state, seat, "LOAD 2", now), "OK\n");
+    }
+    for seat in [1u64, 2] {
+        for slot in &mut state.member_mut(seat as usize).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut state, seat, "PICK 2", now), "OK\n");
+    }
+    assert_eq!(
+        command(&mut state, 1, "M 2 PUPPETEER_END 1 1 0 0", now),
+        "ERR INVALID\n"
+    );
+
+    // 1b. Final Zomboss stage skips Puppeteer completely
+    {
+        let run = state.run.as_mut().unwrap();
+        run.stage_index = run.stages.len() - 2;
+    }
+    state.advance_to_next_stage(now);
+    assert!(state.run.as_ref().unwrap().boss.is_some());
+    assert!(state.run.as_ref().unwrap().puppeteer.is_none());
+    let sync_boss = command(&mut state, 1, "SYNC 0", now);
+    assert!(!sync_boss.contains("PUPPETEER "), "{sync_boss}");
+
+    // 2. Score mode skips Puppeteer completely
+    let (mut score_room, now) = room(&["2", "0", "27015", "1", "53", "-", "1"]);
+    score_room.game_config = std::sync::Arc::new(
+        crate::game_config::GameConfig::parse(
+            br#"{ "boss_puppeteer": { "enabled": true } }"#,
+        )
+        .unwrap(),
+    );
+    join(&mut score_room, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut score_room, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut score_room, 1, "START", now), "OK\n");
+    let sync_score = command(&mut score_room, 1, "SYNC 0", now);
+    assert!(!sync_score.contains("PUPPETEER "), "{sync_score}");
+
+    // 3. Owning seat leaving hands off Puppeteer to remaining seat
+    let (mut handoff_room, now) = room(&["2", "0", "27015", "1", "48", "-", "0"]);
+    handoff_room.settings.port = None;
+    handoff_room.game_config = std::sync::Arc::new(
+        crate::game_config::GameConfig::parse(
+            br#"{ "boss_puppeteer": { "enabled": true }, "stage_mutators": { "enabled": false } }"#,
+        )
+        .unwrap(),
+    );
+    join(&mut handoff_room, 2, "k2", "i2", "-", now).unwrap();
+    start(&mut handoff_room, now, &[2]);
+    assert!(
+        command(&mut handoff_room, 2, "SYNC 0", now)
+            .contains("PUPPETEER 1 0 1 1 1 13500 2700\n")
+    );
+    assert_eq!(command(&mut handoff_room, 1, "LEAVE", now), "LEFT\n");
+    let sync_after = command(&mut handoff_room, 2, "SYNC 0", now);
+    assert!(
+        sync_after.contains("PUPPETEER 1 0 1 2 2 13500 2700\n"),
+        "{sync_after}"
     );
 }

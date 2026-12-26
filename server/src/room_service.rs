@@ -62,8 +62,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-// Active LAN room handshake version ("48"); corresponds to online protocol VERSION = 46.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "48";
+// Active LAN room handshake version ("49"); corresponds to online protocol VERSION = 47.
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "49";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -271,6 +271,7 @@ fn supports_extensions(local: &[u64], required: &[u64], observer: bool) -> bool 
     required.iter().enumerate().all(|(i, &want)| {
         want == 0 || local.get(i) == Some(&want)
             || (observer && i == crate::stage::EXPLORER_SLOT && !crate::stage::has_explorer(local))
+            || (observer && i == crate::stage::PUPPETEER_SLOT && !crate::stage::has_puppeteer(local))
     })
 }
 
@@ -464,6 +465,7 @@ struct RunState {
     pending_sunflower_tier: Option<u8>,
     boss: Option<crate::boss_zomboss::BossState>,
     last_boss_tick: Option<Instant>,
+    puppeteer: Option<crate::boss_puppeteer::PuppeteerState>,
     score_plans: Vec<crate::score_mode::ScoreStagePlan>,
     initial_seat_count: usize,
     team_public_score: i64,
@@ -1650,6 +1652,15 @@ impl RoomState {
                 {
                     return Err("INVALID");
                 }
+                if matches!(combat, ["CLEAR", ..])
+                    && self
+                        .run
+                        .as_ref()
+                        .and_then(|run| run.puppeteer.as_ref())
+                        .is_some_and(|puppeteer| puppeteer.blocks_clear(seat))
+                {
+                    return Ok("RETRY\n".into());
+                }
                 if let Some(reply) = self.handle_results_command(seat, id, combat, now) {
                     return Ok(reply);
                 }
@@ -2186,6 +2197,39 @@ impl RoomState {
                         format!("REJECT {sequence}\n")
                     });
                 }
+                if let ["PUPPETEER_END", stage, generation, boss_hp, puppet_hp] = combat {
+                    let stage: usize = stage.parse().map_err(|_| "INVALID")?;
+                    let generation: u64 = generation.parse().map_err(|_| "INVALID")?;
+                    let boss_hp: u32 = boss_hp.parse().map_err(|_| "INVALID")?;
+                    let puppet_hp: u32 = puppet_hp.parse().map_err(|_| "INVALID")?;
+                    let eligible_seats: Vec<SeatId> = self
+                        .members
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, slot)| {
+                            let s = i + 1;
+                            (slot.is_some()
+                                && !self.combat.as_ref().is_some_and(|c| c.is_seat_cleared(s)))
+                            .then_some(s)
+                        })
+                        .collect();
+                    let run = self.run.as_mut().ok_or("INVALID")?;
+                    if stage != run.stage_index {
+                        return Err("INVALID");
+                    }
+                    let puppeteer = run.puppeteer.as_mut().ok_or("INVALID")?;
+                    if self.phase != Phase::Playing {
+                        if generation == 0
+                            || boss_hp > puppeteer.max_boss_hp
+                            || puppet_hp > puppeteer.max_puppet_hp
+                        {
+                            return Err("INVALID");
+                        }
+                        return Ok("OK\n".into());
+                    }
+                    puppeteer.handle_end(seat, generation, boss_hp, puppet_hp, &eligible_seats)?;
+                    return Ok("OK\n".into());
+                }
                 let reconnect_hold = self.phase == Phase::Playing
                     && self.members.iter().flatten().any(|member| !member.online());
                 let extensions = self.run.as_ref().map_or(&[][..], |run| run.extensions.as_slice());
@@ -2612,6 +2656,7 @@ impl RoomState {
             pending_sunflower_tier: None,
             boss: None,
             last_boss_tick: None,
+            puppeteer: None,
             score_plans: Vec::new(),
             initial_seat_count: self.members.iter().flatten().count().max(1),
             team_public_score: 0,
@@ -2713,6 +2758,20 @@ impl RoomState {
                 run.boss = None;
                 run.last_boss_tick = None;
             }
+            let puppeteer_cfg = self.game_config.boss_puppeteer();
+            let puppeteer_eligible = self.settings.game_mode == GameMode::Race
+                && !is_boss_stage
+                && !full_pool
+                && puppeteer_cfg.enabled
+                && !active_seats.is_empty();
+            run.puppeteer = if puppeteer_eligible {
+                Some(crate::boss_puppeteer::PuppeteerState::new(
+                    active_seats[0],
+                    &puppeteer_cfg,
+                ))
+            } else {
+                None
+            };
             let yeti_event = if self.settings.game_mode == GameMode::Score {
                 if run.stage_index < 3
                     && run.yeti_spawned < score_cfg.yeti_max_per_run
@@ -3133,6 +3192,9 @@ impl RoomState {
             if let Some(run) = &mut self.run {
                 run.stage_participants = self.members.iter().flatten().count().max(1);
                 run.last_lightning_tick = Some(now);
+                if let Some(puppeteer) = &mut run.puppeteer {
+                    puppeteer.activate();
+                }
             }
             self.phase = Phase::Playing;
             #[cfg(feature = "online-server")]
@@ -3211,6 +3273,7 @@ impl RoomState {
             run.snow_routes.retain(|&(source, target)| source != seat && target != seat);
             run.snow_transfers.retain(|&(_, source, _), transfer| source != seat && transfer.target != seat);
         }
+        self.handoff_puppeteer_on_seat_removed(seat);
         // A promoted partner moves with its own credits. Only the removed owner is archived.
         if self.phase == Phase::Waiting && let Some(mut partner) = member.as_mut().and_then(|m| m.partner.take()) {
             if !partner.online() {
@@ -3234,6 +3297,23 @@ impl RoomState {
             if self.run.as_ref().is_some_and(|run| run.snow_routes.is_empty()) {
                 combat.set_snow_handoff_pending(false);
             }
+        }
+    }
+
+    fn handoff_puppeteer_on_seat_removed(&mut self, removed_seat: SeatId) {
+        let eligible_remaining: Vec<SeatId> = self
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                let s = i + 1;
+                let cleared = self.phase == Phase::Playing
+                    && self.combat.as_ref().is_some_and(|c| c.is_seat_cleared(s));
+                (slot.is_some() && !cleared).then_some(s)
+            })
+            .collect();
+        if let Some(puppeteer) = self.run.as_mut().and_then(|run| run.puppeteer.as_mut()) {
+            puppeteer.on_seat_removed(removed_seat, &eligible_remaining);
         }
     }
 
@@ -4076,6 +4156,7 @@ impl RoomState {
                 }
             }
         }
+        self.handoff_puppeteer_on_seat_removed(seat);
 
         self.advance_mowers(seat, MAX_MOWER_MASK);
         self.clear_swap_for(seat);

@@ -33,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 46;
+pub(super) const VERSION: u32 = 47;
 
 fn default_true() -> bool {
     true

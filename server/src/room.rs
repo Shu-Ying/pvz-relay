@@ -1394,6 +1394,12 @@ impl Room {
         self.seats.iter().all(|seat| !seat.active || seat.cleared)
     }
 
+    pub fn is_seat_cleared(&self, seat: SeatId) -> bool {
+        self.seats
+            .get(seat.wrapping_sub(1))
+            .is_some_and(|s| s.active && s.cleared)
+    }
+
     // Keep CLEAR receipts valid while the final slide is in flight.
     pub(crate) fn set_snow_handoff_pending(&mut self, pending: bool) {
         if self.snow_handoff_pending != pending {

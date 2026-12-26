@@ -969,6 +969,15 @@ impl RoomState {
                 d,
                 seats.len(),
             ));
+        } else {
+            let puppeteer_cfg = self.game_config.boss_puppeteer();
+            let full_pool = run.mutators.active_mutator_id() == Some(FULL_POOL);
+            if !full_pool && puppeteer_cfg.enabled && !seats.is_empty() {
+                run.puppeteer = Some(crate::boss_puppeteer::PuppeteerState::new(
+                    seats[0],
+                    &puppeteer_cfg,
+                ));
+            }
         }
         run.lightning_remaining = if run.mutators.active_mutator_id() == Some(SNOW_SKATING) {
             snow_interval(&self.game_config, d)

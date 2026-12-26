@@ -1394,6 +1394,10 @@ impl RoomState {
                 if let Some(boss) = &run.boss {
                     writeln!(reply, "{}", boss.sync_line(self.match_id, seat)).expect("string writer");
                 }
+                if let Some(puppeteer) = &run.puppeteer {
+                    writeln!(reply, "{}", puppeteer.sync_line(self.match_id, run.stage_index))
+                        .expect("string writer");
+                }
             }
             if self.settings.game_mode == GameMode::Score {
                 self.append_score_sync_lines(None, &mut reply);
@@ -1569,6 +1573,10 @@ impl RoomState {
             }
             if let Some(boss) = &run.boss {
                 writeln!(reply, "{}", boss.sync_line(self.match_id, seat)).expect("string writer");
+            }
+            if let Some(puppeteer) = &run.puppeteer {
+                writeln!(reply, "{}", puppeteer.sync_line(self.match_id, run.stage_index))
+                    .expect("string writer");
             }
         }
         self.append_enemy_hexes(seat, is_partner, now, &mut reply);

@@ -4,8 +4,8 @@
 
 | 协议 / 通道 | 现行生效版本 | 说明 |
 | --- | --- | --- |
-| 公网主协议（`/game`、`/spectate`） | `46` | 权威主协议版本，要求客户端与服务端一致 |
-| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"48"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
+| 公网主协议（`/game`、`/spectate`） | `47` | 权威主协议版本，要求客户端与服务端一致 |
+| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"49"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
 | 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用（`EnvTerrainData` 含全泳池漂流木、酸雨、Y 字水道与载台、下雪溜冰扩展字段） |
 | 合作选卡开场（`CoopIntro`） | `10` | 合作通道协议 `1`，选卡/开场继续保留轻量 `CoopIntro v10` |
 | 兼容回退观战快照（历史） | `37` | 仅在显式回退至传统观战帧链路时使用（默认已被 `RelaySync v2` 替代） |
@@ -28,12 +28,12 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 48 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
-| 新成员 | `JOIN 48 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 48 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
-| 观战 | `WATCH 48 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 49 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
+| 新成员 | `JOIN 49 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 49 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
+| 观战 | `WATCH 49 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
-服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_plants/explorer/` 下所有文件计算 FNV-1a 64 位指纹。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6，使用普僵占位。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
+服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_plants/explorer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 7 对应提线傀儡师（僵尸 ID 34），按 `ext_plants/puppeteer/` 下所有文件计算 FNV-1a 64 位指纹。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6 与槽位 7，使用普僵占位。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
 握手成功先发送 `GAMECFG sha256 json_length`，随后的 `GAMECFG_DATA hex` 每行最多携带 480 字节原始 JSON，最后发送 `JOINED room_id`。各端校验房主在建房时提交的快照。握手失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 
@@ -415,3 +415,21 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
   - 局域网 `HOST`、`JOIN`、`WATCH` 握手末尾（`ext=` 之前）同步携带 `sunflower_trophy`；观战席成员入房即记录该值，不贡献光环，在通过 `WATCH_PLAY` 或 `COOP_INVITE`/`COOP_ACCEPT` 转为参战席/2P 合作搭档时自动继承。
 - **下行同步**：`SYNC` 的 `MEMBER` 行在 `SEAT_MODIFIERS` 之前新增 `TROPHY <0..2>`；`COOP_SEAT` 行在 `<name_hex>` 之后（公网 `<avatar_token> <avatar_rev>` 之前）同样使用显式标签 `TROPHY <0..2>`（空合作槽或 2P 离场写 `TROPHY 0`）。换座、2P 合席/离席、重连与云存档读档续打均按最新成员列表实时重算。
 - **客户端结算口径**：每主战席取 1P 与在席未离场 2P 中的最高奖杯档位计 1 份，观战席不计；本席独立终伤倍率 `1 + (selfPercent + ΣteammatePercent) / 100` 挂载于植物伤害独立后置乘区（默认银 `+3%/+1%`、金 `+5%/+2%`，由 `game_config.json` 的 `sunflower_trophy_bonus` 热更控制），保持 `std::lround` 取整，单机与测试关默认隔离。
+
+## 提线傀儡师（Puppeteer）巡回首领协议（公网 v47 / LAN `"49"`）
+
+- **版本号演进**：公网主协议由 `46` 升至 `47`，局域网房间握手 `ROOM_HANDSHAKE_VERSION` 由 `"48"` 升至 `"49"`，双端须保持一致。
+- **派发资格与全水池契约**：仅在竞速模式（`GameMode::Race`）、非僵王终关、**非全水池变体（`full_pool` 强制跳过）** 且配置 `boss_puppeteer.enabled == true` 时为该关初始化提线傀儡师；计分模式、僵王关、全水池关及默认关闭状态下不派发且不下发 `PUPPETEER` 行。
+- **配置唯一真相（`game_config.json` -> `boss_puppeteer`）**：统一配置 `enabled`（默认 `false`）、`bossHp`（默认 `13500`，范围 `1000..=500000`）、`puppetHp`（默认 `2700`，范围 `100..=100000`）、`visitDurationTicks`（默认 `3000`，范围 `500..=12000`）、`exposedWindowTicks`（默认 `800`，范围 `100..=3000`）、`summonIntervalTicks`（默认 `700`，范围 `100..=3000`），双端按同一区间校验与读取。
+- **下行同步（`SYNC`）**：在参战席、2P 合作搭档与观战席的 `SYNC` 快照中（`STAGE`/`BOSS` 之后）下发：
+  `PUPPETEER <match_id> <stage0> <status> <generation> <seat> <boss_hp> <puppet_hp>`
+  - `stage0` 为 0-based 关卡索引（`stage_index`）。
+  - `status`：`0` = 已排期（加载/选卡阶段，携带初始 `generation=1`、目标 `seat` 与满血）、`1` = 活跃巡回（战斗阶段归属 `seat`）、`2` = 本关结束/已击杀（`generation`、`seat`、`boss_hp`、`puppet_hp` 必须全为 `0`）。
+  - `PUPPETEER` 行原样纳入 `SYNC_OK` 离散状态摘要，任何状态/代次/归属/血量变化均立即触发全量快照下发，不被 `SYNC_OK` 短路吞没。
+- **上行交接（`M <match_id> PUPPETEER_END <stage0> <generation> <boss_hp> <puppet_hp>`）**：
+  - 归属席位在提线傀儡师被击杀、停留时长到期或本地波次清零离场后上报，成功返回 `OK`。
+  - 服务端对 `boss_hp`（`0..=max_boss_hp`）、`puppet_hp`（`0..=max_puppet_hp`）与 `generation > 0` 执行强校验，越界直接返回 `ERR INVALID` 且不污染房间状态；非归属席位返回 `ERR SEAT`；低于当前代次或已结束后的历史代次重发幂等返回 `OK`。
+  - `boss_hp == 0` 时置为 `status=2` 结束本关巡回；`boss_hp > 0` 时本体血量单调不增（取 `min(reported, current)`）、木偶血量更新为上报值，并按席位升序循环轮换至下一未过关的在席参战者且 `generation + 1`；若无其他未过关在席者（如单人房或其余队友均已过关），置 `status=2` 结束本关巡回，杜绝同席无限重刷。
+- **过关顺序守卫与离席交接**：
+  - 当某席位仍处于提线傀儡师活跃归属期（`status == 1 && seat == sender`）时，客户端在服务端确认 `PUPPETEER_END` 并转移归属前禁止发送 `CLEAR`；服务端若提前收到归属席的 `CLEAR`，返回 `RETRY` 令客户端安全重试。
+  - 若归属席在局中主动离场、超时移除或被投票踢出，服务端立即将提线傀儡师顺延至下一可用在席者并递增 `generation`（无可用席位则置 `status=2`）。
