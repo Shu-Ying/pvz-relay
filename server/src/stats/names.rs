@@ -145,6 +145,7 @@ pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[
     ("bonkchoy", "菜问"),
     ("lightning_reed", "闪电芦苇"),
     ("snapdragon", "火龙草"),
+    ("solar_sage", "太阳鼠尾草"),
 ];
 
 

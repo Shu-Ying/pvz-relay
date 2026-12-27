@@ -177,6 +177,61 @@ def stage(source, folder, names, idle, attack, scale, extra_actions=()):
         (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
 
 
+def stage_sage(work, folder):
+    folder.mkdir(parents=True)
+    plant = work / "plant/solarsage"
+    for source, name, actions, count in (
+        (plant / "out_final", "Solarsage",
+         [("anim_idle", 70), ("anim_shooting", 69), ("anim_intro", 79), ("anim_plantfood", 59)], 75),
+        (work / "zombie/solarsage_enlightened/out_final", "SolarsageEnlightened",
+         [("anim_eat", 21), ("anim_intro", 31)], 51),
+    ):
+        path = source / "reanim" / (name + ".reanim")
+        root = ET.fromstring("<root>" + path.read_text(encoding="utf8") + "</root>")
+        if len(root.findall("track")) > 255 or len(validate_action_tracks(root, name, actions)) != len(actions):
+            raise ValueError(name)
+        images = {i.text for i in root.iter("i")}
+        if len(images) != count:
+            raise ValueError(name)
+        for key in images:
+            if not key.isidentifier():
+                raise ValueError(key)
+            png = source / "parts_2x" / (key + ".png")
+            with Image.open(png) as image, Image.open(source / "parts_1x" / png.name) as small:
+                if image.mode != "RGBA" or image.size != tuple(2 * n for n in small.size):
+                    raise ValueError(png)
+                image.verify()
+            shutil.copyfile(png, folder / png.name)
+        for ref in root.iter("i"):
+            ref.text = "ext_plants/solarsage/" + ref.text
+        for track in root.findall("track"):
+            if track.findtext("name").startswith("anim_"):
+                continue
+            for frame in track.findall("t"):
+                for key, delta in (("x", 40), ("y", 76)):
+                    value = frame.find(key)
+                    if value is not None:
+                        value.text = str(float(value.text) + delta)
+        (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
+    icon = plant / "out_final/preview/solarsage_seed_icon_2x.png"
+    with Image.open(icon) as image:
+        if image.mode != "RGBA" or not image.getbbox():
+            raise ValueError(icon)
+        print("icon", image.size, image.getbbox())
+    shutil.copyfile(icon, folder / "icon.png")
+    sounds = folder / "sounds"
+    sounds.mkdir()
+    for action, ids in (("Intro", (305749144, 451881075)), ("Attack", (52106093, 1041167515)),
+                        ("PlantFood", (723040766,)), ("Enlighten", (61925789, 354734089))):
+        for i, asset in enumerate(ids, 1):
+            wav = plant / "sounds_wwise" / f"Play_Plant_SolarSage_{action}_{asset}.wav"
+            with wave.open(str(wav)) as audio:
+                if audio.getparams()[:3] != (1, 2, 32000) or wav.stat().st_size >= 512 * 1024:
+                    raise ValueError(wav)
+            suffix = f"_{i}" if len(ids) > 1 else ""
+            shutil.copyfile(wav, sounds / f"{action.lower()}{suffix}.wav")
+
+
 def stage_explorer(source, folder):
     folder.mkdir(parents=True)
     for name, actions in (
@@ -706,7 +761,11 @@ if __name__ == "__main__":
     parser.add_argument("--snapdragon", type=Path, help="Pre-scaled Snapdragon conversion output (requires --base-pak)")
     parser.add_argument("--base-pak", type=Path, help="Replace the selected unit in an existing extension pak")
     parser.add_argument("--runtime-dir", type=Path, help="Copy only to this runtime instead of Release and local resource folders")
+    parser.add_argument("--solar-sage", action="store_true", help="Use offline work root as source")
     args = parser.parse_args()
+    if args.solar_sage and (not args.base_pak or any(v for k, v in vars(args).items()
+            if k not in ("source", "solar_sage", "base_pak", "runtime_dir"))):
+        parser.error("--solar-sage requires --base-pak and one target only")
     repo = Path(__file__).resolve().parents[2]
     work = args.source.resolve()
     if work.is_relative_to(repo):
@@ -726,17 +785,29 @@ if __name__ == "__main__":
         parser.error("--lightning-reed requires a complete --base-pak and one target only")
     if args.bonkchoy and (not args.base_pak or args.puppeteer or args.snapdragon or args.primal or args.primal_pea or args.iceberg):
         parser.error("--bonkchoy requires a complete --base-pak and one target only")
-    output = work / "ext_plants.pak"
+    staging = repo / "local" if args.solar_sage else work
+    output = staging / "ext_plants.pak"
     sounds = args.sounds
-    if sounds is None:
+    if sounds is None and not args.solar_sage:
         for candidate in (work.parent / "sounds", work.parent):
             if (candidate / "throw_1.wav").exists():
                 sounds = candidate
                 break
-    with tempfile.TemporaryDirectory(dir=work) as tmp:
+    with tempfile.TemporaryDirectory(dir=staging) as tmp:
         folder = Path(tmp) / "ext_plants/bloomerang"
         primal = args.primal or work.parent.parent / "primalsunflower/out"
-        if args.explorer:
+        if args.solar_sage:
+            retain_assets(args.base_pak, Path(tmp), "solarsage")
+            for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter",
+                         "bonkchoy", "lightningreed", "snapdragon"):
+                if not (folder.parent / unit / "icon.png").is_file():
+                    raise ValueError(f"Missing base unit: {unit}")
+            for required in ("explorer/ZombieExplorer.reanim", "explorer/ExplorerTorchProj.reanim",
+                             "explorer/sounds/burn_plant.wav", "puppeteer/Puppeteer.reanim", "puppeteer/Puppet.reanim"):
+                if not (folder.parent / required).is_file():
+                    raise ValueError(f"Missing base asset: {required}")
+            stage_sage(work, folder.parent / "solarsage")
+        elif args.explorer:
             retain_assets(args.base_pak, Path(tmp), "explorer")
             for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter", "bonkchoy", "lightningreed"):
                 if not (folder.parent / unit / "icon.png").is_file():
@@ -791,7 +862,7 @@ if __name__ == "__main__":
         pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
         if args.primal_pea or (not args.base_pak and pea.is_dir()):
             stage_primal_pea(pea, folder.parent / "primalpeashooter")
-        if (args.base_pak and not args.explorer and not args.puppeteer and not args.snapdragon and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
+        if (args.base_pak and not args.solar_sage and not args.explorer and not args.puppeteer and not args.snapdragon and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
             stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
         if not args.base_pak and (args.iceberg or iceberg.is_dir()):
@@ -809,7 +880,7 @@ if __name__ == "__main__":
         packed = Path(tmp) / output.name
         pack_pak(Path(tmp), packed)
         if args.base_pak:
-            with tempfile.TemporaryDirectory(dir=work) as check:
+            with tempfile.TemporaryDirectory(dir=staging) as check:
                 retain_assets(packed, Path(check), "")
                 for path in (Path(tmp) / "ext_plants").rglob("*"):
                     if path.is_file() and (Path(check) / path.relative_to(tmp)).read_bytes() != path.read_bytes():

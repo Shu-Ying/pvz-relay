@@ -318,6 +318,37 @@ impl GameConfig {
                 "summonIntervalTicks": 700
             }));
             static SNAPDRAGON_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(300));
+            static SOLAR_SAGE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "sunCost": 75,
+                "cooldownSec": 25.0,
+                "maxHealth": 300,
+                "armDelaySec": 0.25,
+                "triggerRadiusPx": 45,
+                "maxTargetsBase": 1,
+                "sunPerPrimaryPurify": 125,
+                "sunPerExtraPurify": 25,
+                "maxLifetimeSunCap": 150,
+                "scoreModeDirectSunEnabled": false,
+                "purifySuppressesCorrosiveDeathrattle": true,
+                "smiteDamageBase": 400,
+                "smiteSunRefundRace": 50,
+                "stars": {
+                  "thresholds": [
+                    80,
+                    320,
+                    1200
+                  ],
+                  "star1CooldownReductionPercent": 15,
+                  "star2ExtraTargets": 1,
+                  "star2SmiteDamage": 700,
+                  "star2SmiteSlowSec": 2.0,
+                  "star2SmiteSlowPercent": 40,
+                  "star3PlantfoodRangeColsHalf": 1,
+                  "star3PlantfoodRangeRowsHalf": 1,
+                  "star3PlantfoodMaxTargets": 2,
+                  "star3PlantfoodPrecisionPick": true
+                }
+            }));
             static SNAPDRAGON: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
                 "sunCost": 150,
                 "cooldownSec": 7.5,
@@ -348,6 +379,9 @@ impl GameConfig {
                 ["sun_crit", key] => DEFAULTS.get(*key),
                 ["bonkchoy", key] => BONK_REACH.get(*key),
                 ["boss_puppeteer", key] => BOSS_PUPPETEER.get(*key),
+                ["solar_sage", rest @ ..] => rest.iter().try_fold(&*SOLAR_SAGE, |node, key| {
+                    if node.is_array() { node.get(key.parse::<usize>().ok()?) } else { node.get(*key) }
+                }),
                 ["snapdragon", key] => SNAPDRAGON.get(*key),
                 ["snapdragon", "stars", key] => SNAPDRAGON.get("stars").and_then(|s| s.get(*key)),
                 ["snapdragon", "stars", "thresholds", idx] => SNAPDRAGON
@@ -1121,4 +1155,18 @@ fn boss_puppeteer_config_matches_shipped_example_and_bounds() {
     assert_eq!(parsed.visit_duration_ticks, defaults.visit_duration_ticks);
     assert_eq!(parsed.exposed_window_ticks, defaults.exposed_window_ticks);
     assert_eq!(parsed.summon_interval_ticks, defaults.summon_interval_ticks);
+}
+
+#[test]
+fn solar_sage_defaults_and_progress() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    assert_eq!(empty.value(&["solar_sage"]), shipped.values.get("solar_sage"));
+    for cfg in [empty, shipped] {
+        assert_eq!(cfg.int(&["solar_sage", "sunCost"], -1, 0, 9999), 75);
+        assert_eq!(cfg.value(&["solar_sage", "scoreModeDirectSunEnabled"]), Some(&Value::Bool(false)));
+        for (rank, n) in [80, 320, 1200].into_iter().enumerate() {
+            assert_eq!(cfg.int(&["solar_sage", "stars", "thresholds", &rank.to_string()], -1, 1, 100000), n);
+        }
+    }
 }

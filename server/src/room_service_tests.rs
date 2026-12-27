@@ -1581,17 +1581,17 @@ fn extension_seed_does_not_reuse_special_or_empty_slots() {
     use super::v4;
     assert!(v4::validate_loadout_preview("6", "0,53", "53,49").is_some());
     assert!(v4::validate_loadout_preview("6", "0,53,75", "53,49,75,49").is_some());
-    let full_pool = (0..=48).chain([53, 75, 76, 77, 78, 79, 80]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+    let full_pool = (0..=48).chain([53, 75, 76, 77, 78, 79, 80, 81]).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
     assert!(v4::validate_loadout_preview("6", &full_pool, "76,49,77,49").is_some());
-    for target in [0, 1, 47, 53, 75, 76, 77, 78, 79, 80] {
+    for target in [0, 1, 47, 53, 75, 76, 77, 78, 79, 80, 81] {
         let picked = format!("48,{target},{target},49");
         assert!(v4::validate_loadout_preview("6", &full_pool, &picked).is_some());
         assert!(v4::validate_loadout_preview("6", "48", &format!("48,{target}")).is_none());
     }
-    for target in [48, 49, 50, 52, 54, 74, 81, 255] {
+    for target in [48, 49, 50, 52, 54, 74, 82, 255] {
         assert!(v4::validate_loadout_preview("6", &full_pool, &format!("48,{target}")).is_none());
     }
-    for id in [49, 50, 51, 52, 54, 74, 81, 255] {
+    for id in [49, 50, 51, 52, 54, 74, 82, 255] {
         assert!(v4::validate_loadout_preview("6", &id.to_string(), &format!("{id},49")).is_none());
     }
     assert!(v4::validate_loadout_preview("6", "0,53", "53,53").is_none());
@@ -1615,7 +1615,7 @@ fn imitater_preview_checks_each_shared_fingerprint_and_ownership() {
     for (actor, cmd) in [(2, "READY 1"), (1, "START"), (1, "LOAD 1"), (2, "LOAD 1")] {
         assert_eq!(command(&mut room, actor, cmd, now), "OK\n");
     }
-    for target in [0, 40, 47, 48, 49, 52, 53, 75, 76, 77, 78, 79, 80] {
+    for target in [0, 40, 47, 48, 49, 52, 53, 75, 76, 77, 78, 79, 80, 81] {
         let preview = format!("LOADOUT_PREVIEW 1 6 48,{target} 48,{target}");
         let expected = if matches!(target, 0 | 40 | 47 | 53 | 76) { "OK\n" } else { "ERR INVALID\n" };
         assert_eq!(command(&mut room, 1, &preview, now), expected, "{target}");
@@ -1625,11 +1625,11 @@ fn imitater_preview_checks_each_shared_fingerprint_and_ownership() {
 
 #[test]
 fn imitater_gifts_require_shared_target_and_preserve_both_star_levels() {
-    for target in [53, 75, 76, 77, 78, 79, 80] {
+    for target in [53, 75, 76, 77, 78, 79, 80, 81] {
         for compatible in [false, true] {
             let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
-            room.member_mut(1).extensions = vec![1, 2, 3, 4, 5, 6, 0, 0, 9];
-            let ext = if compatible { "ext=1,2,3,4,5,6,0,0,9" } else { "ext=9,8" };
+            room.member_mut(1).extensions = vec![1, 2, 3, 4, 5, 6, 0, 0, 9, 10];
+            let ext = if compatible { "ext=1,2,3,4,5,6,0,0,9,10" } else { "ext=9,8" };
             room.handshake_v4(2, false, "host-secret", &["JOIN", ROOM_HANDSHAKE_VERSION,
                 "room-id", "guest-key", "guest-id", "1", "4775657374", "-", "0", ext], now).unwrap();
             start(&mut room, now, &[2]);

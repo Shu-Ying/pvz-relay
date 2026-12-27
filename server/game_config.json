@@ -275,6 +275,37 @@
     "back_range_px": 60, "range_px": 360, "damage": 12, "shock_percent": 12,
     "bounces": 3, "chain_damage": 10, "chain_shock_percent": 8, "radius_px": 140
   },
+  "solar_sage": {
+    "sunCost": 75,
+    "cooldownSec": 25.0,
+    "maxHealth": 300,
+    "armDelaySec": 0.25,
+    "triggerRadiusPx": 45,
+    "maxTargetsBase": 1,
+    "sunPerPrimaryPurify": 125,
+    "sunPerExtraPurify": 25,
+    "maxLifetimeSunCap": 150,
+    "scoreModeDirectSunEnabled": false,
+    "purifySuppressesCorrosiveDeathrattle": true,
+    "smiteDamageBase": 400,
+    "smiteSunRefundRace": 50,
+    "stars": {
+      "thresholds": [
+        80,
+        320,
+        1200
+      ],
+      "star1CooldownReductionPercent": 15,
+      "star2ExtraTargets": 1,
+      "star2SmiteDamage": 700,
+      "star2SmiteSlowSec": 2.0,
+      "star2SmiteSlowPercent": 40,
+      "star3PlantfoodRangeColsHalf": 1,
+      "star3PlantfoodRangeRowsHalf": 1,
+      "star3PlantfoodMaxTargets": 2,
+      "star3PlantfoodPrecisionPick": true
+    }
+  },
   "snapdragon": {
     "sunCost": 150,
     "cooldownSec": 7.5,

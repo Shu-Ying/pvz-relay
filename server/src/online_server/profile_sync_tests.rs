@@ -143,7 +143,8 @@ async fn profile_sync_e2e_and_health_op4_and_64bit_roundtrip() {
         "max_devices": 5,
         "profile": {
             "plant_stars": {
-                "peashooter": { "damageDealt": 5_000_000_000_u64, "zombiesKilled": 420 }
+                "peashooter": { "damageDealt": 5_000_000_000_u64, "zombiesKilled": 420 },
+                "solar_sage": { "purifiedZombies": 1200 }
             },
             "custom_minigames": {
                 "new_column": 3,
@@ -181,7 +182,8 @@ async fn profile_sync_e2e_and_health_op4_and_64bit_roundtrip() {
     // Run profile sync through online_client FFI -> online_server -> mock upstream
     let profile_c = CString::new(
         json!({
-            "plant_stars": { "peashooter": { "damageDealt": 5_000_000_000_u64 } },
+            "plant_stars": { "peashooter": { "damageDealt": 5_000_000_000_u64 },
+                "solar_sage": { "purifiedZombies": 320 } },
             "custom_minigames": { "waterway_tracks": 2 }
         })
         .to_string(),
@@ -195,6 +197,7 @@ async fn profile_sync_e2e_and_health_op4_and_64bit_roundtrip() {
     assert!(reply.starts_with("OK "), "unexpected reply: {reply}");
     let out: Value = serde_json::from_str(reply[3..].trim()).unwrap();
     assert_eq!(out["revision"], 7);
+    assert_eq!(out["profile"]["plant_stars"]["solar_sage"]["purifiedZombies"], 1200);
     assert_eq!(
         out["profile"]["plant_stars"]["peashooter"]["damageDealt"].as_u64(),
         Some(5_000_000_000_u64)
@@ -209,6 +212,7 @@ async fn profile_sync_e2e_and_health_op4_and_64bit_roundtrip() {
     assert_eq!(forwarded["save_key"], "sample-sync-key");
     assert_eq!(forwarded["client_uid"], expected_uid);
     assert_eq!(forwarded["schema_version"], 1);
+    assert_eq!(forwarded["profile"]["plant_stars"]["solar_sage"]["purifiedZombies"], 320);
     assert_eq!(
         forwarded["profile"]["plant_stars"]["peashooter"]["damageDealt"].as_u64(),
         Some(5_000_000_000_u64)

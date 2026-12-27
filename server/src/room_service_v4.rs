@@ -265,15 +265,15 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return Some(Vec::new());
         }
         let seeds: Vec<u8> = text.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
-        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75..=80))).then_some(seeds)
+        (seeds.len() <= limit && seeds.iter().all(|seed| matches!(*seed, 0..=49 | 53 | 75..=81))).then_some(seeds)
     }
     let capacity: usize = slots.parse().ok()?;
     if !(1..=11).contains(&capacity) || pool.len() > 168 || picked.len() > capacity * 6 - 1 {
         return None;
     }
-    let plants = seed_list(pool, 56)?;
+    let plants = seed_list(pool, 57)?;
     let cards = seed_list(picked, capacity * 2)?;
-    let mut owned = [false; 81];
+    let mut owned = [false; 82];
     for plant in plants {
         if plant == 49 { return None; }
         let flag = owned.get_mut(plant as usize)?;
@@ -281,7 +281,7 @@ pub(super) fn validate_loadout_preview(slots: &str, pool: &str, picked: &str) ->
             return None;
         }
     }
-    let mut selected = [false; 81];
+    let mut selected = [false; 82];
     if cards.len() % 2 != 0 {
         return None;
     }
