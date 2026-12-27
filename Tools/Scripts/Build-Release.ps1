@@ -57,6 +57,21 @@ if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
     $windowsResources += $plantPack
 }
 
+$zombieFile = $null
+$zombiePack = Join-Path $resourceDir 'ext_zombies.pak'
+if (Test-Path -LiteralPath $zombiePack -PathType Leaf) {
+    $candidateZombie = Get-Item -LiteralPath $zombiePack
+    if ($candidateZombie.Length -gt 0) {
+        $zombieFile = $candidateZombie
+        $windowsResources += $zombiePack
+        Write-Host "Optional ext_zombies.pak detected: $zombiePack ($($zombieFile.Length) bytes) - including in release packages."
+    } else {
+        Write-Host "Optional ext_zombies.pak is empty ($zombiePack); skipping."
+    }
+} else {
+    Write-Host "Optional ext_zombies.pak not found at $zombiePack; continuing release build without extension zombies."
+}
+
 $mapFile = $null
 $mapPack = Join-Path $resourceDir 'ext_maps.pak'
 if (Test-Path -LiteralPath $mapPack -PathType Leaf) {
@@ -84,6 +99,9 @@ function Assert-BundledResources($archive, $packageName, [switch]$WindowsPackage
     }
     if ($WindowsPackage -and $plantFile -and $entries['ext_plants.pak'] -ne $plantFile.Length) {
         throw "$packageName is missing or has an incomplete ext_plants.pak"
+    }
+    if ($WindowsPackage -and $zombieFile -and $entries['ext_zombies.pak'] -ne $zombieFile.Length) {
+        throw "$packageName is missing or has an incomplete ext_zombies.pak"
     }
     if ($WindowsPackage -and $mapFile -and $entries['ext_maps.pak'] -ne $mapFile.Length) {
         throw "$packageName is missing or has an incomplete ext_maps.pak"
@@ -333,6 +351,13 @@ if (-not $WindowsOnly) {
     $androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
     try {
         Assert-ModImages $androidPackage 'assets/'
+        if ($zombieFile) {
+            $bundledZombie = $androidPackage.GetEntry('assets/ext_zombies.pak')
+            if ($null -eq $bundledZombie -or $bundledZombie.Length -ne $zombieFile.Length) {
+                throw "$androidName is missing or has an incomplete assets/ext_zombies.pak"
+            }
+            Write-Host "Verified $androidName assets/ext_zombies.pak ($($bundledZombie.Length) bytes)."
+        }
         if ($mapFile) {
             $bundledMap = $androidPackage.GetEntry('assets/ext_maps.pak')
             if ($null -eq $bundledMap -or $bundledMap.Length -ne $mapFile.Length) {

@@ -200,6 +200,10 @@ if ($Configuration -eq 'Release') {
         if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
             Copy-Item -LiteralPath $plantPack -Destination $outputDir -Force
         }
+        $zombiePack = Join-Path $root 'local\zh-CN\ext_zombies.pak'
+        if (Test-Path -LiteralPath $zombiePack -PathType Leaf) {
+            Copy-Item -LiteralPath $zombiePack -Destination $outputDir -Force
+        }
         $mapPack = Join-Path $root 'local\zh-CN\ext_maps.pak'
         if (Test-Path -LiteralPath $mapPack -PathType Leaf) {
             Copy-Item -LiteralPath $mapPack -Destination $outputDir -Force

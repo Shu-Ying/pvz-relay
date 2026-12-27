@@ -34,6 +34,10 @@ def retain_assets(base, target, replace_unit):
             read(8)
         for path, size in entries:
             data = read(size)
+            if path.parts[1:2] in (("explorer",), ("puppeteer",)):
+                raise ValueError(
+                    f"ext_plants.pak 不得包含僵尸资源 {path}；请改用 Pack-ExtZombies.py 拆分或打包"
+                )
             if path.parts[1:2] != (replace_unit,):
                 dest = target / path
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -232,108 +236,6 @@ def stage_sage(work, folder):
                     raise ValueError(wav)
             suffix = f"_{i}" if len(ids) > 1 else ""
             shutil.copyfile(wav, sounds / f"{action.lower()}{suffix}.wav")
-
-
-def stage_explorer(source, folder):
-    folder.mkdir(parents=True)
-    for name, actions in (
-        ("ZombieExplorer", {"anim_idle", "anim_walk", "anim_eat", "anim_death"}),
-        ("thrown_torch/ExplorerTorchProj", {"anim_idle"}),
-    ):
-        path = source / "out_v3" / (name + ".reanim")
-        root = ET.fromstring("<root>" + path.read_text(encoding="utf-8-sig") + "</root>")
-        tracks = root.findall("track")
-        labels = {track.findtext("name") for track in tracks}
-        if not actions <= labels or len(tracks) >= 192 or not any(t.startswith("fx_flame_") for t in labels):
-            raise ValueError(f"Invalid tracks in {path}")
-        images = set()
-        for ref in root.iter("i"):
-            if not ref.text:
-                continue
-            if not ref.text.replace("_", "").isalnum():
-                raise ValueError(ref.text)
-            images.add(ref.text)
-            ref.text = "ext_plants/explorer/" + ref.text
-        if not images:
-            raise ValueError(f"No textures in {path}")
-        for image in sorted(images):
-            src = source / "slices_2x" / (image + ".png")
-            with Image.open(src) as part:
-                if any(d <= 0 or d > 4096 or d % 2 for d in part.size):
-                    raise ValueError(src)
-                part.verify()
-            shutil.copyfile(src, folder / src.name)
-        (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
-        print(f"{name}: {len(tracks)} tracks, {len(images)} textures")
-    stage_wave(source / "sounds_selected/burn_plant.wav", folder / "sounds", "burn_plant.wav")
-
-
-def stage_puppeteer(source, folder):
-    folder.mkdir(parents=True)
-    png_dir = source / "resources" if (source / "resources").is_dir() else source
-    specs = (
-        (
-            "Puppeteer",
-            {
-                "anim_enter", "anim_summon", "anim_idle", "anim_idle2", "anim_exposed",
-                "anim_exit", "anim_walk", "anim_pull", "anim_death",
-                "anchor_controller", "anchor_shoulder", "anchor_head",
-            },
-            18,
-        ),
-        (
-            "Puppet",
-            {
-                "anim_idle", "anim_walk", "anim_eat", "anim_death", "anim_return",
-                "anchor_controller", "anchor_shoulder", "anchor_head", "anchor_mouth",
-                "jaw",
-            },
-            15,
-        ),
-    )
-    all_images = set()
-    for name, required_tracks, expected_textures in specs:
-        path = source / (name + ".reanim")
-        root = ET.fromstring("<root>" + path.read_text(encoding="utf-8-sig") + "</root>")
-        tracks = root.findall("track")
-        labels = {track.findtext("name") for track in tracks}
-        frame_counts = {len(track.findall("t")) for track in tracks}
-        if not required_tracks <= labels or len(tracks) >= 192 or len(frame_counts) != 1 or next(iter(frame_counts)) <= 0:
-            raise ValueError(f"Invalid tracks or frame counts in {path}")
-        images = set()
-        for ref in root.iter("i"):
-            if not ref.text:
-                continue
-            if ref.text.startswith("ext_plants/puppeteer/"):
-                stem = ref.text.removeprefix("ext_plants/puppeteer/")
-            elif "/" not in ref.text:
-                stem = ref.text
-            else:
-                raise ValueError(f"Unsupported texture prefix in {path}: {ref.text}")
-            if not stem or not stem.replace("_", "").isalnum():
-                raise ValueError(f"Invalid texture stem in {path}: {ref.text}")
-            images.add(stem)
-            ref.text = "ext_plants/puppeteer/" + stem
-        if len(images) != expected_textures:
-            raise ValueError(f"{path}: expected {expected_textures} textures, found {len(images)}")
-        all_images.update(images)
-        (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
-        print(f"{name}: {len(tracks)} tracks, {next(iter(frame_counts))} frames, {len(images)} textures")
-    found_pngs = {p.stem for p in png_dir.glob("*.png")}
-    if len(all_images) != 33 or found_pngs != all_images:
-        missing = sorted(all_images - found_pngs)
-        extra = sorted(found_pngs - all_images)
-        raise ValueError(f"Puppeteer PNG set mismatch (missing={missing}, extra={extra})")
-    for stem in sorted(all_images):
-        src = png_dir / (stem + ".png")
-        with Image.open(src) as part:
-            if part.format != "PNG" or "A" not in part.getbands():
-                raise ValueError(f"Expected RGBA PNG: {src}")
-            if any(d <= 0 or d > 4096 or d % 2 for d in part.size):
-                raise ValueError(f"Invalid 2x dimensions: {src} {part.size}")
-            part.verify()
-        shutil.copyfile(src, folder / src.name)
-    print(f"puppeteer: staged {len(all_images)} PNGs + 2 reanims")
 
 
 def stage_primal_pea(source, folder):
@@ -758,13 +660,18 @@ if __name__ == "__main__":
     parser.add_argument("--primal-pea", type=Path, help="Primal Peashooter conversion output")
     parser.add_argument("--lightning-reed", type=Path, help="Pre-scaled Lightning Reed conversion (requires --base-pak)")
     parser.add_argument("--bonkchoy", type=Path, help="Bonk Choy multi-action output (requires --base-pak)")
-    parser.add_argument("--explorer", type=Path, help="Explorer conversion root containing out_v3 and slices_2x")
-    parser.add_argument("--puppeteer", type=Path, help="Puppeteer offline asset root containing Puppeteer.reanim, Puppet.reanim, and 33 PNGs")
+    parser.add_argument("--explorer", type=Path, help="Deprecated: use Pack-ExtZombies.py --explorer")
+    parser.add_argument("--puppeteer", type=Path, help="Deprecated: use Pack-ExtZombies.py --puppeteer")
     parser.add_argument("--snapdragon", type=Path, help="Pre-scaled Snapdragon conversion output (requires --base-pak)")
     parser.add_argument("--base-pak", type=Path, help="Replace the selected unit in an existing extension pak")
     parser.add_argument("--runtime-dir", type=Path, help="Copy only to this runtime instead of Release and local resource folders")
     parser.add_argument("--solar-sage", action="store_true", help="Use offline work root as source")
     args = parser.parse_args()
+    if args.explorer or args.puppeteer:
+        parser.error(
+            "--explorer/--puppeteer 已迁移至 Tools/Scripts/Pack-ExtZombies.py，"
+            "请改用该脚本打包 ext_zombies.pak"
+        )
     if args.solar_sage and (not args.base_pak or any(v for k, v in vars(args).items()
             if k not in ("source", "solar_sage", "base_pak", "runtime_dir"))):
         parser.error("--solar-sage requires --base-pak and one target only")
@@ -772,20 +679,14 @@ if __name__ == "__main__":
     work = args.source.resolve()
     if work.is_relative_to(repo):
         parser.error("Use an external conversion directory")
-    if args.snapdragon and (not args.base_pak or any((args.explorer, args.puppeteer, args.reed_bolts, args.lightning_reed, args.bonkchoy,
+    if args.snapdragon and (not args.base_pak or any((args.reed_bolts, args.lightning_reed, args.bonkchoy,
                                                       args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
         parser.error("--snapdragon requires --base-pak and one target only")
-    if args.explorer and (not args.base_pak or any((args.puppeteer, args.snapdragon, args.reed_bolts, args.lightning_reed, args.bonkchoy,
-                                                    args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
-        parser.error("--explorer requires --base-pak and one target only")
-    if args.puppeteer and (not args.base_pak or any((args.explorer, args.snapdragon, args.reed_bolts, args.lightning_reed, args.bonkchoy,
-                                                     args.primal, args.primal_pea, args.iceberg, args.sounds, args.freeze))):
-        parser.error("--puppeteer requires --base-pak and one target only")
-    if args.reed_bolts and (not args.base_pak or args.puppeteer or args.snapdragon or args.lightning_reed or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
+    if args.reed_bolts and (not args.base_pak or args.snapdragon or args.lightning_reed or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
         parser.error("--reed-bolts requires --base-pak and one target only")
-    if args.lightning_reed and (not args.base_pak or args.puppeteer or args.snapdragon or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
+    if args.lightning_reed and (not args.base_pak or args.snapdragon or args.bonkchoy or args.primal or args.primal_pea or args.iceberg):
         parser.error("--lightning-reed requires a complete --base-pak and one target only")
-    if args.bonkchoy and (not args.base_pak or args.puppeteer or args.snapdragon or args.primal or args.primal_pea or args.iceberg):
+    if args.bonkchoy and (not args.base_pak or args.snapdragon or args.primal or args.primal_pea or args.iceberg):
         parser.error("--bonkchoy requires a complete --base-pak and one target only")
     staging = repo / "local" if args.solar_sage else work
     output = staging / "ext_plants.pak"
@@ -804,35 +705,12 @@ if __name__ == "__main__":
                          "bonkchoy", "lightningreed", "snapdragon"):
                 if not (folder.parent / unit / "icon.png").is_file():
                     raise ValueError(f"Missing base unit: {unit}")
-            for required in ("explorer/ZombieExplorer.reanim", "explorer/ExplorerTorchProj.reanim",
-                             "explorer/sounds/burn_plant.wav", "puppeteer/Puppeteer.reanim", "puppeteer/Puppet.reanim"):
-                if not (folder.parent / required).is_file():
-                    raise ValueError(f"Missing base asset: {required}")
             stage_sage(work, folder.parent / "solarsage")
-        elif args.explorer:
-            retain_assets(args.base_pak, Path(tmp), "explorer")
-            for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter", "bonkchoy", "lightningreed"):
-                if not (folder.parent / unit / "icon.png").is_file():
-                    raise ValueError(f"Missing base unit: {unit}")
-            stage_explorer(args.explorer, folder.parent / "explorer")
-        elif args.puppeteer:
-            retain_assets(args.base_pak, Path(tmp), "puppeteer")
-            for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter", "bonkchoy", "lightningreed"):
-                if not (folder.parent / unit / "icon.png").is_file():
-                    raise ValueError(f"Missing base unit: {unit}")
-            for req in ("explorer/ZombieExplorer.reanim", "explorer/ExplorerTorchProj.reanim", "explorer/sounds/burn_plant.wav"):
-                if not (folder.parent / req).is_file():
-                    raise ValueError(f"Missing base explorer asset: {req}")
-            stage_puppeteer(args.puppeteer, folder.parent / "puppeteer")
         elif args.snapdragon:
             retain_assets(args.base_pak, Path(tmp), "snapdragon")
             for unit in ("bloomerang", "iceberg", "primalsunflower", "primalpeashooter", "bonkchoy", "lightningreed"):
                 if not (folder.parent / unit / "icon.png").is_file():
                     raise ValueError(f"Missing base unit: {unit}")
-            for req in ("explorer/ZombieExplorer.reanim", "explorer/ExplorerTorchProj.reanim", "explorer/sounds/burn_plant.wav",
-                        "puppeteer/Puppeteer.reanim", "puppeteer/Puppet.reanim"):
-                if not (folder.parent / req).is_file():
-                    raise ValueError(f"Missing base asset: {req}")
             stage_snapdragon(args.snapdragon, folder.parent / "snapdragon", repo)
         elif args.reed_bolts:
             retain_assets(args.base_pak, Path(tmp), "")
@@ -864,7 +742,7 @@ if __name__ == "__main__":
         pea = args.primal_pea or work.parent.parent / "primalpeashooter/out"
         if args.primal_pea or (not args.base_pak and pea.is_dir()):
             stage_primal_pea(pea, folder.parent / "primalpeashooter")
-        if (args.base_pak and not args.solar_sage and not args.explorer and not args.puppeteer and not args.snapdragon and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
+        if (args.base_pak and not args.solar_sage and not args.snapdragon and not args.primal_pea and not args.bonkchoy and not args.lightning_reed and not args.reed_bolts) or (not args.base_pak and (args.primal or primal.is_dir())):
             stage(primal, folder.parent / "primalsunflower", ("PrimalSunflower",), 47, 51, 0.80)
         iceberg = args.iceberg or work.parent.parent / "iceberg/out"
         if not args.base_pak and (args.iceberg or iceberg.is_dir()):

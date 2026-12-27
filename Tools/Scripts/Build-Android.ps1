@@ -20,6 +20,19 @@ if (-not (Test-Path -LiteralPath $fontDir -PathType Container) -or
     -not (Get-ChildItem -LiteralPath $fontDir -Filter '*.png' -File)) {
     throw "Missing Chinese font descriptors or images in $fontDir. See docs/i18n_plan.md."
 }
+$zombieFile = $null
+$zombiePack = Join-Path $resourceDir 'ext_zombies.pak'
+if (Test-Path -LiteralPath $zombiePack -PathType Leaf) {
+    $candidateZombie = Get-Item -LiteralPath $zombiePack
+    if ($candidateZombie.Length -gt 0) {
+        $zombieFile = $candidateZombie
+        Write-Host "Optional ext_zombies.pak detected: $zombiePack ($($zombieFile.Length) bytes) - will bundle into APK assets/ext_zombies.pak (unpacked to bundled/ext_zombies.pak)."
+    } else {
+        Write-Host "Optional ext_zombies.pak is empty ($zombiePack); skipping."
+    }
+} else {
+    Write-Host "Optional ext_zombies.pak not found at $zombiePack; building APK without bundled extension zombies."
+}
 $mapFile = $null
 $mapPack = Join-Path $resourceDir 'ext_maps.pak'
 if (Test-Path -LiteralPath $mapPack -PathType Leaf) {
@@ -101,6 +114,13 @@ try {
     $asset = $package.GetEntry('assets/pvz-game-resources.zip')
     if ($null -eq $asset -or $asset.Length -eq 0) {
         throw "The Android APK is missing its bundled game resources: $apk"
+    }
+    if ($zombieFile) {
+        $bundledZombie = $package.GetEntry('assets/ext_zombies.pak')
+        if ($null -eq $bundledZombie -or $bundledZombie.Length -ne $zombieFile.Length) {
+            throw "The Android APK is missing or has an incomplete assets/ext_zombies.pak: $apk"
+        }
+        Write-Host "Verified APK assets/ext_zombies.pak ($($bundledZombie.Length) bytes)."
     }
     if ($mapFile) {
         $bundledMap = $package.GetEntry('assets/ext_maps.pak')

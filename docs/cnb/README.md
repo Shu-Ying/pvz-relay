@@ -9,13 +9,14 @@
    main.pak
    hd.pak
    ext_plants.pak
+   ext_zombies.pak
    font.ttf
    properties/default.xml
    properties/LawnStrings.txt
    properties/partner_logo.jpg
    ```
 
-   `ext_plants.pak` 位于 `pvz-assets` 仓库 `main` 分支根目录，与其他 PAK 一样必须通过 Git LFS 跟踪并推送对象。它包含槽位 0–5 的 6 株扩展植物与槽位 6 `ext_plants/explorer/` 的古埃及火把僵尸，直接决定联机 `ext=` 指纹与云存档 `required_extensions`；缺失或为空会导致合包失败，不会静默产出残缺版本。
+   `ext_plants.pak` 位于 `pvz-assets` 仓库 `main` 分支根目录，与其他 PAK 一样必须通过 Git LFS 跟踪并推送对象。它包含槽位 0–5 的 6 株扩展植物与槽位 8/9 的火龙草、太阳鼠尾草，缺失或为空会导致合包失败，不会静默产出残缺版本。槽位 6 火把僵尸与槽位 7 提线傀儡师单独位于 `ext_zombies.pak`（`ext_zombies/explorer/`、`ext_zombies/puppeteer/`），与 `ext_plants.pak` 共同决定联机 `ext=` 指纹与云存档 `required_extensions`。
 
 3. **发布端**把 [`env.yml` 模板](pvz-secrets/env.yml)复制到密钥仓库 `pvz-relay/pvz-secrets` 的 `main` 根目录，只在密钥仓库填写实际值。限制引用到 `pvz-releases` 的 `main` 和 `api_trigger`，并保留模板中的 `allow_*` 字段。 [CNB 文件引用权限](https://docs.cnb.cool/en/build/file-reference.html)
 

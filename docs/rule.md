@@ -161,7 +161,7 @@ struct ZombieConfig {
 | **T2.5** | `Buckethead`, `ScreenDoor`, `Snorkel` | 4 | 2800 | `false` | 3 | `Any` / `LandOnly` / `WaterOnly` | 不吃精英倍率；潜水仅水路 |
 | **T3** | `PoleVaulter` (撑杆), `DolphinRider` (海豚) | 4 | 2200 | `true` | 3 | `LandOnly` / `WaterOnly` | 撑杆传递保留有/无杆状态；海豚高速破水路 |
 | **T3.5** | `Dancing` (舞王), `Balloon` (气球) | 5 | 2000 | `true` | 4 | `LandOnly` / `Any` | 舞王自带伴舞；气球穿防传递下家 |
-| **T3.5** | `Explorer` (火把僵尸，ID `33`) | 5 | 1400 | `true` | 4 | `LandOnly` | 外置扩展槽位 6（`ext_plants/explorer/`），基础本体 450 HP；仅第 2 关起且全员参战者装包时在非混水陆路入池，击杀 50 XP（`waves.zombies.33` 可热更） |
+| **T3.5** | `Explorer` (火把僵尸，ID `33`) | 5 | 1400 | `true` | 4 | `LandOnly` | 外置扩展槽位 6（`ext_zombies/explorer/`），基础本体 450 HP；仅第 2 关起且全员参战者装包时在非混水陆路入池，击杀 50 XP（`waves.zombies.33` 可热更） |
 | **T4** | `Football` | 6 | 1900 | `true` | 5 | `LandOnly` | 橄榄球僵尸 |
 | **T4** | `JackInTheBox`, `Pogo`, `Digger`, `Ladder`, `Catapult`, `Bungee` | 6 | 1600 | `true` | 5 | `LandOnly` (蹦极 `Any`) | 常规高压精英池 |
 | **T4.5** | `Zomboni` (冰车), `BobsledTeam` (雪橇小队) | 7 / 6 | 1500 / 1800 | `true` | 6 | `LandOnly` | **雪橇小队 `requires_ice_trail = true`**：服务端在首次出现冰车的 `+2` 波后才解锁抽样；客户端无有效冰道时降级替换为 `Football` |

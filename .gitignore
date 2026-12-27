@@ -40,6 +40,8 @@ relay-official-servers-cache.*.tmp
 
 ext_plants.pak
 ext_plants/
+ext_zombies.pak
+ext_zombies/
 ext_maps.pak
 ext_maps/
 *.wav

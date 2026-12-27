@@ -13,14 +13,18 @@ $apk = Join-Path $apkDir $metadata.elements[0].outputFile
 if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) {
     throw "Expected APK is missing: $apk"
 }
-$plantPack = Join-Path $ResourceDir 'ext_plants.pak'
-if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
+$optionalPacks = @('ext_plants.pak', 'ext_zombies.pak', 'ext_maps.pak')
+$existingPacks = @($optionalPacks | Where-Object { Test-Path -LiteralPath (Join-Path $ResourceDir $_) -PathType Leaf })
+if ($existingPacks.Count -gt 0) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($apk)
     try {
-        $entry = $archive.GetEntry('assets/ext_plants.pak')
-        if (!$entry -or !$entry.Length -or $entry.Length -ne (Get-Item -LiteralPath $plantPack).Length) {
-            throw "Missing or incomplete assets/ext_plants.pak in $apk"
+        foreach ($packName in $existingPacks) {
+            $localPack = Join-Path $ResourceDir $packName
+            $entry = $archive.GetEntry("assets/$packName")
+            if (!$entry -or !$entry.Length -or $entry.Length -ne (Get-Item -LiteralPath $localPack).Length) {
+                throw "Missing or incomplete assets/$packName in $apk"
+            }
         }
     } finally { $archive.Dispose() }
 }

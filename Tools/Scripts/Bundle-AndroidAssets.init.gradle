@@ -12,7 +12,7 @@ gradle.beforeProject { project ->
         }
         def resources = project.providers.gradleProperty('pvzGameResources').orNull
         if (!resources) return
-        def packs = ['ext_plants.pak', 'ext_maps.pak']
+        def packs = ['ext_plants.pak', 'ext_zombies.pak', 'ext_maps.pak']
             .collect { new File(resources, it) }
             .findAll { it.isFile() && it.length() > 0 }
         if (packs.isEmpty()) return
