@@ -5384,6 +5384,7 @@ fn puppeteer_race_lifecycle_bounds_clear_guard_and_sync_ok_bypass() {
     )
     .unwrap();
     state.game_config = std::sync::Arc::new(cfg);
+    state.set_stage_mutator_registry(vec![]).unwrap();
     join(&mut state, 2, "k2", "i2", "-", now).unwrap();
     assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
     assert_eq!(command(&mut state, 1, "START", now), "OK\n");
@@ -5563,11 +5564,13 @@ fn puppeteer_skips_full_pool_zomboss_and_score_mode_and_hands_off_on_leave() {
         )
         .unwrap(),
     );
+    handoff_room.set_stage_mutator_registry(vec![]).unwrap();
     join(&mut handoff_room, 2, "k2", "i2", "-", now).unwrap();
     start(&mut handoff_room, now, &[2]);
+    let sync_first = command(&mut handoff_room, 2, "SYNC 0", now);
     assert!(
-        command(&mut handoff_room, 2, "SYNC 0", now)
-            .contains("PUPPETEER 1 0 1 1 1 13500 2700\n")
+        sync_first.contains("PUPPETEER 1 0 1 1 1 13500 2700\n"),
+        "{sync_first}"
     );
     assert_eq!(command(&mut handoff_room, 1, "LEAVE", now), "LEFT\n");
     let sync_after = command(&mut handoff_room, 2, "SYNC 0", now);
