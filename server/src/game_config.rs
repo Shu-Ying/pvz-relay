@@ -521,6 +521,35 @@ fn parse_day_waterways(values: &Value) -> io::Result<Option<[[u8; 9]; 5]>> {
     Ok(Some(flow))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SolarSageLimits {
+    #[serde(default)]
+    score_mode_direct_sun_enabled: bool,
+    #[serde(default = "default_sage_sun_cap")]
+    max_lifetime_sun_cap: u32,
+}
+
+fn default_sage_sun_cap() -> u32 {
+    175
+}
+
+fn validate_solar_sage(values: &Value) -> io::Result<()> {
+    let Some(raw) = values.get("solar_sage") else {
+        return Ok(());
+    };
+    let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidData, format!("solar_sage: {reason}"));
+    let limits: SolarSageLimits = serde::Deserialize::deserialize(raw)
+        .map_err(|e| invalid(&e.to_string()))?;
+    if limits.score_mode_direct_sun_enabled {
+        return Err(invalid("scoreModeDirectSunEnabled must be false in Score mode"));
+    }
+    if limits.max_lifetime_sun_cap > 175 {
+        return Err(invalid("maxLifetimeSunCap must be in 0..=175"));
+    }
+    Ok(())
+}
+
 impl GameConfig {
     pub fn empty() -> Arc<Self> {
         Arc::new(Self::parse(b"{}").expect("empty game configuration"))
@@ -548,6 +577,7 @@ impl GameConfig {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, key));
             }
         }
+        validate_solar_sage(&values)?;
         // Compact the document once so formatting changes do not affect its identity.
         let json = serde_json::to_vec(&values)?;
         if json.len() > MAX_BYTES {
@@ -1470,6 +1500,24 @@ fn boss_puppeteer_config_matches_shipped_example_and_bounds() {
     assert_eq!(parsed.visit_duration_ticks, defaults.visit_duration_ticks);
     assert_eq!(parsed.exposed_window_ticks, defaults.exposed_window_ticks);
     assert_eq!(parsed.summon_interval_ticks, defaults.summon_interval_ticks);
+}
+
+#[test]
+fn solar_sage_economy_limits() {
+    use serde_json::json;
+    let parse = |entry| GameConfig::parse(json!({"solar_sage": entry}).to_string().as_bytes());
+    assert!(parse(json!({})).is_ok());
+    for cap in [0, 125, 150, 175] {
+        let cfg = parse(json!({"maxLifetimeSunCap": cap, "sunPerPrimaryPurify": 150})).unwrap();
+        assert_eq!(cfg.int(&["solar_sage", "maxLifetimeSunCap"], -1, 0, 175), cap);
+        assert_eq!(cfg.int(&["solar_sage", "sunPerPrimaryPurify"], -1, 0, 150), 150);
+    }
+    for cap in [json!(-1), json!(176), json!(200), json!(1.5), json!(null), json!("175")] {
+        assert!(parse(json!({"maxLifetimeSunCap": cap})).is_err());
+    }
+    let err = parse(json!({"scoreModeDirectSunEnabled": true})).err().unwrap();
+    assert!(err.to_string().contains("scoreModeDirectSunEnabled"));
+    assert!(parse(json!({"scoreModeDirectSunEnabled": 1})).is_err());
 }
 
 #[test]
