@@ -74,3 +74,13 @@ python -B Tools/Scripts/Pack-ExtPlants.py $out --bonkchoy $out --base-pak build/
 3. 双端使用 Tools/Play-Lobby-Dual.bat，1P 建房并与 2P 配对。可在本地联调配置提高 draft_weight 增加候选概率。投票取得该植物后，在各自页面选择、撤销和锁定卡片。由 2P 种植，1P 和 2P 对比挥出时机、折返方向与命中特效。另开同版观战端检查高压波次下弹体仍可见。赠卡使用两个独立作战席位，确认接收方能拾取和种植。
 4. 测试缺包时，退出程序并暂时移走资源目录及程序目录两处扩展包。重启后经典关卡应可玩，扩展页应隐藏。恢复两处副本后重启。
 5. 混包验证使用独立的两套客户端和资源目录。A 装完整包，B 不装包。先分席开局，再回大厅配对开局，两次均应只有经典植物。B 换成仅含同版回旋镖的包并重启，下一局只有回旋镖能进入扩展池。让缺包的 C 在大厅观战和中途观战，均应收到资源提示，A、B 的可用植物不变。B 使用原包断线重连后应保持本局范围。局域网和公网分别验证。
+
+## 太阳鼠尾草
+
+所有星级在落地 0.25 秒后等待本格接触。同行僵尸的身体或啃咬盒与植物受击盒相交即可触发，近战结算前也会检查。旧的 `triggerRadiusPx` 已移除。0–2★ 在射击第 20 帧结算，最多分别超度 1、1、2 只。3★ 接触后才从周围 3×3 格选取至多 3 只，优先非衍生怪，同类按本体生命与存活防具之和降序排列，在光柱第 22 帧结算。无可超度目标时只惩戒触发格的一只免控单位。竞速每株最多获得 125 + 25 + 25 阳光。计分模式只走击杀价值累计。
+
+### 离线复现
+
+1. 运行 `Tools/Scripts/pam2reanim/PAM-to-Reanim.py`，使用 `PlantSolarSage_1536` 图集、`SOLARSAGE.PAM.json` 和 `--main-reanim Solarsage.reanim --idle-label idle --attack-label attack --extra-action intro:anim_intro --extra-action plantfood:anim_plantfood --pool-tracks --target-height 105 --preview-width 400 --preview-height 900 --supersample 1`。加 `--drop-sprite dropshadow`，并用三次 `--drop-image` 分别去掉 `IMAGE_PLANT_SOLARSAGE_SOLARSAGE_` 前缀下的 `23X8`、`9X9_2` 和 `13X13`。输出到植物目录的 `out_final`。
+2. 在独立临时目录用相同参数再导出一次，目标高度改为 82，额外过滤同前缀的 `21X21` 与 `213X213`，避免光点和大光晕挤占卡面。仅将这次的 `preview/solarsage_seed_icon_2x.png` 覆盖到定版预览目录。场内保留光效。
+3. 用 `python Tools/Scripts/Pack-ExtPlants.py D:/pvz2_work --solar-sage --base-pak <旧包副本>` 增量打包。槽位 9 指纹按包内条目自动计算。两端同步资源后，用相邻行先经过、本格稍后接触的场景验证光柱时机。开启血条，在本机和观战端检查施法后原格不再显示鼠尾草血条，同格其他植物血条仍可见。

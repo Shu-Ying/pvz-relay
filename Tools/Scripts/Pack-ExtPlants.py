@@ -182,7 +182,7 @@ def stage_sage(work, folder):
     plant = work / "plant/solarsage"
     for source, name, actions, count in (
         (plant / "out_final", "Solarsage",
-         [("anim_idle", 70), ("anim_shooting", 69), ("anim_intro", 79), ("anim_plantfood", 59)], 75),
+         [("anim_idle", 70), ("anim_shooting", 69), ("anim_intro", 79), ("anim_plantfood", 59)], 74),
         (work / "zombie/solarsage_enlightened/out_final", "SolarsageEnlightened",
          [("anim_eat", 21), ("anim_intro", 31)], 51),
     ):
@@ -191,6 +191,8 @@ def stage_sage(work, folder):
         if len(root.findall("track")) > 255 or len(validate_action_tracks(root, name, actions)) != len(actions):
             raise ValueError(name)
         images = {i.text for i in root.iter("i")}
+        if name == "Solarsage" and any(key.endswith(("_23X8", "_9X9_2", "_13X13")) for key in images):
+            raise ValueError("Solar Sage shadow or guide dot in export")
         if len(images) != count:
             raise ValueError(name)
         for key in images:

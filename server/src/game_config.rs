@@ -323,11 +323,10 @@ impl GameConfig {
                 "cooldownSec": 25.0,
                 "maxHealth": 300,
                 "armDelaySec": 0.25,
-                "triggerRadiusPx": 45,
                 "maxTargetsBase": 1,
                 "sunPerPrimaryPurify": 125,
                 "sunPerExtraPurify": 25,
-                "maxLifetimeSunCap": 150,
+                "maxLifetimeSunCap": 175,
                 "scoreModeDirectSunEnabled": false,
                 "purifySuppressesCorrosiveDeathrattle": true,
                 "smiteDamageBase": 400,
@@ -345,7 +344,7 @@ impl GameConfig {
                   "star2SmiteSlowPercent": 40,
                   "star3PlantfoodRangeColsHalf": 1,
                   "star3PlantfoodRangeRowsHalf": 1,
-                  "star3PlantfoodMaxTargets": 2,
+                  "star3PlantfoodMaxTargets": 3,
                   "star3PlantfoodPrecisionPick": true
                 }
             }));
@@ -1163,6 +1162,8 @@ fn solar_sage_defaults_and_progress() {
     let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
     assert_eq!(empty.value(&["solar_sage"]), shipped.values.get("solar_sage"));
     for cfg in [empty, shipped] {
+        assert_eq!(cfg.int(&["solar_sage", "maxLifetimeSunCap"], -1, 0, 999), 175);
+        assert_eq!(cfg.int(&["solar_sage", "stars", "star3PlantfoodMaxTargets"], -1, 0, 9), 3);
         assert_eq!(cfg.int(&["solar_sage", "sunCost"], -1, 0, 9999), 75);
         assert_eq!(cfg.value(&["solar_sage", "scoreModeDirectSunEnabled"]), Some(&Value::Bool(false)));
         for (rank, n) in [80, 320, 1200].into_iter().enumerate() {
