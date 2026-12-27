@@ -33,7 +33,7 @@ use super::{
 };
 use crate::stage::Difficulty;
 
-pub(super) const VERSION: u32 = 47;
+pub(super) const VERSION: u32 = 48;
 
 fn default_true() -> bool {
     true
@@ -43,7 +43,8 @@ const MAX_LIST_MESSAGE: usize = 1024 * 1024;
 const MAX_GAME_MESSAGE: usize = 64 * 1024;
 const MAX_HEALTH_BODY: usize = 4096;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+pub(super) const GAME_WRITE_TIMEOUT: Duration = Duration::from_secs(6);
+pub(super) const SPECTATE_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SERVER_PASSWORD: usize = 128;
 
 pub(super) const UNAVAILABLE: &str = "UNAVAILABLE";
@@ -522,12 +523,28 @@ fn hello_error(code: &str) -> Code {
 }
 
 pub(super) async fn send(ws: &mut ServerSocket, request: impl Serialize) -> Result<(), Code> {
+    send_with_timeout(ws, request, GAME_WRITE_TIMEOUT).await
+}
+
+pub(super) async fn send_with_timeout(
+    ws: &mut ServerSocket,
+    request: impl Serialize,
+    write_timeout: Duration,
+) -> Result<(), Code> {
     let text = serde_json::to_string(&request).map_err(|_| "INVALID")?;
-    send_message(ws, Message::Text(text.into())).await
+    send_message_with_timeout(ws, Message::Text(text.into()), write_timeout).await
 }
 
 pub(super) async fn send_message(ws: &mut ServerSocket, message: Message) -> Result<(), Code> {
-    timeout(WRITE_TIMEOUT, ws.send(message))
+    send_message_with_timeout(ws, message, GAME_WRITE_TIMEOUT).await
+}
+
+pub(super) async fn send_message_with_timeout(
+    ws: &mut ServerSocket,
+    message: Message,
+    write_timeout: Duration,
+) -> Result<(), Code> {
+    timeout(write_timeout, ws.send(message))
         .await
         .map_err(|_| TIMEOUT)?
         .map_err(websocket_error)
@@ -537,21 +554,30 @@ pub(super) async fn read_frame(
     ws: &mut ServerSocket,
     frame: Option<Result<Message, WsError>>,
 ) -> Result<Option<Utf8Bytes>, Code> {
-    match read_message(ws, frame).await? {
+    read_frame_with_timeout(ws, frame, GAME_WRITE_TIMEOUT).await
+}
+
+pub(super) async fn read_frame_with_timeout(
+    ws: &mut ServerSocket,
+    frame: Option<Result<Message, WsError>>,
+    write_timeout: Duration,
+) -> Result<Option<Utf8Bytes>, Code> {
+    match read_message_with_timeout(ws, frame, write_timeout).await? {
         Some(Message::Text(text)) => Ok(Some(text)),
         None => Ok(None),
         _ => Err(INVALID_RESPONSE),
     }
 }
 
-pub(super) async fn read_message(
+pub(super) async fn read_message_with_timeout(
     ws: &mut ServerSocket,
     frame: Option<Result<Message, WsError>>,
+    write_timeout: Duration,
 ) -> Result<Option<Message>, Code> {
     match frame.ok_or(UNAVAILABLE)?.map_err(websocket_error)? {
         message @ (Message::Text(_) | Message::Binary(_)) => Ok(Some(message)),
         Message::Ping(_) => {
-            timeout(WRITE_TIMEOUT, ws.flush())
+            timeout(write_timeout, ws.flush())
                 .await
                 .map_err(|_| TIMEOUT)?
                 .map_err(websocket_error)?;

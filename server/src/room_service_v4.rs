@@ -1374,7 +1374,7 @@ impl RoomState {
                 let augment_rounds = ref_seat.map_or(0, |m| m.augments.len());
                 writeln!(
                     reply,
-                    "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                     self.match_id,
                     run.stage_index + 1,
                     run.stages.len(),
@@ -1396,6 +1396,7 @@ impl RoomState {
                     self.lightning_night.local_flash_ms,
                     if run.snow_ticks != 0 { run.lightning_remaining.as_millis().div_ceil(10) } else { 0 },
                     run.snow_columns,
+                    stage.map_theme as u8,
                 )
                 .expect("string writer");
                 if let Some(boss) = &run.boss {
@@ -1548,7 +1549,7 @@ impl RoomState {
             };
             writeln!(
                 reply,
-                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}{route}",
+                "STAGE {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}{route}",
                 self.match_id,
                 run.stage_index + 1,
                 run.stages.len(),
@@ -1570,6 +1571,7 @@ impl RoomState {
                 self.lightning_night.local_flash_ms,
                 if run.snow_ticks != 0 { run.lightning_remaining.as_millis().div_ceil(10) } else { 0 },
                 run.snow_columns,
+                stage.map_theme as u8,
             )
             .expect("string writer");
             if !is_partner && matches!(self.phase, Phase::Loading { .. } | Phase::Choosing | Phase::Prep) {

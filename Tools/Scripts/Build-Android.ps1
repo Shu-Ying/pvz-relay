@@ -20,6 +20,19 @@ if (-not (Test-Path -LiteralPath $fontDir -PathType Container) -or
     -not (Get-ChildItem -LiteralPath $fontDir -Filter '*.png' -File)) {
     throw "Missing Chinese font descriptors or images in $fontDir. See docs/i18n_plan.md."
 }
+$mapFile = $null
+$mapPack = Join-Path $resourceDir 'ext_maps.pak'
+if (Test-Path -LiteralPath $mapPack -PathType Leaf) {
+    $candidateMap = Get-Item -LiteralPath $mapPack
+    if ($candidateMap.Length -gt 0) {
+        $mapFile = $candidateMap
+        Write-Host "Optional ext_maps.pak detected: $mapPack ($($mapFile.Length) bytes) - will bundle into APK assets/ext_maps.pak (unpacked to bundled/ext_maps.pak)."
+    } else {
+        Write-Host "Optional ext_maps.pak is empty ($mapPack); skipping."
+    }
+} else {
+    Write-Host "Optional ext_maps.pak not found at $mapPack; building APK without bundled extension maps."
+}
 
 $android = Join-Path $root 'client\android'
 $gradle = Join-Path $android 'gradlew.bat'
@@ -89,10 +102,18 @@ try {
     if ($null -eq $asset -or $asset.Length -eq 0) {
         throw "The Android APK is missing its bundled game resources: $apk"
     }
+    if ($mapFile) {
+        $bundledMap = $package.GetEntry('assets/ext_maps.pak')
+        if ($null -eq $bundledMap -or $bundledMap.Length -ne $mapFile.Length) {
+            throw "The Android APK is missing or has an incomplete assets/ext_maps.pak: $apk"
+        }
+        Write-Host "Verified APK assets/ext_maps.pak ($($bundledMap.Length) bytes)."
+    }
     foreach ($name in @('main_menu_relay_grave', 'draft_panel_frame', 'draft_stat_panel_ally', 'draft_stat_panel_zombie', 'plant_card_bg', 'hex_card_silver',
             'hex_card_gold', 'hex_card_prismatic', 'hex_card_amplified', 'hex_card_pact', 'hex_pollution_tray',
             'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle',
-            'hud_tomb_dock', 'hud_stage_clear_tomb', 'hud_tomb_tab', 'hud_tomb_capsule', 'hud_tomb_crest', 'hud_tomb_panel', 'hud_rush_medallion')) {
+            'hud_tomb_dock', 'hud_stage_clear_tomb', 'hud_tomb_tab', 'hud_tomb_capsule', 'hud_tomb_crest', 'hud_tomb_panel', 'hud_rush_medallion',
+            'plant_detail_panel', 'plant_info_badge')) {
         $ui = $package.GetEntry("assets/ui/$name.png")
         if ($null -eq $ui -or $ui.Length -eq 0) {
             throw "The Android APK is missing UI asset: assets/ui/$name.png"

@@ -87,6 +87,8 @@ for %%F in (
     btn_refresh_amplified.png
     btn_refresh_pact.png
     fx_star_sparkle.png
+    plant_detail_panel.png
+    plant_info_badge.png
 ) do (
     if exist "%uiSrc%\%%F" (
         if /I not "%uiSrc%"=="%uiDst%" (

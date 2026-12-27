@@ -936,3 +936,87 @@ fn resumed_room_state_and_restore_build_survive_heavy_four_seat_payload() {
     assert_eq!(rb_val["held_augments"].as_array().unwrap().len(), 10);
     assert_eq!(rb_val["skip_stage_rewards"], true);
 }
+
+#[test]
+fn ext_maps_cloud_save_optional_slots_and_legacy_checkpoint_compat() {
+    use crate::stage::{MapTheme, ANCIENT_EGYPT_SLOT, DARK_AGES_SLOT};
+
+    let now = Instant::now();
+    let cfg = GameConfig::empty();
+
+    // Build required_extensions with mandatory unit slots (0..4) + visual-only map slots 32/33.
+    let mut required = vec![0u64; 34];
+    for (i, &v) in EXT.iter().enumerate() {
+        required[i] = v;
+    }
+    required[ANCIENT_EGYPT_SLOT] = 0x1234_5678;
+    required[DARK_AGES_SLOT] = 0x9ABC_DEF0;
+    let required_strings: Vec<String> = required.iter().map(u64::to_string).collect();
+
+    // 1. Legacy checkpoint JSON without `stage_map_themes` deserializes & validates cleanly as Classic.
+    let mut cp = sample().checkpoint;
+    cp.required_extensions = required_strings;
+    let mut val = serde_json::to_value(&cp).unwrap();
+    val.as_object_mut().unwrap().remove("stage_map_themes");
+    let legacy: RunCheckpoint = serde_json::from_value(val).unwrap();
+    assert!(legacy.stage_map_themes.is_empty());
+    legacy.validate(&cfg).unwrap();
+
+    // 2. Resuming with participants who have EXT (slots 0..3) but lack map slots 32/33:
+    //    missing() returns empty and start_resumed_run succeeds (no ERR EXTENSIONS_MISSING).
+    let mut r = RoomState::from_checkpoint(
+        "legacy-room".into(),
+        empty(now).settings,
+        now,
+        cfg.clone(),
+        legacy.clone(),
+        "LGCY-MAPS".into(),
+    )
+    .unwrap();
+    for (i, s) in legacy.seats.iter().enumerate() {
+        join(&mut r, (i + 1) as u64, s.last_client_uid.clone(), "41", &EXT, now);
+    }
+    assert!(r.missing(&required).is_empty());
+    // Missing mandatory unit slot 0 is still reported by missing().
+    let mut r_missing_unit = RoomState::from_checkpoint(
+        "missing-unit-room".into(),
+        empty(now).settings,
+        now,
+        cfg.clone(),
+        legacy.clone(),
+        "MISS-UNIT".into(),
+    )
+    .unwrap();
+    for (i, s) in legacy.seats.iter().enumerate() {
+        join(&mut r_missing_unit, (i + 1) as u64, s.last_client_uid.clone(), "41", &[], now);
+    }
+    assert!(!r_missing_unit.missing(&required).is_empty());
+
+    for id in 2..=(legacy.seats.len() as u64) {
+        assert_eq!(cmd(&mut r, id, "READY 1", now), "OK\n");
+    }
+    r.start_resumed_run(now).unwrap();
+    for st in &r.run.as_ref().unwrap().stages {
+        assert_eq!(st.map_theme, MapTheme::Classic);
+    }
+
+    // 3. Checkpoint with explicit stage_map_themes restores them cleanly.
+    let mut cp_themed = sample().checkpoint;
+    let d = crate::stage::Difficulty::from_u8(cp_themed.difficulty).unwrap();
+    let expected_stages = crate::stage::build_configured_run_stages(d, &cfg);
+    cp_themed.stage_map_themes = expected_stages
+        .iter()
+        .map(|s| match s.map {
+            crate::stage::StageMap::Day => MapTheme::AncientEgypt as u8,
+            crate::stage::StageMap::Night => MapTheme::DarkAges as u8,
+            _ => MapTheme::Classic as u8,
+        })
+        .collect();
+    cp_themed.validate(&cfg).unwrap();
+    let mut r_themed = restore(&cp_themed, now);
+    r_themed.start_resumed_run(now).unwrap();
+    let restored_stages = &r_themed.run.as_ref().unwrap().stages;
+    for (st, &expected_theme) in restored_stages.iter().zip(&cp_themed.stage_map_themes) {
+        assert_eq!(st.map_theme as u8, expected_theme);
+    }
+}

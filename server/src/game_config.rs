@@ -144,11 +144,265 @@ fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     assert_eq!(config.seat_modifiers(3).budget_mult, 2.0);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapThemeConfig {
+    pub id: String,
+    pub theme_id: u8,
+    pub base_map: crate::stage::StageMap,
+    pub ext_slot: usize,
+    pub race_weight: u32,
+    pub score_weight: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapMechanicsConfig {
+    pub sandstorm: Value,
+    pub ancient_egypt_explorer_weight_multiplier: f64,
+    pub ancient_egypt_high_occupancy_mutator_scale: f64,
+}
+
+impl Default for MapMechanicsConfig {
+    fn default() -> Self {
+        Self {
+            sandstorm: default_sandstorm(),
+            ancient_egypt_explorer_weight_multiplier: 1.5,
+            ancient_egypt_high_occupancy_mutator_scale: 0.6,
+        }
+    }
+}
+
 pub struct GameConfig {
     json: Vec<u8>,
     hash: String,
     values: Value,
     day_waterways: Option<[[u8; 9]; 5]>,
+    map_themes: Vec<MapThemeConfig>,
+    map_mechanics: MapMechanicsConfig,
+}
+
+fn validate_gravestone_tier(name: &str, tier: &Value) -> io::Result<()> {
+    let invalid = |reason: &str| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("map_mechanics.ancient_egypt.gravestones.{name}: {reason}"))
+    };
+    let obj = tier.as_object().ok_or_else(|| invalid("must be an object"))?;
+    let opt_u64 = |key: &str, max_v: u64| -> io::Result<Option<u64>> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().filter(|&n| n <= max_v).map(Some).ok_or_else(|| invalid(key)),
+        }
+    };
+    let init = opt_u64("initialCount", 45)?;
+    let init_max = opt_u64("initialCountMax", 45)?;
+    if let (Some(a), Some(b)) = (init, init_max) && b < a {
+        return Err(invalid("initialCountMax must be >= initialCount"));
+    }
+    let _chance = opt_u64("waveChancePercent", 100)?;
+    let wc = opt_u64("waveCount", 45)?;
+    let wc_max = opt_u64("waveCountMax", 45)?;
+    if let (Some(a), Some(b)) = (wc, wc_max) && b < a {
+        return Err(invalid("waveCountMax must be >= waveCount"));
+    }
+    let fc = opt_u64("flagCount", 45)?;
+    let fc_max = opt_u64("flagCountMax", 45)?;
+    if let (Some(a), Some(b)) = (fc, fc_max) && b < a {
+        return Err(invalid("flagCountMax must be >= flagCount"));
+    }
+    let _max_active = opt_u64("maxActive", 45)?;
+    if let Some(hp) = opt_u64("hp", 100_000)? && hp == 0 {
+        return Err(invalid("hp must be >= 1"));
+    }
+    if let Some(cap) = opt_u64("initialRowCap", 9)? && cap == 0 {
+        return Err(invalid("initialRowCap must be >= 1"));
+    }
+    Ok(())
+}
+
+fn default_sandstorm() -> Value {
+    static DEFAULT: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DEFAULT.get_or_init(|| {
+        let sample: Value = serde_json::from_str(include_str!("../game_config.example.json")).unwrap();
+        sample["map_mechanics"]["ancient_egypt"]["sandstorm"].clone()
+    }).clone()
+}
+
+// Merge sparse overrides against the shipped schema. Clients use the same ranges.
+fn parse_sandstorm(dst: &mut Value, src: &Value) -> io::Result<()> {
+    let invalid = |key: &str| io::Error::new(io::ErrorKind::InvalidData, format!("invalid sandstorm.{key}"));
+    for (key, value) in src.as_object().ok_or_else(|| invalid("object"))? {
+        let field = dst.get_mut(key).ok_or_else(|| invalid(key))?;
+        if field.is_object() {
+            parse_sandstorm(field, value)?;
+        } else if field.is_boolean() {
+            *field = Value::Bool(value.as_bool().ok_or_else(|| invalid(key))?);
+        } else {
+            let range = match key.as_str() {
+                "warningTicks" | "flightTicks" | "bloverStunTicks" => 1..=600,
+                "normalLandingColMin" | "normalLandingColMax" => 5..=7,
+                "explorerLandingColMin" | "explorerLandingColMax" => 6..=7,
+                "minZombies" | "maxZombies" => 1..=8,
+                "minWave" | "everyNBatches" => 1..=100,
+                _ => 0..=100,
+            };
+            *field = Value::from(value.as_u64().filter(|n| range.contains(n)).ok_or_else(|| invalid(key))?);
+        }
+    }
+    for (low, high) in [
+        ("normalLandingColMin", "normalLandingColMax"),
+        ("explorerLandingColMin", "explorerLandingColMax"),
+        ("minZombies", "maxZombies"),
+    ] {
+        if dst[low].as_u64() > dst[high].as_u64() {
+            return Err(invalid(low));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sandstorm_null_uses_defaults() {
+    let input = serde_json::json!({"map_mechanics":{"ancient_egypt":{"sandstorm":null}}});
+    assert_eq!(parse_map_mechanics(&input).unwrap().sandstorm, default_sandstorm());
+}
+
+#[test]
+fn sandstorm_sparse_defaults_and_bounds() {
+    use serde_json::json;
+    let parse = |s: Value| parse_map_mechanics(&json!({"map_mechanics":{"ancient_egypt":{"sandstorm":s}}}));
+    let cfg = parse(json!({"score":{"p4":{"everyNBatches":1}}})).unwrap();
+    assert_eq!(cfg.sandstorm["warningTicks"], 135);
+    assert_eq!(cfg.sandstorm["score"]["p4"]["everyNBatches"], 1);
+    for bad in [json!({"enabled":1}), json!({"flightTicks":0}), json!({"explorerLandingColMin":5}),
+        json!({"score":{"p4":{"everyNBatches":0}}}), json!({"race":{"hard":{"waveChancePercent":101}}}),
+        json!({"race":{"normal":{"minZombies":3}}})] {
+        assert!(parse(bad).is_err());
+    }
+}
+
+fn parse_map_mechanics(values: &Value) -> io::Result<MapMechanicsConfig> {
+    let mut cfg = MapMechanicsConfig::default();
+    let Some(root) = values.get("map_mechanics").filter(|v| !v.is_null()) else {
+        return Ok(cfg);
+    };
+    let invalid = |reason: &str| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("map_mechanics: {reason}"))
+    };
+    let root_obj = root.as_object().ok_or_else(|| invalid("must be an object"))?;
+    if let Some(egypt) = root_obj.get("ancient_egypt").filter(|v| !v.is_null()) {
+        let egypt_obj = egypt.as_object().ok_or_else(|| invalid("ancient_egypt must be an object"))?;
+        if let Some(v) = egypt_obj.get("explorerWeightMultiplier").filter(|v| !v.is_null()) {
+            let mult = v
+                .as_f64()
+                .filter(|m| m.is_finite() && *m > 0.0 && *m <= 10.0)
+                .ok_or_else(|| invalid("ancient_egypt.explorerWeightMultiplier must be in (0, 10]"))?;
+            cfg.ancient_egypt_explorer_weight_multiplier = mult;
+        }
+        if let Some(v) = egypt_obj.get("highOccupancyMutatorScale").filter(|v| !v.is_null()) {
+            let scale = v
+                .as_f64()
+                .filter(|s| s.is_finite() && *s > 0.0 && *s <= 1.0)
+                .ok_or_else(|| invalid("ancient_egypt.highOccupancyMutatorScale must be in (0, 1]"))?;
+            cfg.ancient_egypt_high_occupancy_mutator_scale = scale;
+        }
+        if let Some(storm) = egypt_obj.get("sandstorm").filter(|v| !v.is_null()) {
+            parse_sandstorm(&mut cfg.sandstorm, storm)?;
+        }
+        if let Some(graves) = egypt_obj.get("gravestones").filter(|v| !v.is_null()) {
+            let g_obj = graves.as_object().ok_or_else(|| invalid("ancient_egypt.gravestones must be an object"))?;
+            let min_col = match g_obj.get("minCol").filter(|v| !v.is_null()) {
+                Some(v) => v.as_u64().filter(|&c| c <= 8).ok_or_else(|| invalid("gravestones.minCol must be in 0..=8"))?,
+                None => 4,
+            };
+            let max_col = match g_obj.get("maxCol").filter(|v| !v.is_null()) {
+                Some(v) => v.as_u64().filter(|&c| c <= 8).ok_or_else(|| invalid("gravestones.maxCol must be in 0..=8"))?,
+                None => 8,
+            };
+            if min_col > max_col {
+                return Err(invalid("gravestones.minCol must be <= maxCol"));
+            }
+            if let Some(race) = g_obj.get("race").filter(|v| !v.is_null()) {
+                let r_obj = race.as_object().ok_or_else(|| invalid("gravestones.race must be an object"))?;
+                for (k, v) in r_obj {
+                    validate_gravestone_tier(&format!("race.{k}"), v)?;
+                }
+            }
+            if let Some(score) = g_obj.get("score").filter(|v| !v.is_null()) {
+                let s_obj = score.as_object().ok_or_else(|| invalid("gravestones.score must be an object"))?;
+                for (k, v) in s_obj {
+                    validate_gravestone_tier(&format!("score.{k}"), v)?;
+                }
+            }
+        }
+    }
+    Ok(cfg)
+}
+
+fn parse_map_themes(values: &Value) -> io::Result<Vec<MapThemeConfig>> {
+    let Some(raw) = values.get("mapThemes").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let invalid = |reason: &str| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("mapThemes: {reason}"))
+    };
+    let items = raw.as_array().ok_or_else(|| invalid("must be an array"))?;
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_themes = std::collections::HashSet::new();
+    for item in items {
+        let obj = item.as_object().ok_or_else(|| invalid("entry must be an object"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            })
+            .ok_or_else(|| invalid("id must be a non-empty lowercase ASCII identifier"))?;
+        if !seen_ids.insert(id.to_owned()) {
+            return Err(invalid("duplicate id"));
+        }
+        let theme_id_raw = obj
+            .get("themeId")
+            .and_then(Value::as_u64)
+            .filter(|&v| (1..=255).contains(&v))
+            .ok_or_else(|| invalid("themeId must be an integer in 1..=255"))?;
+        let theme_id = theme_id_raw as u8;
+        if !seen_themes.insert(theme_id) {
+            return Err(invalid("duplicate themeId"));
+        }
+        let base_map = match obj.get("baseMap").and_then(Value::as_str) {
+            Some("day") => crate::stage::StageMap::Day,
+            Some("night") => crate::stage::StageMap::Night,
+            _ => return Err(invalid("baseMap must be \"day\" or \"night\"")),
+        };
+        let ext_slot_raw = obj
+            .get("extSlot")
+            .and_then(Value::as_u64)
+            .filter(|&v| (32..64).contains(&v))
+            .ok_or_else(|| invalid("extSlot must be an integer in 32..64"))?;
+        let race_weight = obj
+            .get("raceWeight")
+            .and_then(Value::as_u64)
+            .filter(|&v| v <= 1_000_000)
+            .ok_or_else(|| invalid("raceWeight must be a non-negative integer"))?
+            as u32;
+        let score_weight = obj
+            .get("scoreWeight")
+            .and_then(Value::as_u64)
+            .filter(|&v| v <= 1_000_000)
+            .ok_or_else(|| invalid("scoreWeight must be a non-negative integer"))?
+            as u32;
+        out.push(MapThemeConfig {
+            id: id.to_owned(),
+            theme_id,
+            base_map,
+            ext_slot: ext_slot_raw as usize,
+            race_weight,
+            score_weight,
+        });
+    }
+    Ok(out)
 }
 
 // 0 is LAND. 1..=4 are POOL with END, LEFT, UP and DOWN respectively.
@@ -252,11 +506,21 @@ impl GameConfig {
         }
         let hash = hex(ring::digest::digest(&ring::digest::SHA256, &json).as_ref());
         let day_waterways = parse_day_waterways(&values)?;
-        Ok(Self { json, hash, values, day_waterways })
+        let map_themes = parse_map_themes(&values)?;
+        let map_mechanics = parse_map_mechanics(&values)?;
+        Ok(Self { json, hash, values, day_waterways, map_themes, map_mechanics })
     }
 
     pub(crate) fn day_waterways(&self) -> Option<&[[u8; 9]; 5]> {
         self.day_waterways.as_ref()
+    }
+
+    pub fn map_themes(&self) -> &[MapThemeConfig] {
+        &self.map_themes
+    }
+
+    pub fn ancient_egypt_explorer_weight_multiplier(&self) -> f64 {
+        self.map_mechanics.ancient_egypt_explorer_weight_multiplier
     }
 
     pub fn from_file(path: &std::path::Path) -> io::Result<Self> {
@@ -1170,4 +1434,101 @@ fn solar_sage_defaults_and_progress() {
             assert_eq!(cfg.int(&["solar_sage", "stars", "thresholds", &rank.to_string()], -1, 1, 100000), n);
         }
     }
+}
+
+#[test]
+fn map_themes_config_matches_shipped_example_and_validation() {
+    let raw_shipped = include_bytes!("../game_config.json");
+    let raw_example = include_bytes!("../game_config.example.json");
+    assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
+
+    let shipped = GameConfig::parse(raw_shipped).unwrap();
+    let themes = shipped.map_themes();
+    assert_eq!(themes.len(), 2);
+    assert_eq!(themes[0].id, "ancient_egypt");
+    assert_eq!(themes[0].theme_id, 1);
+    assert_eq!(themes[0].base_map, crate::stage::StageMap::Day);
+    assert_eq!(themes[0].ext_slot, 32);
+    assert_eq!(themes[0].race_weight, 35);
+    assert_eq!(themes[0].score_weight, 35);
+    assert_eq!(themes[1].id, "dark_ages");
+    assert_eq!(themes[1].theme_id, 2);
+    assert_eq!(themes[1].base_map, crate::stage::StageMap::Night);
+    assert_eq!(themes[1].ext_slot, 33);
+    assert_eq!(themes[1].race_weight, 35);
+    assert_eq!(themes[1].score_weight, 35);
+
+    // Omitting mapThemes is valid (defaults to empty).
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert!(empty.map_themes().is_empty());
+
+    // Zero weight is valid (hot-disable).
+    let disabled = GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "ancient_egypt", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": 0, "scoreWeight": 0 }] }"#,
+    )
+    .unwrap();
+    assert_eq!(disabled.map_themes()[0].race_weight, 0);
+
+    // Invalid themeId == 0
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 0, "baseMap": "day", "extSlot": 32, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+
+    // Duplicate themeId
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [
+            { "id": "a", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": 10, "scoreWeight": 10 },
+            { "id": "b", "themeId": 1, "baseMap": "night", "extSlot": 33, "raceWeight": 10, "scoreWeight": 10 }
+        ] }"#,
+    )
+    .is_err());
+
+    // Invalid baseMap ("pool")
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "pool", "extSlot": 32, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+
+    // Invalid extSlot (31 and 64)
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "day", "extSlot": 31, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "day", "extSlot": 64, "raceWeight": 10, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+
+    // Negative weight
+    assert!(GameConfig::parse(
+        br#"{ "mapThemes": [{ "id": "bad", "themeId": 1, "baseMap": "day", "extSlot": 32, "raceWeight": -1, "scoreWeight": 10 }] }"#,
+    )
+    .is_err());
+}
+
+#[test]
+fn map_mechanics_parses_defaults_and_rejects_invalid_values() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert!((empty.ancient_egypt_explorer_weight_multiplier() - 1.5).abs() < 1e-6);
+
+    let full = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+    assert!((full.ancient_egypt_explorer_weight_multiplier() - 1.5).abs() < 1e-6);
+
+    let custom = GameConfig::parse(br#"{
+        "map_mechanics": {
+            "ancient_egypt": {
+                "explorerWeightMultiplier": 2.25,
+                "highOccupancyMutatorScale": 0.5,
+                "gravestones": { "minCol": 4, "maxCol": 8 }
+            }
+        }
+    }"#).unwrap();
+    assert!((custom.ancient_egypt_explorer_weight_multiplier() - 2.25).abs() < 1e-6);
+
+    assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "explorerWeightMultiplier": 0.0 } } }"#).is_err());
+    assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "highOccupancyMutatorScale": 1.5 } } }"#).is_err());
+    assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "minCol": 7, "maxCol": 5 } } } }"#).is_err());
+    assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "race": { "fast": { "hp": 0 } } } } } }"#).is_err());
+    assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "score": { "p1": { "waveChancePercent": 101 } } } } } }"#).is_err());
 }

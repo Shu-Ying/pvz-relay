@@ -43,6 +43,7 @@ pub(super) async fn connect(address: &Url) -> Result<Socket, Code> {
             _ => UNAVAILABLE,
         })?;
     let _ = tcp.set_nodelay(true);
+    crate::network::enable_tcp_keepalive(&tcp);
     if address.scheme() == "http" {
         return Ok(Socket::Plain(tcp));
     }

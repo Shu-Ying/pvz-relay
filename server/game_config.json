@@ -2907,5 +2907,69 @@
     "visitDurationTicks": 3000,
     "exposedWindowTicks": 800,
     "summonIntervalTicks": 700
+  },
+  "mapThemes": [
+    {
+      "id": "ancient_egypt",
+      "themeId": 1,
+      "baseMap": "day",
+      "extSlot": 32,
+      "raceWeight": 35,
+      "scoreWeight": 35
+    },
+    {
+      "id": "dark_ages",
+      "themeId": 2,
+      "baseMap": "night",
+      "extSlot": 33,
+      "raceWeight": 35,
+      "scoreWeight": 35
+    }
+  ],
+  "map_mechanics": {
+    "ancient_egypt": {
+      "explorerWeightMultiplier": 1.5,
+      "highOccupancyMutatorScale": 0.6,
+      "sandstorm": {
+        "enabled": true,
+        "warningTicks": 135,
+        "flightTicks": 115,
+        "bloverStunTicks": 150,
+        "normalLandingColMin": 5,
+        "normalLandingColMax": 7,
+        "explorerLandingColMin": 6,
+        "explorerLandingColMax": 7,
+        "race": {
+          "fast":    { "minWave": 4, "maxTriggers": 2, "waveChancePercent": 40, "flagChancePercent": 80, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "normal":  { "minWave": 4, "maxTriggers": 3, "waveChancePercent": 45, "flagChancePercent": 85, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "hard":    { "minWave": 4, "maxTriggers": 4, "waveChancePercent": 50, "flagChancePercent": 90, "minZombies": 1, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  },
+          "extreme": { "minWave": 3, "maxTriggers": 5, "waveChancePercent": 55, "flagChancePercent": 95, "minZombies": 2, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  }
+        },
+        "score": {
+          "p1": { "minWave": 4, "maxTriggers": 2, "waveChancePercent": 40, "flagChancePercent": 80, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "p2": { "minWave": 4, "maxTriggers": 3, "waveChancePercent": 45, "flagChancePercent": 85, "minZombies": 1, "maxZombies": 2, "allowFootball": true,  "allowExplorer": true  },
+          "p3": { "minWave": 4, "maxTriggers": 4, "waveChancePercent": 50, "flagChancePercent": 90, "minZombies": 1, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  },
+          "p4": { "everyNBatches": 3, "maxTriggers": 0, "waveChancePercent": 65, "flagChancePercent": 100, "minZombies": 1, "maxZombies": 3, "allowFootball": true, "allowExplorer": true }
+        }
+      },
+      "gravestones": {
+        "minCol": 4,
+        "maxCol": 8,
+        "race": {
+          "fast":         { "initialCount": 5,  "waveChancePercent": 50,  "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 9,  "hp": 350, "initialRowCap": 2 },
+          "normal":       { "initialCount": 6,  "initialCountMax": 7, "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 11, "hp": 450, "initialRowCap": 3 },
+          "hardEarly":    { "initialCount": 7,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 12, "hp": 550, "initialRowCap": 3 },
+          "hardLate":     { "initialCount": 10, "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 14, "hp": 550, "initialRowCap": 3 },
+          "extremeEarly": { "initialCount": 9,  "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 4, "maxActive": 14, "hp": 650, "initialRowCap": 3 },
+          "extremeLate":  { "initialCount": 12, "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 4, "maxActive": 16, "hp": 650, "initialRowCap": 3 }
+        },
+        "score": {
+          "p1": { "initialCount": 5,  "waveChancePercent": 50,  "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 9,  "hp": 350, "initialRowCap": 2 },
+          "p2": { "initialCount": 7,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 11, "hp": 450, "initialRowCap": 3 },
+          "p3": { "initialCount": 9,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 13, "hp": 550, "initialRowCap": 3 },
+          "p4": { "initialCount": 11, "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 15, "hp": 650, "initialRowCap": 3 }
+        }
+      }
+    }
   }
 }

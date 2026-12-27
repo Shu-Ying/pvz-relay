@@ -57,6 +57,21 @@ if (Test-Path -LiteralPath $plantPack -PathType Leaf) {
     $windowsResources += $plantPack
 }
 
+$mapFile = $null
+$mapPack = Join-Path $resourceDir 'ext_maps.pak'
+if (Test-Path -LiteralPath $mapPack -PathType Leaf) {
+    $candidateMap = Get-Item -LiteralPath $mapPack
+    if ($candidateMap.Length -gt 0) {
+        $mapFile = $candidateMap
+        $windowsResources += $mapPack
+        Write-Host "Optional ext_maps.pak detected: $mapPack ($($mapFile.Length) bytes) - including in release packages."
+    } else {
+        Write-Host "Optional ext_maps.pak is empty ($mapPack); skipping."
+    }
+} else {
+    Write-Host "Optional ext_maps.pak not found at $mapPack; continuing release build without extension maps."
+}
+
 $release = if ($runnerBuild) { $StagingDirectory } else { Join-Path $root 'release' }
 $resourcesName = "zh-CN-$version.zip"
 $resourcesZip = Join-Path $release $resourcesName
@@ -69,6 +84,9 @@ function Assert-BundledResources($archive, $packageName, [switch]$WindowsPackage
     }
     if ($WindowsPackage -and $plantFile -and $entries['ext_plants.pak'] -ne $plantFile.Length) {
         throw "$packageName is missing or has an incomplete ext_plants.pak"
+    }
+    if ($WindowsPackage -and $mapFile -and $entries['ext_maps.pak'] -ne $mapFile.Length) {
+        throw "$packageName is missing or has an incomplete ext_maps.pak"
     }
     foreach ($file in $resourceFiles) {
         $relativePath = $file.FullName.Substring($resourceDir.Length + 1).Replace('\', '/')
@@ -293,7 +311,9 @@ function Assert-ModImages($archive, $prefix) {
         'hud_tomb_crest.png',
         'hud_tomb_panel.png',
         'hud_rush_medallion.png',
-        'fx_star_sparkle.png'
+        'fx_star_sparkle.png',
+        'plant_detail_panel.png',
+        'plant_info_badge.png'
     )
     foreach ($name in $uiAssets) {
         $path = "assets/ui/$name"
@@ -313,6 +333,13 @@ if (-not $WindowsOnly) {
     $androidPackage = [IO.Compression.ZipFile]::OpenRead($apk)
     try {
         Assert-ModImages $androidPackage 'assets/'
+        if ($mapFile) {
+            $bundledMap = $androidPackage.GetEntry('assets/ext_maps.pak')
+            if ($null -eq $bundledMap -or $bundledMap.Length -ne $mapFile.Length) {
+                throw "$androidName is missing or has an incomplete assets/ext_maps.pak"
+            }
+            Write-Host "Verified $androidName assets/ext_maps.pak ($($bundledMap.Length) bytes)."
+        }
         $bundledResources = $androidPackage.GetEntry('assets/pvz-game-resources.zip')
         if ($null -eq $bundledResources -or $bundledResources.Length -eq 0) {
             throw 'The Android APK is missing its bundled game resources.'

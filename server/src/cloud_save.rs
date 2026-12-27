@@ -105,6 +105,8 @@ pub(crate) struct RunCheckpoint {
     results_rows: Vec<SavedResultRow>,
     results_enhanced: bool,
     seats: Vec<SavedSeat>,
+    #[serde(default)]
+    stage_map_themes: Vec<u8>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RunSaveSummary {
@@ -344,6 +346,9 @@ impl RunCheckpoint {
                 .is_some_and(|id| !valid_id(id) || self.mutators.remaining_weights.contains_key(id))
             || self.mutators.mutator_miss_streak > 100
             || self.mutators.miss_bonus_percent != 25
+            || (!self.stage_map_themes.is_empty()
+                && (self.stage_map_themes.len() != stages.len()
+                    || self.stage_map_themes.iter().any(|&t| t > 2)))
             || serde_json::to_vec(self).map_err(|_| INVALID)?.len() > 65536
         {
             return Err(INVALID);
@@ -602,7 +607,10 @@ impl RoomState {
                     .iter()
                     .enumerate()
                     .filter_map(|(slot, &hash)| {
-                        (hash != 0 && player.extensions.get(slot) != Some(&hash)).then_some(slot)
+                        (hash != 0
+                            && !crate::stage::is_map_theme_slot(slot)
+                            && player.extensions.get(slot) != Some(&hash))
+                        .then_some(slot)
                     })
                     .collect();
                 if !missing_slots.is_empty() {
@@ -878,6 +886,7 @@ impl RoomState {
                 .enhanced
                 .unwrap_or_else(|| r.results.rows.values().all(|r| r.opted_in)),
             seats,
+            stage_map_themes: r.stages.iter().map(|s| s.map_theme as u8).collect(),
         }
     }
     pub(super) fn start_resumed_run(&mut self, now: Instant) -> Result<(), RoomError> {
@@ -902,7 +911,14 @@ impl RoomState {
             }
         }
         let d = Difficulty::from_u8(cp.difficulty).ok_or(INVALID)?;
-        let mut run = self.fresh_run(build_configured_run_stages(d, &self.game_config), d, ext);
+        let mut stages = build_configured_run_stages(d, &self.game_config);
+        for (stage, &raw_theme) in stages.iter_mut().zip(&cp.stage_map_themes) {
+            let theme = crate::stage::MapTheme::from_u8(raw_theme);
+            if theme.base_map().is_none_or(|base| base == stage.map) {
+                stage.map_theme = theme;
+            }
+        }
+        let mut run = self.fresh_run(stages, d, ext);
         run.cloud.run_id = cp.run_id.clone();
         run.cloud.restored = true;
         run.cloud.stage_snapshot_emitted = true;

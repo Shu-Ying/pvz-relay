@@ -45,7 +45,7 @@ fn the_first_reserved_member_to_resume_becomes_host_when_no_one_is_online() {
     let mut room = hosted_room(now);
     room.disconnect(1, now);
     room.disconnect(2, now + Duration::from_secs(5));
-    let resume = now + Duration::from_secs(16);
+    let resume = now + Duration::from_secs(31);
     room.admit(3, RoomAdmission::Resume { extensions: &[], key: "guest-key" }, resume)
         .unwrap();
     assert!(

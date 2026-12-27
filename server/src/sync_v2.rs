@@ -115,6 +115,7 @@ pub const WEATHER_FULL_POOL: u8 = 1 << 3;
 pub const WEATHER_ACID_RAIN: u8 = 1 << 4;
 pub const WEATHER_WATERWAY: u8 = 1 << 5;
 pub const WEATHER_SNOW_DETAILS: u8 = 1 << 6;
+pub const WEATHER_MAP_THEME: u8 = 1 << 7;
 pub const SPRITE_BOSS_POSE: u8 = 1;
 pub const SPRITE_GROUND: u8 = 2;
 pub const SPRITE_ABSOLUTE_FRAME: u8 = 4;
@@ -129,6 +130,7 @@ pub const SPRITE_ASSET_COB_TARGET: u32 = 0x0002_0000;
 
 pub const FX_KIND_NATIVE_PARTICLE: u8 = 10;
 pub const FX_KIND_BOARD_TRANSIENT: u8 = 11;
+pub const FX_KIND_EGYPT_SANDSTORM: u8 = 12;
 
 pub const GRID_KIND_POTATO_SCORCH: u8 = 100;
 pub const GRID_KIND_ELEMENT_MIST: u8 = 101;
@@ -718,6 +720,7 @@ pub struct EnvTerrainData {
     pub snow_fade: u8,
     pub snow_slide_ticks: u8,
     pub snow_slide_columns: u16,
+    pub map_theme: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1255,8 +1258,14 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
             if t.ice_lanes.len() > 6 {
                 return Err(SyncDecodeError::CountOutOfBounds);
             }
+            let has_theme = (t.weather_kind & WEATHER_MAP_THEME) != 0 && t.map_theme != 0;
+            let wire_weather = if has_theme {
+                t.weather_kind | WEATHER_MAP_THEME
+            } else {
+                t.weather_kind & !WEATHER_MAP_THEME
+            };
             out.push(t.bg_type);
-            out.push(t.weather_kind);
+            out.push(wire_weather);
             out.push(t.dark_alpha);
             out.push(t.ice_lanes.len() as u8);
             for lane in &t.ice_lanes {
@@ -1303,6 +1312,9 @@ pub fn encode_payload(payload: &SyncFramePayloadV2) -> Result<Vec<u8>, SyncDecod
                 out.push(t.snow_fade);
                 out.push(t.snow_slide_ticks);
                 out.extend_from_slice(&t.snow_slide_columns.to_le_bytes());
+            }
+            if has_theme {
+                out.push(t.map_theme);
             }
         }
         if let Some(sl) = &env.slots {
@@ -1740,6 +1752,13 @@ pub fn decode_payload(section_mask: u16, raw: &[u8]) -> Result<SyncFramePayloadV
                 terrain.snow_fade = r.u8()?;
                 terrain.snow_slide_ticks = r.u8()?;
                 terrain.snow_slide_columns = r.u16()?;
+            }
+            if weather_kind & WEATHER_MAP_THEME != 0 {
+                let raw_theme = r.u8()?;
+                terrain.map_theme = if raw_theme <= 2 { raw_theme } else { 0 };
+                if terrain.map_theme == 0 {
+                    terrain.weather_kind &= !WEATHER_MAP_THEME;
+                }
             }
             env.terrain = Some(terrain);
         }
@@ -2635,6 +2654,7 @@ fn mutator_terrain_full_pool_waterway_acid_rain_snow_roundtrip() {
         snow_fade: 30,
         snow_slide_ticks: 18,
         snow_slide_columns: 0x0055,
+        map_theme: 0,
     };
     payload.env_hud = Some(EnvHudSection {
         terrain: Some(terrain.clone()),
@@ -2646,6 +2666,20 @@ fn mutator_terrain_full_pool_waterway_acid_rain_snow_roundtrip() {
     assert_eq!(decoded.env_hud.unwrap().terrain.unwrap(), terrain);
 }
 
+#[test]
+fn egypt_storm_roundtrip() {
+    let payload = SyncFramePayloadV2 {
+        grid_and_fx: Some(GridAndFxSection {
+            mower_mask: None, grid_ops: vec![], sounds: vec![],
+            fx_events: vec![FxEvent { fx_kind: FX_KIND_EGYPT_SANDSTORM, source_id: 123,
+                x_q4: 16, y_q4: 64, param: 115 << 5 | 1, targets: vec![] }],
+        }),
+        ..Default::default()
+    };
+    assert_eq!(decode_payload(payload.section_mask(), &encode_payload(&payload).unwrap()).unwrap(), payload);
+}
+
+#[cfg(test)]
 #[test]
 fn batch_c_cross_language_golden_vector() {
     let payload = SyncFramePayloadV2 {
@@ -2790,4 +2824,60 @@ fn batch_c_cross_language_golden_vector() {
     bad_payload.zombies.as_mut().unwrap().spawns[0].dying = 0x08;
     let bad_wire = encode_single_frame_raw(true, 0, 1, 9, 42, 0, 1000, &bad_payload).unwrap();
     assert_eq!(decode_single_frame(&bad_wire).unwrap_err(), SyncDecodeError::InvalidHeader);
+}
+
+#[test]
+fn map_theme_cross_language_golden_vector() {
+    // Must stay byte-for-byte identical to C++ MapThemeCrossLanguageGoldenVectorTest.
+    let payload = SyncFramePayloadV2 {
+        env_hud: Some(EnvHudSection {
+            terrain: Some(EnvTerrainData {
+                bg_type: 1, // BACKGROUND_2_NIGHT
+                weather_kind: WEATHER_MAP_THEME | 2, // DarkAges + Lightning
+                dark_alpha: 120,
+                map_theme: 2, // DarkAges
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    const EXPECTED_MAP_THEME_GOLDEN_HEX: &str =
+        "5253121007000700010000000f00000000000000f401000004000182780002";
+    let wire = encode_single_frame_raw(true, 0, 1, 7, 15, 0, 500, &payload).unwrap();
+    let hex_str: String = wire.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex_str, EXPECTED_MAP_THEME_GOLDEN_HEX);
+    let (hdr, decoded) = decode_single_frame(&wire).unwrap();
+    assert!(hdr.is_iframe());
+    assert_eq!(decoded, payload);
+
+    // Classic (map_theme == 0) must clear bit 7 and add 0 bytes even if caller set WEATHER_MAP_THEME.
+    let classic_payload = SyncFramePayloadV2 {
+        env_hud: Some(EnvHudSection {
+            terrain: Some(EnvTerrainData {
+                bg_type: 1,
+                weather_kind: WEATHER_MAP_THEME | 2,
+                dark_alpha: 120,
+                map_theme: 0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let classic_wire = encode_single_frame_raw(true, 0, 1, 7, 15, 0, 500, &classic_payload).unwrap();
+    assert_eq!(classic_wire.len(), wire.len() - 1);
+    let (_, classic_dec) = decode_single_frame(&classic_wire).unwrap();
+    let ct = classic_dec.env_hud.unwrap().terrain.unwrap();
+    assert_eq!(ct.weather_kind, 2);
+    assert_eq!(ct.map_theme, 0);
+
+    // Out-of-range map_theme (e.g. 99) safely normalizes to 0 and clears bit 7 on decode.
+    let mut bad_wire = wire.clone();
+    *bad_wire.last_mut().unwrap() = 99;
+    let (_, bad_dec) = decode_single_frame(&bad_wire).unwrap();
+    let bt = bad_dec.env_hud.unwrap().terrain.unwrap();
+    assert_eq!(bt.weather_kind, 2);
+    assert_eq!(bt.map_theme, 0);
 }

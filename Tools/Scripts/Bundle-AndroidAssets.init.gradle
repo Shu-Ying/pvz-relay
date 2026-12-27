@@ -12,14 +12,16 @@ gradle.beforeProject { project ->
         }
         def resources = project.providers.gradleProperty('pvzGameResources').orNull
         if (!resources) return
-        def pack = new File(resources, 'ext_plants.pak')
-        if (!pack.isFile()) return
+        def packs = ['ext_plants.pak', 'ext_maps.pak']
+            .collect { new File(resources, it) }
+            .findAll { it.isFile() && it.length() > 0 }
+        if (packs.isEmpty()) return
         components.onVariants(components.selector().all()) { variant ->
-            def plants = project.tasks.register("bundle${variant.name.capitalize()}RelayPlants", RelayPlantAssets) {
-                from(pack)
+            def optionalPacks = project.tasks.register("bundle${variant.name.capitalize()}RelayPlants", RelayPlantAssets) {
+                from(packs)
                 into(assetsDirectory)
             }
-            variant.sources.assets.addGeneratedSourceDirectory(plants) { it.assetsDirectory }
+            variant.sources.assets.addGeneratedSourceDirectory(optionalPacks) { it.assetsDirectory }
         }
     }
 }

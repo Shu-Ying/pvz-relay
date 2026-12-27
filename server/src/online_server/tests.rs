@@ -80,9 +80,9 @@ fn finished_disconnects_release_hosted_capacity_after_lobby_and_empty_ttl() {
     // Include both the defeat animation and the final results display.
     let lobby = now + Duration::from_secs(30);
     rooms.sweep(lobby);
-    rooms.sweep(lobby + Duration::from_secs(15));
-    assert!(matches!(rooms.create(3, settings(), profile, lobby + Duration::from_secs(15)), Err("SERVER_FULL")));
-    let expired = lobby + Duration::from_secs(16);
+    rooms.sweep(lobby + Duration::from_secs(30));
+    assert!(matches!(rooms.create(3, settings(), profile, lobby + Duration::from_secs(30)), Err("SERVER_FULL")));
+    let expired = lobby + Duration::from_secs(31);
     rooms.sweep(expired);
     assert!(rooms.create(4, settings(), profile, expired).is_ok());
 }
@@ -250,7 +250,7 @@ async fn clients_share_one_listener_with_auth_isolation_and_token_reconnect() {
         "SERVER_PASSWORD"
     );
 
-    assert_eq!(VERSION, 47);
+    assert_eq!(VERSION, 48);
     let mut host = Peer::authenticated(&url).await;
     assert_eq!(
         host.request(json!({"type":"cloud_save_auth","save_key":"sample"}))
@@ -831,7 +831,7 @@ async fn online_solo_room_and_spectate_toggle_enforced() {
         "avatar": 0, "player_name_hex": "57", "room_password_hex": "-"
     })).await;
     assert_eq!(watched["type"], "joined");
-    assert_eq!(VERSION, 47);
+    assert_eq!(VERSION, 48);
     let mut partner = Peer::authenticated(&url).await;
     let mut other = Peer::authenticated(&url).await;
     assert_eq!(partner.request(join(&room2, "partner-2", "-")).await["type"], "joined");
@@ -1350,7 +1350,7 @@ async fn online_waiting_coin_timeout_retries_before_real_refusal() {
             guest.command(&["PING"], at);
             if host.command(&["SYNC", "0"], at).contains("ROOM W ") { break; }
         }
-        for _ in 0..4 {
+        for _ in 0..8 {
             at += Duration::from_secs(4);
             guest.command(&["PING"], at);
             host.command(&["PING"], at);

@@ -335,6 +335,11 @@ impl Membership {
         Arc::clone(&self.room.lock().unwrap().spectate)
     }
 
+    pub fn log_info(&self) -> (String, &'static str) {
+        let room = self.room.lock().unwrap();
+        (room.state.room_id().to_owned(), room.state.connection_role(self.connection))
+    }
+
     pub fn command(&self, parts: &[&str], now: Instant) -> String {
         let mut room = self.room.lock().unwrap();
         let text = room.state.command(self.connection, parts, now);

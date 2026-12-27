@@ -40,6 +40,8 @@ relay-official-servers-cache.*.tmp
 
 ext_plants.pak
 ext_plants/
+ext_maps.pak
+ext_maps/
 *.wav
 *.wem
 *.ogg
@@ -50,6 +52,7 @@ ext_plants/
 /pack_staging/
 
 # Local script build artifacts
+/*.obj
 Tools/Scripts/*.exe
 Tools/Scripts/*.obj
 Tools/Scripts/*.pdb

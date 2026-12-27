@@ -27,7 +27,7 @@ use super::net::{
 use super::spectate::{Spectate, TicketRequest, side_error};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(9);
 const CONFIG_RETRY_WINDOW: Duration = Duration::from_secs(8);
 const CONFIG_RETRY_DELAY: Duration = Duration::from_millis(350);
 const COMMAND_SPACING: Duration = Duration::from_millis(8);
