@@ -2900,6 +2900,28 @@
     "ancient_egypt": {
       "explorerWeightMultiplier": 1.5,
       "highOccupancyMutatorScale": 0.6,
+      "sandstorm": {
+        "enabled": true,
+        "warningTicks": 135,
+        "flightTicks": 115,
+        "bloverStunTicks": 150,
+        "normalLandingColMin": 5,
+        "normalLandingColMax": 7,
+        "explorerLandingColMin": 6,
+        "explorerLandingColMax": 7,
+        "race": {
+          "fast":    { "minWave": 4, "maxTriggers": 2, "waveChancePercent": 40, "flagChancePercent": 80, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "normal":  { "minWave": 4, "maxTriggers": 3, "waveChancePercent": 45, "flagChancePercent": 85, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "hard":    { "minWave": 4, "maxTriggers": 4, "waveChancePercent": 50, "flagChancePercent": 90, "minZombies": 1, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  },
+          "extreme": { "minWave": 3, "maxTriggers": 5, "waveChancePercent": 55, "flagChancePercent": 95, "minZombies": 2, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  }
+        },
+        "score": {
+          "p1": { "minWave": 4, "maxTriggers": 2, "waveChancePercent": 40, "flagChancePercent": 80, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "p2": { "minWave": 4, "maxTriggers": 3, "waveChancePercent": 45, "flagChancePercent": 85, "minZombies": 1, "maxZombies": 2, "allowFootball": true,  "allowExplorer": true  },
+          "p3": { "minWave": 4, "maxTriggers": 4, "waveChancePercent": 50, "flagChancePercent": 90, "minZombies": 1, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  },
+          "p4": { "everyNBatches": 3, "maxTriggers": 0, "waveChancePercent": 65, "flagChancePercent": 100, "minZombies": 1, "maxZombies": 3, "allowFootball": true, "allowExplorer": true }
+        }
+      },
       "gravestones": {
         "minCol": 4,
         "maxCol": 8,

@@ -156,6 +156,7 @@ pub struct MapThemeConfig {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapMechanicsConfig {
+    pub sandstorm: Value,
     pub ancient_egypt_explorer_weight_multiplier: f64,
     pub ancient_egypt_high_occupancy_mutator_scale: f64,
 }
@@ -163,6 +164,7 @@ pub struct MapMechanicsConfig {
 impl Default for MapMechanicsConfig {
     fn default() -> Self {
         Self {
+            sandstorm: default_sandstorm(),
             ancient_egypt_explorer_weight_multiplier: 1.5,
             ancient_egypt_high_occupancy_mutator_scale: 0.6,
         }
@@ -215,6 +217,67 @@ fn validate_gravestone_tier(name: &str, tier: &Value) -> io::Result<()> {
     Ok(())
 }
 
+fn default_sandstorm() -> Value {
+    static DEFAULT: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DEFAULT.get_or_init(|| {
+        let sample: Value = serde_json::from_str(include_str!("../game_config.example.json")).unwrap();
+        sample["map_mechanics"]["ancient_egypt"]["sandstorm"].clone()
+    }).clone()
+}
+
+// Merge sparse overrides against the shipped schema. Clients use the same ranges.
+fn parse_sandstorm(dst: &mut Value, src: &Value) -> io::Result<()> {
+    let invalid = |key: &str| io::Error::new(io::ErrorKind::InvalidData, format!("invalid sandstorm.{key}"));
+    for (key, value) in src.as_object().ok_or_else(|| invalid("object"))? {
+        let field = dst.get_mut(key).ok_or_else(|| invalid(key))?;
+        if field.is_object() {
+            parse_sandstorm(field, value)?;
+        } else if field.is_boolean() {
+            *field = Value::Bool(value.as_bool().ok_or_else(|| invalid(key))?);
+        } else {
+            let range = match key.as_str() {
+                "warningTicks" | "flightTicks" | "bloverStunTicks" => 1..=600,
+                "normalLandingColMin" | "normalLandingColMax" => 5..=7,
+                "explorerLandingColMin" | "explorerLandingColMax" => 6..=7,
+                "minZombies" | "maxZombies" => 1..=8,
+                "minWave" | "everyNBatches" => 1..=100,
+                _ => 0..=100,
+            };
+            *field = Value::from(value.as_u64().filter(|n| range.contains(n)).ok_or_else(|| invalid(key))?);
+        }
+    }
+    for (low, high) in [
+        ("normalLandingColMin", "normalLandingColMax"),
+        ("explorerLandingColMin", "explorerLandingColMax"),
+        ("minZombies", "maxZombies"),
+    ] {
+        if dst[low].as_u64() > dst[high].as_u64() {
+            return Err(invalid(low));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sandstorm_null_uses_defaults() {
+    let input = serde_json::json!({"map_mechanics":{"ancient_egypt":{"sandstorm":null}}});
+    assert_eq!(parse_map_mechanics(&input).unwrap().sandstorm, default_sandstorm());
+}
+
+#[test]
+fn sandstorm_sparse_defaults_and_bounds() {
+    use serde_json::json;
+    let parse = |s: Value| parse_map_mechanics(&json!({"map_mechanics":{"ancient_egypt":{"sandstorm":s}}}));
+    let cfg = parse(json!({"score":{"p4":{"everyNBatches":1}}})).unwrap();
+    assert_eq!(cfg.sandstorm["warningTicks"], 135);
+    assert_eq!(cfg.sandstorm["score"]["p4"]["everyNBatches"], 1);
+    for bad in [json!({"enabled":1}), json!({"flightTicks":0}), json!({"explorerLandingColMin":5}),
+        json!({"score":{"p4":{"everyNBatches":0}}}), json!({"race":{"hard":{"waveChancePercent":101}}}),
+        json!({"race":{"normal":{"minZombies":3}}})] {
+        assert!(parse(bad).is_err());
+    }
+}
+
 fn parse_map_mechanics(values: &Value) -> io::Result<MapMechanicsConfig> {
     let mut cfg = MapMechanicsConfig::default();
     let Some(root) = values.get("map_mechanics").filter(|v| !v.is_null()) else {
@@ -239,6 +302,9 @@ fn parse_map_mechanics(values: &Value) -> io::Result<MapMechanicsConfig> {
                 .filter(|s| s.is_finite() && *s > 0.0 && *s <= 1.0)
                 .ok_or_else(|| invalid("ancient_egypt.highOccupancyMutatorScale must be in (0, 1]"))?;
             cfg.ancient_egypt_high_occupancy_mutator_scale = scale;
+        }
+        if let Some(storm) = egypt_obj.get("sandstorm").filter(|v| !v.is_null()) {
+            parse_sandstorm(&mut cfg.sandstorm, storm)?;
         }
         if let Some(graves) = egypt_obj.get("gravestones").filter(|v| !v.is_null()) {
             let g_obj = graves.as_object().ok_or_else(|| invalid("ancient_egypt.gravestones must be an object"))?;

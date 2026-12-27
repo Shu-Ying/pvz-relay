@@ -151,6 +151,53 @@ def stage_theme(theme_name: str, source_dir: Path, staging_root: Path) -> list[s
     return staged
 
 
+def sandstorm_entries(root: Path) -> dict[str, Path]:
+    import wave
+    import xml.etree.ElementTree as ET
+    from PIL import Image
+
+    final = root / "final"
+    sounds = root / "sounds_selected"
+    if not sounds.exists():
+        sounds = root / "sounds/sounds_selected"
+    prefix = "ext_maps/ancient_egypt/sandstorm/"
+    files = {}
+    for png in final.glob("*.png"):
+        with Image.open(png) as im:
+            if im.mode != "RGBA" or png.read_bytes()[24] != 8 or max(im.size) > 512 or any(d % 2 for d in im.size):
+                raise ValueError(png)
+            if im.getchannel("A").getbbox() is None:
+                raise ValueError(png)
+            l, t, r, b = im.getchannel("A").getbbox()
+            if min(l, t, im.width-r, im.height-b) < 2:
+                raise ValueError(png)
+        files[prefix + png.name] = png
+    if len(files) != 9:
+        raise ValueError("Expected nine sandstorm sprites")
+    for layer in ("rear", "top"):
+        path = final / f"sandstorm_{layer}.reanim"
+        xml = ET.fromstring("<root>" + path.read_text(encoding="utf8") + "</root>")
+        tracks = xml.findall("track")
+        if not 1 <= len(tracks) <= 192 or any(len(t.findall("t")) != 60 for t in tracks):
+            raise ValueError(path)
+        if any(i.text + ".png" not in files for i in xml.iter("i")):
+            raise ValueError("Unbound sandstorm image")
+        files[prefix + path.name] = path
+    for stem in ("storm", "end"):
+        count = len(list(sounds.glob(stem + "_*.wav")))
+        if count != 3:
+            raise ValueError(f"ExtensionAudio requires exactly 3 {stem} WAV variants, found {count}")
+        for index in range(1, count + 1):
+            path = sounds / f"{stem}_{index}.wav"
+            with wave.open(str(path)) as wav:
+                n = wav.getnframes()
+                if not n or wav.getcomptype() != "NONE" or len(wav.readframes(n)) != n * wav.getsampwidth() * wav.getnchannels():
+                    raise ValueError(path)
+                print(path.name, n, wav.getframerate())
+            files[prefix + "sounds/" + path.name] = path
+    return files
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Pack PvZ2 2x map slices (ancient_egypt / dark_ages) into ext_maps.pak"
@@ -167,7 +214,9 @@ def main() -> None:
         default=[],
         help="Optional runtime directory to copy ext_maps.pak into (repeatable)",
     )
+    parser.add_argument("--sandstorm", type=Path, help="Sandstorm directory containing final/ and sounds_selected/")
     args = parser.parse_args()
+    storm = sandstorm_entries(args.sandstorm) if args.sandstorm else {}
 
     theme_sources: list[tuple[str, Path]] = []
     if args.egypt:
@@ -183,12 +232,12 @@ def main() -> None:
         if auto_props is not None:
             sprite_sources.append(("ancient_egypt", auto_props))
 
-    if not theme_sources and not sprite_sources and not args.base_pak:
-        parser.error("Provide at least one of --egypt, --egypt-props, --dark-ages, or --base-pak")
+    if not theme_sources and not sprite_sources and not storm and not args.base_pak:
+        parser.error("Provide at least one of --egypt, --egypt-props, --dark-ages, --sandstorm, or --base-pak")
 
     out_path = args.out.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    replace_entries: set[str] = set()
+    replace_entries: set[str] = set(storm)
     for theme_name, _ in theme_sources:
         for fname, _ in EXPECTED_SLICES:
             replace_entries.add(f"ext_maps/{theme_name}/{fname}")
@@ -213,6 +262,11 @@ def main() -> None:
         for theme_name, props_dir in sprite_sources:
             print(f"Staging sprites for '{theme_name}' from {props_dir}:")
             stage_theme_sprites(theme_name, props_dir, staging)
+
+        for key, src in storm.items():
+            dst = staging / key
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
 
         staged_files = sorted(p for p in (staging / "ext_maps").rglob("*") if p.is_file())
         if not staged_files:

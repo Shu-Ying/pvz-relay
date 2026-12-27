@@ -130,6 +130,7 @@ pub const SPRITE_ASSET_COB_TARGET: u32 = 0x0002_0000;
 
 pub const FX_KIND_NATIVE_PARTICLE: u8 = 10;
 pub const FX_KIND_BOARD_TRANSIENT: u8 = 11;
+pub const FX_KIND_EGYPT_SANDSTORM: u8 = 12;
 
 pub const GRID_KIND_POTATO_SCORCH: u8 = 100;
 pub const GRID_KIND_ELEMENT_MIST: u8 = 101;
@@ -2665,6 +2666,20 @@ fn mutator_terrain_full_pool_waterway_acid_rain_snow_roundtrip() {
     assert_eq!(decoded.env_hud.unwrap().terrain.unwrap(), terrain);
 }
 
+#[test]
+fn egypt_storm_roundtrip() {
+    let payload = SyncFramePayloadV2 {
+        grid_and_fx: Some(GridAndFxSection {
+            mower_mask: None, grid_ops: vec![], sounds: vec![],
+            fx_events: vec![FxEvent { fx_kind: FX_KIND_EGYPT_SANDSTORM, source_id: 123,
+                x_q4: 16, y_q4: 64, param: 115 << 5 | 1, targets: vec![] }],
+        }),
+        ..Default::default()
+    };
+    assert_eq!(decode_payload(payload.section_mask(), &encode_payload(&payload).unwrap()).unwrap(), payload);
+}
+
+#[cfg(test)]
 #[test]
 fn batch_c_cross_language_golden_vector() {
     let payload = SyncFramePayloadV2 {
