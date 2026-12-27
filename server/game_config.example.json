@@ -2895,5 +2895,29 @@
       "raceWeight": 35,
       "scoreWeight": 35
     }
-  ]
+  ],
+  "map_mechanics": {
+    "ancient_egypt": {
+      "explorerWeightMultiplier": 1.5,
+      "highOccupancyMutatorScale": 0.6,
+      "gravestones": {
+        "minCol": 4,
+        "maxCol": 8,
+        "race": {
+          "fast":         { "initialCount": 5,  "waveChancePercent": 50,  "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 9,  "hp": 350, "initialRowCap": 2 },
+          "normal":       { "initialCount": 6,  "initialCountMax": 7, "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 11, "hp": 450, "initialRowCap": 3 },
+          "hardEarly":    { "initialCount": 7,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 12, "hp": 550, "initialRowCap": 3 },
+          "hardLate":     { "initialCount": 10, "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 14, "hp": 550, "initialRowCap": 3 },
+          "extremeEarly": { "initialCount": 9,  "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 4, "maxActive": 14, "hp": 650, "initialRowCap": 3 },
+          "extremeLate":  { "initialCount": 12, "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 4, "maxActive": 16, "hp": 650, "initialRowCap": 3 }
+        },
+        "score": {
+          "p1": { "initialCount": 5,  "waveChancePercent": 50,  "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 9,  "hp": 350, "initialRowCap": 2 },
+          "p2": { "initialCount": 7,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 11, "hp": 450, "initialRowCap": 3 },
+          "p3": { "initialCount": 9,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 13, "hp": 550, "initialRowCap": 3 },
+          "p4": { "initialCount": 11, "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 15, "hp": 650, "initialRowCap": 3 }
+        }
+      }
+    }
+  }
 }

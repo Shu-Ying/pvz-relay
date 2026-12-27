@@ -693,7 +693,7 @@ fn generate_waves_for_seats(
     active_seats: &[SeatId],
     late_steel: bool,
 ) {
-    let mut stage_cfg = run.stages[run.stage_index];
+    let mut stage_cfg = run.current_stage();
     let progress = stage_progress(&run.stages, run.stage_index);
     let stage_key = (run.stage_index + 1).to_string();
     let giant_toss_arena = run.mutators.active_mutator_id() == Some(crate::stage::GIANT_TOSS_ARENA);
@@ -728,6 +728,7 @@ fn generate_waves_for_seats(
             let waves = crate::score_mode::generate_score_stage_waves(
                 run.stage_index,
                 stage_cfg.map,
+                stage_cfg.map_theme,
                 run.mutators.active_mutator_id(),
                 &run.extensions,
                 wave_seed,
@@ -1826,7 +1827,7 @@ impl RoomState {
                     let rush_bonus_sun = score_cfg.rush_bonus_sun
                         + if has_rush_horn { score_cfg.rush_horn_bonus_sun } else { 0 };
                     let member_last = self.member(seat).last_rush_seq;
-                    let (stage_index, map, mutator, seed, has_exp) = {
+                    let (stage_index, map, map_theme, mutator, seed, has_exp) = {
                         let run = self.run.as_ref().ok_or("STARTED")?;
                         if run.stage_index >= 3 {
                             return Ok(format!("REJECT {sequence}\n"));
@@ -1835,6 +1836,7 @@ impl RoomState {
                         (
                             run.stage_index,
                             st.map,
+                            st.map_theme,
                             run.mutators.active_mutator_id().map(str::to_owned),
                             run.wave_seed ^ ((seat as u64).wrapping_mul(0x517c_c1b7_2722_0a95)),
                             crate::stage::has_explorer(&run.extensions),
@@ -1846,6 +1848,7 @@ impl RoomState {
                         wave,
                         stage_index,
                         map,
+                        map_theme,
                         mutator.as_deref(),
                         has_exp,
                         &score_cfg,

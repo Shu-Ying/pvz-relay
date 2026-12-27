@@ -768,7 +768,12 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
             };
             z.min_wave = z.min_wave.min(config.int(&["waves", "lateAssault", key], default, 1, 100) as u32);
         }
-        (z, (weight * multiplier * heavy).floor().max(1.0) as u64)
+        let theme_mult = if stage.map_theme == MapTheme::AncientEgypt && z.id == ZOMBIE_EXPLORER {
+            config.ancient_egypt_explorer_weight_multiplier()
+        } else {
+            1.0
+        };
+        (z, (f64::from(weight) * f64::from(multiplier) * f64::from(heavy) * theme_mult).floor().max(1.0) as u64)
     }).collect()
 }
 
@@ -979,7 +984,11 @@ pub(crate) fn generate_room_waves(
         pool.push(ZOMBIE_EXPLORER);
         pool
     });
-    if stage_key == "1" || !has_explorer(extensions) {
+    let allow_stage1_explorer = stage_cfg.map_theme == MapTheme::AncientEgypt;
+    if allow_stage1_explorer && stage_key == "1" && has_explorer(extensions) && !selected.contains(&ZOMBIE_EXPLORER) {
+        selected.push(ZOMBIE_EXPLORER);
+    }
+    if (!allow_stage1_explorer && stage_key == "1") || !has_explorer(extensions) {
         selected.retain(|&id| id != ZOMBIE_EXPLORER);
     }
     let base_pool = selected.as_slice();
@@ -1578,6 +1587,84 @@ mod progression_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ancient_egypt_race_stage1_exempts_explorer_with_bias_and_early_wave_guard() {
+        let cfg = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let mut ext = vec![0u64; 34];
+        ext[6] = 0xDEAD_BEEF; // Explorer slot 6
+        ext[ANCIENT_EGYPT_SLOT] = 0x1111_2222;
+
+        let mut classic_stage = FAST_STAGES[0];
+        classic_stage.map_theme = MapTheme::Classic;
+        let mut egypt_stage = FAST_STAGES[0];
+        egypt_stage.map_theme = MapTheme::AncientEgypt;
+
+        // Weight boost in stage_candidates: 1.5x for Explorer only on AncientEgypt
+        let pool = [ZOMBIE_NORMAL, ZOMBIE_EXPLORER];
+        let classic_w = stage_candidates(&classic_stage, &pool, Difficulty::Fast.config(), 0.0, &cfg, false)
+            .into_iter().find(|(z, _)| z.id == ZOMBIE_EXPLORER).unwrap().1;
+        let egypt_w = stage_candidates(&egypt_stage, &pool, Difficulty::Fast.config(), 0.0, &cfg, false)
+            .into_iter().find(|(z, _)| z.id == ZOMBIE_EXPLORER).unwrap().1;
+        assert_eq!(egypt_w, ((classic_w as f64) * 1.5).floor() as u64);
+        assert!(!is_heavy(ZOMBIE_EXPLORER));
+
+        // Stage 1 Classic still excludes Explorer; Stage 1 AncientEgypt allows Explorer from wave 4+
+        let mut seen_egypt_explorer = false;
+        for seed in 0..64u64 {
+            let mut rng_c = StdRng::seed_from_u64(seed);
+            let classic_waves = generate_room_waves(
+                &classic_stage, "1", &ext, Difficulty::Fast, 0.0,
+                false, false, false, false, &mut rng_c, &cfg, SeatModifiers::STANDARD,
+            );
+            assert!(classic_waves.iter().flatten().all(|s| s.kind != ZOMBIE_EXPLORER));
+
+            let mut rng_e = StdRng::seed_from_u64(seed);
+            let egypt_waves = generate_room_waves(
+                &egypt_stage, "1", &ext, Difficulty::Fast, 0.0,
+                false, false, false, false, &mut rng_e, &cfg, SeatModifiers::STANDARD,
+            );
+            for (idx, w) in egypt_waves.iter().enumerate() {
+                if idx < 3 {
+                    assert!(w.iter().all(|s| s.kind != ZOMBIE_EXPLORER), "waves 1-3 must protect against Explorer");
+                } else if w.iter().any(|s| s.kind == ZOMBIE_EXPLORER) {
+                    seen_egypt_explorer = true;
+                }
+            }
+        }
+        assert!(seen_egypt_explorer, "expected Explorer to spawn in AncientEgypt Stage 1 wave 4+");
+    }
+
+    #[test]
+    fn ancient_egypt_custom_pool_on_later_stage_respects_explorer_exclusion() {
+        let cfg = GameConfig::parse(br#"{
+            "waves": {
+                "stages": {
+                    "fast": {
+                        "2": {
+                            "zombiePool": [0, 2, 4]
+                        }
+                    }
+                }
+            }
+        }"#).unwrap();
+        let mut ext = vec![0u64; 34];
+        ext[6] = 0xDEAD_BEEF;
+        ext[ANCIENT_EGYPT_SLOT] = 0x1111_2222;
+        let mut egypt_stage = FAST_STAGES[0];
+        egypt_stage.map_theme = MapTheme::AncientEgypt;
+        for seed in 0..32u64 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let waves = generate_room_waves(
+                &egypt_stage, "2", &ext, Difficulty::Fast, 0.5,
+                false, false, false, false, &mut rng, &cfg, SeatModifiers::STANDARD,
+            );
+            assert!(
+                waves.iter().flatten().all(|s| s.kind != ZOMBIE_EXPLORER),
+                "Stage 2 custom zombiePool excluding Explorer must not be overridden on AncientEgypt"
+            );
         }
     }
 }

@@ -18,10 +18,24 @@ EXPECTED_SLICES = (
     ("bg_slice_2.png", (880, 1200)),
 )
 
+EXPECTED_THEME_SPRITES: dict[str, tuple[str, ...]] = {
+    "ancient_egypt": (
+        "gravestone_0.png",
+        "gravestone_1.png",
+        "gravestone_2.png",
+    ),
+}
 
-def retain_map_assets(base_pak: Path, target_dir: Path, replace_themes: set[str]) -> list[Path]:
-    """Decode base ext_maps.pak and keep every theme outside replace_themes."""
+
+def retain_map_assets(
+    base_pak: Path,
+    target_dir: Path,
+    replace_themes: set[str],
+    replace_entries: set[str] | None = None,
+) -> list[Path]:
+    """Decode base ext_maps.pak and keep every entry outside replace_themes/replace_entries."""
     retained: list[Path] = []
+    skip_entries = replace_entries or set()
     with base_pak.open("rb") as stream:
         def read(n: int) -> bytes:
             data = stream.read(n)
@@ -45,7 +59,8 @@ def retain_map_assets(base_pak: Path, target_dir: Path, replace_themes: set[str]
         for rel, size in entries:
             data = read(size)
             theme = rel.parts[1] if len(rel.parts) >= 2 else ""
-            if theme not in replace_themes:
+            rel_posix = rel.as_posix()
+            if theme not in replace_themes and rel_posix not in skip_entries:
                 dest = target_dir / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open("xb") as out:
@@ -60,6 +75,46 @@ def retain_map_assets(base_pak: Path, target_dir: Path, replace_themes: set[str]
 def resolve_slices_dir(source: Path) -> Path:
     slices = source / "slices_2x"
     return slices if slices.is_dir() else source
+
+
+def resolve_props_dir(source: Path, required_file: str) -> Path | None:
+    for candidate in (source / "props" / "gravestone_2x", source / "gravestone_2x", source):
+        if (candidate / required_file).is_file():
+            return candidate
+    return None
+
+
+def stage_theme_sprites(theme_name: str, props_dir: Path, staging_root: Path) -> list[str]:
+    expected = EXPECTED_THEME_SPRITES.get(theme_name)
+    if not expected:
+        raise ValueError(f"No sprite manifest defined for theme '{theme_name}'")
+    if not props_dir.is_dir():
+        raise FileNotFoundError(f"[{theme_name}] Props directory not found: {props_dir}")
+
+    dest_dir = staging_root / "ext_maps" / theme_name
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    staged: list[str] = []
+    for filename in expected:
+        src = props_dir / filename
+        if not src.is_file():
+            raise FileNotFoundError(f"[{theme_name}] Missing required sprite: {src}")
+        with Image.open(src) as img:
+            fmt = img.format
+            mode = img.mode
+            w, h = img.size
+            if fmt != "PNG":
+                raise ValueError(f"[{theme_name}] {src.name}: expected PNG format, got {fmt!r}")
+            if mode != "RGBA":
+                raise ValueError(f"[{theme_name}] {src.name}: expected RGBA mode, got {mode!r}")
+            if w <= 0 or h <= 0 or (w % 2 != 0) or (h % 2 != 0):
+                raise ValueError(f"[{theme_name}] {src.name}: expected positive even 2x dimensions, got {w}x{h}")
+            img.verify()
+        shutil.copyfile(src, dest_dir / filename)
+        rel_posix = f"ext_maps/{theme_name}/{filename}"
+        staged.append(rel_posix)
+        print(f"  [OK] {rel_posix} ({w}x{h} RGBA PNG, {src.stat().st_size:,} B)")
+    return staged
 
 
 def stage_theme(theme_name: str, source_dir: Path, staging_root: Path) -> list[str]:
@@ -101,6 +156,7 @@ def main() -> None:
         description="Pack PvZ2 2x map slices (ancient_egypt / dark_ages) into ext_maps.pak"
     )
     parser.add_argument("--egypt", type=Path, help="Path to ancient_egypt root or slices_2x directory")
+    parser.add_argument("--egypt-props", type=Path, help="Path to ancient_egypt 2x gravestone sprite directory")
     parser.add_argument("--dark-ages", type=Path, help="Path to dark_ages root or slices_2x directory")
     parser.add_argument("--base-pak", type=Path, help="Existing ext_maps.pak for incremental update")
     parser.add_argument("-o", "--out", type=Path, required=True, help="Output ext_maps.pak path")
@@ -119,12 +175,26 @@ def main() -> None:
     if args.dark_ages:
         theme_sources.append(("dark_ages", args.dark_ages.resolve()))
 
-    if not theme_sources and not args.base_pak:
-        parser.error("Provide at least one of --egypt, --dark-ages, or --base-pak")
+    sprite_sources: list[tuple[str, Path]] = []
+    if args.egypt_props:
+        sprite_sources.append(("ancient_egypt", args.egypt_props.resolve()))
+    elif args.egypt:
+        auto_props = resolve_props_dir(args.egypt.resolve(), EXPECTED_THEME_SPRITES["ancient_egypt"][0])
+        if auto_props is not None:
+            sprite_sources.append(("ancient_egypt", auto_props))
+
+    if not theme_sources and not sprite_sources and not args.base_pak:
+        parser.error("Provide at least one of --egypt, --egypt-props, --dark-ages, or --base-pak")
 
     out_path = args.out.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    replace_themes = {name for name, _ in theme_sources}
+    replace_entries: set[str] = set()
+    for theme_name, _ in theme_sources:
+        for fname, _ in EXPECTED_SLICES:
+            replace_entries.add(f"ext_maps/{theme_name}/{fname}")
+    for theme_name, _ in sprite_sources:
+        for fname in EXPECTED_THEME_SPRITES.get(theme_name, ()):
+            replace_entries.add(f"ext_maps/{theme_name}/{fname}")
 
     with tempfile.TemporaryDirectory(dir=out_path.parent) as tmp_str:
         tmp_dir = Path(tmp_str)
@@ -133,12 +203,16 @@ def main() -> None:
 
         if args.base_pak:
             base_path = args.base_pak.resolve()
-            retained = retain_map_assets(base_path, staging, replace_themes)
+            retained = retain_map_assets(base_path, staging, set(), replace_entries)
             print(f"Retained {len(retained)} entries from base pak: {base_path}")
 
         for theme_name, src_dir in theme_sources:
             print(f"Staging theme '{theme_name}' from {src_dir}:")
             stage_theme(theme_name, src_dir, staging)
+
+        for theme_name, props_dir in sprite_sources:
+            print(f"Staging sprites for '{theme_name}' from {props_dir}:")
+            stage_theme_sprites(theme_name, props_dir, staging)
 
         staged_files = sorted(p for p in (staging / "ext_maps").rglob("*") if p.is_file())
         if not staged_files:

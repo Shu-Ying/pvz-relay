@@ -206,6 +206,7 @@ impl ScoreModeConfig {
         match kind {
             ZOMBIE_BUNGEE => stage >= 3,
             ZOMBIE_BALLOON | ZOMBIE_DIGGER | ZOMBIE_REDEYE_GARGANTUAR => stage > 0,
+            ZOMBIE_EXPLORER => stage > 0 || wave >= 4,
             ZOMBIE_FOOTBALL => stage > 0 || wave >= self.p1_heavy_waves[0],
             ZOMBIE_GARGANTUAR => stage > 0 || wave >= self.p1_heavy_waves[1],
             _ => true,
@@ -546,9 +547,11 @@ fn spawn_wire_bytes(spawn: ZombieSpawn) -> usize {
 /// P1-P3 (`stage_index < 3`) strictly excludes `ZOMBIE_BUNGEE`; P4 (`stage_index >= 3`) allows it.
 pub fn build_score_candidates(
     map: StageMap,
+    map_theme: MapTheme,
     mutator_id: Option<&str>,
     has_explorer_ext: bool,
     stage_index: usize, // 0=P1, 1=P2, 2=P3, 3=P4
+    explorer_weight_mult: f64,
 ) -> Vec<(ZombieSpawn, u32)> {
     let full_pool = mutator_id == Some(FULL_POOL);
     let waterway = mutator_id == Some(WATERWAY_TRACKS);
@@ -590,7 +593,12 @@ pub fn build_score_candidates(
     push(ZOMBIE_DOOR, NO_SPAWN_ARMOR, 20);
 
     if has_explorer_ext && !is_mixed_water {
-        push(ZOMBIE_EXPLORER, NO_SPAWN_ARMOR, 18);
+        let explorer_w = if map_theme == MapTheme::AncientEgypt {
+            (18.0_f64 * explorer_weight_mult).round().max(1.0) as u32
+        } else {
+            18
+        };
+        push(ZOMBIE_EXPLORER, NO_SPAWN_ARMOR, explorer_w);
     }
     if map != StageMap::Roof {
         push(ZOMBIE_DANCER, NO_SPAWN_ARMOR, if stage_index >= 1 { 16 } else { 8 });
@@ -810,6 +818,7 @@ pub fn fill_value_budget_exact(
 pub fn generate_score_stage_waves(
     stage_index: usize,
     map: StageMap,
+    map_theme: MapTheme,
     mutator_id: Option<&str>,
     extensions: &[u64],
     wave_seed: u64,
@@ -831,7 +840,14 @@ pub fn generate_score_stage_waves(
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
 
-    let raw_candidates = build_score_candidates(map, mutator_id, has_explorer(extensions), stage_index);
+    let raw_candidates = build_score_candidates(
+        map,
+        map_theme,
+        mutator_id,
+        has_explorer(extensions),
+        stage_index,
+        game_config.ancient_egypt_explorer_weight_multiplier(),
+    );
     let stage_candidates: Vec<(ZombieSpawn, u32, u32)> = raw_candidates
         .into_iter()
         .map(|(spawn, weight)| {
@@ -947,6 +963,7 @@ pub fn generate_endless_batch(
     seed: u64,
     batch_seq: u32,
     map: StageMap,
+    map_theme: MapTheme,
     mutator_id: Option<&str>,
     has_explorer_ext: bool,
     cfg: &ScoreModeConfig,
@@ -959,11 +976,13 @@ pub fn generate_endless_batch(
     } else {
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
-    let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(map, mutator_id, has_explorer_ext, 3)
-        .into_iter()
-        .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(game_config, sp.kind, sp.armor)))
-        .filter(|&(_, _, c)| c >= 1)
-        .collect();
+    let explorer_mult = game_config.map_or(1.5, GameConfig::ancient_egypt_explorer_weight_multiplier);
+    let candidates: Vec<(ZombieSpawn, u32, u32)> =
+        build_score_candidates(map, map_theme, mutator_id, has_explorer_ext, 3, explorer_mult)
+            .into_iter()
+            .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(game_config, sp.kind, sp.armor)))
+            .filter(|&(_, _, c)| c >= 1)
+            .collect();
     fill_value_budget_exact(budget, 24, MAX_WAVE_PAYLOAD_BYTES, &candidates, fallback_1, &mut state)
 }
 
@@ -975,6 +994,7 @@ pub fn generate_rush_temp_zombies(
     wave: u32,
     stage_index: usize,
     map: StageMap,
+    map_theme: MapTheme,
     mutator_id: Option<&str>,
     has_explorer_ext: bool,
     cfg: &ScoreModeConfig,
@@ -986,7 +1006,14 @@ pub fn generate_rush_temp_zombies(
     } else {
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
-    let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(map, mutator_id, has_explorer_ext, stage_index)
+    let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(
+        map,
+        map_theme,
+        mutator_id,
+        has_explorer_ext,
+        stage_index,
+        game_config.ancient_egypt_explorer_weight_multiplier(),
+    )
         .into_iter()
         .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(Some(game_config), sp.kind, sp.armor)))
         .filter(|&(sp, _, c)| c >= 1 && c <= cfg.rush_temp_wave_value && cfg.allowed_spawn(stage_index, wave, sp.kind))
@@ -1151,10 +1178,10 @@ mod tests {
         for (stage_index, &expected_budget) in cfg.stage_value_budgets.iter().enumerate() {
             for map in ALL_MAPS {
                 let waves_s1 = generate_score_stage_waves(
-                    stage_index, map, None, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 1, &cfg, &game_cfg,
+                    stage_index, map, MapTheme::Classic, None, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 1, &cfg, &game_cfg,
                 );
                 let waves_s2 = generate_score_stage_waves(
-                    stage_index, map, None, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 2, &cfg, &game_cfg,
+                    stage_index, map, MapTheme::Classic, None, &[0, 0, 0, 0, 0, 0, 1], 0x1234_5678_9abc_def0, 2, &cfg, &game_cfg,
                 );
                 assert_eq!(waves_s1.len(), cfg.stage_wave_counts[stage_index] as usize);
                 for w in &waves_s1 {
@@ -1177,7 +1204,7 @@ mod tests {
         let cfg = ScoreModeConfig::default();
         let game_cfg = GameConfig::empty();
         // Force heavy value budget (400) into a tight max_entries (60) and tight wire cap to exercise merge conservation.
-        let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(StageMap::Day, None, true, 2)
+        let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(StageMap::Day, MapTheme::Classic, None, true, 2, 1.5)
             .into_iter()
             .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(Some(&game_cfg), sp.kind, sp.armor)))
             .filter(|&(_, _, c)| c >= 1)
@@ -1306,14 +1333,14 @@ mod tests {
         let game_cfg = GameConfig::empty();
         for stage_index in 0..3 {
             for seq in 1..=16 {
-                let spawns = generate_rush_temp_zombies(0x9999, seq, 8, stage_index, StageMap::Day, None, true, &cfg, &game_cfg);
+                let spawns = generate_rush_temp_zombies(0x9999, seq, 8, stage_index, StageMap::Day, MapTheme::Classic, None, true, &cfg, &game_cfg);
                 assert!(spawns.iter().all(|s| s.kind != ZOMBIE_BUNGEE));
                 let sum: u32 = spawns.iter().map(|&s| cfg.zombie_value_cost(Some(&game_cfg), s.kind, s.armor)).sum();
                 assert_eq!(sum, cfg.rush_temp_wave_value);
             }
         }
         // P4 endless candidate pool allows Bungee.
-        let p4_cands = build_score_candidates(StageMap::Day, None, true, 3);
+        let p4_cands = build_score_candidates(StageMap::Day, MapTheme::Classic, None, true, 3, 1.5);
         assert!(p4_cands.iter().any(|(sp, _)| sp.kind == ZOMBIE_BUNGEE));
     }
 
@@ -1361,12 +1388,12 @@ mod tests {
         let mut seen = [[false; 2]; 2];
         let mut later = [[false; 3]; 3];
         for seed in 0..256 {
-            let waves = generate_score_stage_waves(0, StageMap::Day, None, &[], seed, 1, &cfg, &g);
+            let waves = generate_score_stage_waves(0, StageMap::Day, MapTheme::Classic, None, &[], seed, 1, &cfg, &g);
             assert_eq!(waves.len(), 8);
             assert_eq!(waves.iter().flatten().map(|s| cfg.zombie_value_cost(Some(&g), s.kind, s.armor)).sum::<u32>(), 300);
             for (i, wave) in waves.iter().enumerate() {
                 let n = i as u32 + 1;
-                let rush = generate_rush_temp_zombies(seed, 1, n, 0, StageMap::Day, None, false, &cfg, &g);
+                let rush = generate_rush_temp_zombies(seed, 1, n, 0, StageMap::Day, MapTheme::Classic, None, false, &cfg, &g);
                 for (pool, list) in [wave, &rush].iter().enumerate() {
                     for s in list.iter() {
                         assert!(!matches!(s.kind, ZOMBIE_BUNGEE | ZOMBIE_DIGGER | ZOMBIE_BALLOON | ZOMBIE_REDEYE_GARGANTUAR));
@@ -1376,7 +1403,7 @@ mod tests {
                 }
             }
             for stage in 1..=3 {
-                for s in generate_rush_temp_zombies(seed, 1, 1, stage, StageMap::Day, None, false, &cfg, &g) {
+                for s in generate_rush_temp_zombies(seed, 1, 1, stage, StageMap::Day, MapTheme::Classic, None, false, &cfg, &g) {
                     for (i, k) in [ZOMBIE_DIGGER, ZOMBIE_BALLOON, ZOMBIE_REDEYE_GARGANTUAR].iter().enumerate() {
                         later[stage-1][i] |= s.kind == *k;
                     }
@@ -1444,10 +1471,52 @@ mod tests {
         assert_eq!(second, 0xc5b2_f4f5_9a35_af22);
 
         let cfg = ScoreModeConfig::default();
-        let b1 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, None, true, &cfg, None);
-        let b2 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, None, true, &cfg, None);
+        let b1 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, MapTheme::Classic, None, true, &cfg, None);
+        let b2 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, MapTheme::Classic, None, true, &cfg, None);
         assert_eq!(b1, b2);
         let sum: u32 = b1.iter().map(|&sp| cfg.zombie_value_cost(None, sp.kind, sp.armor)).sum();
         assert_eq!(sum, 22);
+    }
+
+    #[test]
+    fn ancient_egypt_score_explorer_weight_and_p1_early_wave_guard() {
+        let g = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let cfg = ScoreModeConfig::default();
+
+        let classic_w = build_score_candidates(StageMap::Day, MapTheme::Classic, None, true, 0, 1.5)
+            .into_iter().find(|(sp, _)| sp.kind == ZOMBIE_EXPLORER).unwrap().1;
+        let egypt_w = build_score_candidates(StageMap::Day, MapTheme::AncientEgypt, None, true, 0, g.ancient_egypt_explorer_weight_multiplier())
+            .into_iter().find(|(sp, _)| sp.kind == ZOMBIE_EXPLORER).unwrap().1;
+        assert_eq!(classic_w, 18);
+        assert_eq!(egypt_w, 27);
+        // f64 precision rounding parity with C++ std::llround(18.0 * mult)
+        for &(mult, expected) in &[(1.15_f64, 21_u32), (1.25_f64, 23_u32), (1.5_f64, 27_u32)] {
+            let w = build_score_candidates(StageMap::Day, MapTheme::AncientEgypt, None, true, 0, mult)
+                .into_iter().find(|(sp, _)| sp.kind == ZOMBIE_EXPLORER).unwrap().1;
+            assert_eq!(w, expected);
+        }
+
+        let mut ext = vec![0u64; 34];
+        ext[6] = 1;
+        let mut seen_wave4_plus = false;
+        for seed in 0..64u64 {
+            let waves = generate_score_stage_waves(
+                0, StageMap::Day, MapTheme::AncientEgypt, None, &ext, seed, 1, &cfg, &g,
+            );
+            for (i, w) in waves.iter().enumerate() {
+                if i < 3 {
+                    assert!(w.iter().all(|s| s.kind != ZOMBIE_EXPLORER), "Score P1 waves 1-3 must forbid Explorer");
+                } else if w.iter().any(|s| s.kind == ZOMBIE_EXPLORER) {
+                    seen_wave4_plus = true;
+                }
+            }
+            for wave_num in 1..=3 {
+                let rush = generate_rush_temp_zombies(
+                    seed, 1, wave_num, 0, StageMap::Day, MapTheme::AncientEgypt, None, true, &cfg, &g,
+                );
+                assert!(rush.iter().all(|s| s.kind != ZOMBIE_EXPLORER), "Score P1 rush waves 1-3 must forbid Explorer");
+            }
+        }
+        assert!(seen_wave4_plus, "expected Explorer in Score P1 AncientEgypt wave 4+");
     }
 }
