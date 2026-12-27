@@ -176,7 +176,9 @@ class Action:
 # --------------------------------------------------------------------------- #
 class PamDocument:
     def __init__(self, path: Path, ignore_names: tuple[str, ...],
-                 track_prefix: str = ""):
+                 track_prefix: str = "",
+                 drop_sprites: tuple[str, ...] = (),
+                 drop_images: tuple[str, ...] = ()):
         self.path = path
         raw = json.loads(path.read_text(encoding="utf-8"))
         if raw.get("version") != 6:
@@ -188,6 +190,8 @@ class PamDocument:
         self.position = raw.get("position", {"x": 0.0, "y": 0.0})
         self.size = raw.get("size", {"width": 0.0, "height": 0.0})
         self.ignore_names = tuple(s.lower() for s in ignore_names if s)
+        self.drop_sprites = frozenset(s.lower() for s in drop_sprites if s)
+        self.drop_images = frozenset(s.upper() for s in drop_images if s)
         self.track_prefix = track_prefix
         self._state_cache: dict[tuple[int, int], list[tuple[int, dict[str, Any]]]] = {}
         self._name_by_key: dict[tuple[Any, ...], str] = {}
@@ -195,7 +199,10 @@ class PamDocument:
 
     def ignored(self, sprite_name: str) -> bool:
         low = sprite_name.lower()
-        return any(token in low for token in self.ignore_names)
+        return any(token in low for token in self.ignore_names) or low in self.drop_sprites
+
+    def dropped_image(self, image_id: str) -> bool:
+        return image_id.upper() in self.drop_images
 
     def labels(self, sprite: dict[str, Any] | None = None) -> list[Action]:
         s = sprite if sprite is not None else self.main
@@ -302,6 +309,8 @@ class PamDocument:
                     child_index, entry["sprite_frame"], child, matrix, layer_alpha, key))
             else:
                 image = self.images[entry["resource"]]
+                if self.dropped_image(image["id"]):
+                    continue
                 leaf = Leaf(
                     key=key,
                     track_name="",
@@ -454,6 +463,11 @@ def write_reanim(path: Path, fps: float, tracks: dict[str, list[Leaf | None]],
         column = tracks[name]
         lines.append("<track>")
         lines.append("<name>" + escape(name) + "</name>")
+        if all(lf is None or not lf.image_id for lf in column):
+            for leaf in column:
+                lines.append("<t><f>-1</f></t>" if leaf is None else "<t><f>0</f></t>")
+            lines.append("</track>")
+            continue
         previous: dict[str, Any] = {}
         previous_hidden = True
         for index, leaf in enumerate(column):
@@ -463,11 +477,15 @@ def write_reanim(path: Path, fps: float, tracks: dict[str, list[Leaf | None]],
                 previous_hidden = True
                 continue
             matrix = mat_mul(world, leaf.mat)
-            fields = decompose_matrix(matrix,
-                                      previous.get("kx"), previous.get("ky"))
+            fields = decompose_matrix(
+                matrix,
+                None if previous_hidden else previous.get("kx"),
+                None if previous_hidden else previous.get("ky"),
+            )
             fields["f"] = 0.0
             fields["a"] = min(1.0, max(0.0, leaf.alpha))
-            fields["i"] = leaf.image_id
+            if leaf.image_id:
+                fields["i"] = leaf.image_id
             rebuilt = compose_matrix(fields)
             error = max(abs(rebuilt[k] - matrix[k]) for k in range(6))
             max_error = max(max_error, error)
@@ -476,6 +494,8 @@ def write_reanim(path: Path, fps: float, tracks: dict[str, list[Leaf | None]],
             else:
                 emit = {}
                 for field in FIELD_ORDER:
+                    if field not in fields:
+                        continue
                     old = previous.get(field)
                     new = fields[field]
                     if old is None or (isinstance(new, str) and old != new) or (
@@ -505,6 +525,139 @@ def build_columns(doc: PamDocument, action: Action, columns: dict[str, list[Leaf
             name = f"{name_prefix}{leaf.track_name}" if name_prefix else leaf.track_name
             column = columns.setdefault(name, [None] * total_frames)
             column[offset + index] = leaf
+
+
+def build_pooled_columns(
+    doc: PamDocument,
+    action_specs: list[tuple[str, Action, int]],
+    total_frames: int,
+    drop_sprites: tuple[str, ...] = (),
+    drop_images: tuple[str, ...] = (),
+    gap: int = 1,
+) -> tuple[dict[str, list[Leaf | None]], dict[str, Any]]:
+    """Lossless Z-order-safe & interpolation-safe Track Pooling with cross-action overlay."""
+    drop_sp_set = {s.lower() for s in drop_sprites}
+    drop_img_set = {s.upper() for s in drop_images}
+
+    per_action_tracks: list[tuple[str, int, int, list[dict[str, Any]]]] = []
+    stats: dict[str, Any] = {"per_action": {}, "gap": gap}
+
+    for track_label, action, offset in action_specs:
+        frame_leaves: list[list[Leaf]] = []
+        for fi in range(action.frame_count):
+            raw = doc.flatten(-1, action.start + fi, doc.main)
+            vis = [
+                lf for lf in raw
+                if lf.alpha > 0.001
+                and abs(lf.mat[0] * lf.mat[3] - lf.mat[1] * lf.mat[2]) > 1e-12
+                and lf.sprite_name.lower() not in drop_sp_set
+                and lf.image_id.upper() not in drop_img_set
+            ]
+            frame_leaves.append(vis)
+
+        runs: list[dict[str, Any]] = []
+        active: dict[tuple[Any, ...], int] = {}
+        for fi, vis in enumerate(frame_leaves):
+            seen: set[tuple[Any, ...]] = set()
+            for lf in vis:
+                seen.add(lf.key)
+                if lf.key in active:
+                    r = runs[active[lf.key]]
+                    r["end"] = fi
+                    r["frames"][fi] = lf
+                else:
+                    runs.append({
+                        "key": lf.key, "img": lf.image_id, "sprite": lf.sprite_name,
+                        "start": fi, "end": fi, "frames": {fi: lf},
+                    })
+                    active[lf.key] = len(runs) - 1
+            for k in list(active):
+                if k not in seen:
+                    del active[k]
+
+        runs.sort(key=lambda r: (r["key"], r["start"]))
+        tracks: list[dict[str, Any]] = []
+        for r in runs:
+            max_lt = -1
+            min_gt = len(tracks)
+            for fi in r["frames"]:
+                for ti, tr in enumerate(tracks):
+                    k2 = tr["occ"].get(fi)
+                    if k2 is not None:
+                        if k2 < r["key"]:
+                            if ti > max_lt:
+                                max_lt = ti
+                        else:
+                            if ti < min_gt:
+                                min_gt = ti
+            cands: list[tuple[int, int]] = []
+            lo_f = max(0, r["start"] - gap)
+            hi_f = min(action.frame_count, r["end"] + 1 + gap)
+            for ti in range(max_lt + 1, min_gt):
+                tr = tracks[ti]
+                if all(fi not in tr["occ"] for fi in range(lo_f, hi_f)):
+                    cands.append((abs(tr["last_end"] - r["start"]), ti))
+            if cands:
+                cands.sort()
+                ti = cands[0][1]
+                tr = tracks[ti]
+                tr["runs"].append(r)
+                tr["last_end"] = max(tr["last_end"], r["end"])
+                for fi, lf in r["frames"].items():
+                    tr["occ"][fi] = r["key"]
+                    tr["leaves"][fi] = lf
+            else:
+                if max_lt + 1 > min_gt:
+                    raise RuntimeError(f"Z-order cycle in {track_label}")
+                tracks.insert(max_lt + 1, {
+                    "runs": [r],
+                    "occ": {fi: r["key"] for fi in r["frames"]},
+                    "leaves": dict(r["frames"]),
+                    "last_end": r["end"],
+                })
+
+        for fi, vis in enumerate(frame_leaves):
+            got = [tr["occ"][fi] for tr in tracks if fi in tr["occ"]]
+            exp = [lf.key for lf in vis]
+            if got != exp:
+                raise RuntimeError(f"Z-order mismatch in {track_label} frame {fi}")
+        for ti, tr in enumerate(tracks):
+            sorted_runs = sorted(tr["runs"], key=lambda x: x["start"])
+            for a, b in zip(sorted_runs, sorted_runs[1:]):
+                if b["start"] - a["end"] <= gap:
+                    raise RuntimeError(f"Gap violation in {track_label} track {ti}: {a['end']} -> {b['start']}")
+
+        peak = max((len(v) for v in frame_leaves), default=0)
+        stats["per_action"][action.name] = {
+            "track_label": track_label,
+            "frames": action.frame_count,
+            "peak_visible": peak,
+            "runs": len(runs),
+            "pooled_tracks": len(tracks),
+        }
+        per_action_tracks.append((track_label, offset, action.frame_count, tracks))
+
+    max_visual = max((len(t) for _, _, _, t in per_action_tracks), default=0)
+    columns: dict[str, list[Leaf | None]] = {}
+    for slot in range(max_visual):
+        tname = f"pool_{slot:03d}"
+        col: list[Leaf | None] = [None] * total_frames
+        for _, offset, _, tracks in per_action_tracks:
+            if slot < len(tracks):
+                for fi, lf in tracks[slot]["leaves"].items():
+                    col[offset + fi] = Leaf((slot,), tname, lf.image_id, lf.mat, lf.alpha, lf.sprite_name)
+        columns[tname] = col
+
+    for cidx, (track_label, offset, fcnt, _) in enumerate(per_action_tracks):
+        col = [None] * total_frames
+        for fi in range(fcnt):
+            col[offset + fi] = Leaf((100000 + cidx,), track_label, "", IDENTITY, 1.0, track_label)
+        columns[track_label] = col
+
+    stats["visual_tracks"] = max_visual
+    stats["control_tracks"] = len(per_action_tracks)
+    stats["total_tracks"] = len(columns)
+    return columns, stats
 
 
 # --------------------------------------------------------------------------- #
@@ -841,6 +994,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--supersample", type=int, default=3)
     parser.add_argument("--preview-width", type=int, default=200)
     parser.add_argument("--preview-height", type=int, default=180)
+    parser.add_argument("--pool-tracks", action="store_true",
+                        help="enable lossless Z-order & interpolation-safe track pooling with cross-action overlay")
+    parser.add_argument("--drop-sprite", action="append", default=None,
+                        help="repeatable; exact case-insensitive sprite name to drop (also excluded from height/anchor)")
+    parser.add_argument("--drop-image", action="append", default=None,
+                        help="repeatable; exact case-insensitive image ID to drop (also excluded from height/anchor)")
     return parser.parse_args(argv)
 
 
@@ -859,7 +1018,10 @@ def main(argv: list[str] | None = None) -> int:
         if not path.is_file():
             raise FileNotFoundError(path)
 
-    main_doc = PamDocument(work / args.main_pam, ignore, "")
+    drop_sprites = tuple(args.drop_sprite or ())
+    drop_images = tuple(args.drop_image or ())
+    main_doc = PamDocument(work / args.main_pam, ignore, "",
+                           drop_sprites=drop_sprites, drop_images=drop_images)
     slices = load_slice_map(resources_path, args.group_id, args.atlas_id, args.atlas_png, work)
     images = list(main_doc.images)
     aux_docs: list[tuple[PamDocument, str, str]] = []
@@ -868,7 +1030,9 @@ def main(argv: list[str] | None = None) -> int:
         path = work / pam_name
         if path.is_file():
             prefix = re.sub(r"[^A-Za-z0-9_]", "_", Path(reanim_name).stem) + "_"
-            aux_docs.append((PamDocument(path, ignore, prefix), pam_name, reanim_name))
+            aux_docs.append((PamDocument(path, ignore, prefix,
+                                         drop_sprites=drop_sprites, drop_images=drop_images),
+                             pam_name, reanim_name))
             images.extend(aux_docs[-1][0].images)
 
     print("[1/5] Splitting atlas ...")
@@ -947,15 +1111,31 @@ def main(argv: list[str] | None = None) -> int:
     extra_offsets: list[tuple[str, str, int, int]] = []  # (label, track, start, end)
     total_frames = main_total + sum(action.frame_count for _, _, action in extras)
     main_columns: dict[str, list[Leaf | None]] = {}
-    build_columns(main_doc, idle, main_columns, total_frames, 0, args.idle_track + "_")
-    build_columns(main_doc, attack, main_columns, total_frames,
-                  idle.frame_count, args.attack_track + "_")
+    pool_stats: dict[str, Any] | None = None
     cursor = main_total
     for pam_label, reanim_track, action in extras:
-        build_columns(main_doc, action, main_columns, total_frames,
-                      cursor, reanim_track + "_")
         extra_offsets.append((pam_label, reanim_track, cursor, cursor + action.frame_count))
         cursor += action.frame_count
+    if args.pool_tracks:
+        action_specs = [
+            (args.idle_track, idle, 0),
+            (args.attack_track, attack, idle.frame_count),
+        ] + [
+            (reanim_track, action, start)
+            for (_, reanim_track, action), (_, _, start, _) in zip(extras, extra_offsets)
+        ]
+        main_columns, pool_stats = build_pooled_columns(
+            main_doc, action_specs, total_frames, gap=1,
+        )
+        print(f"      [POOL] visual={pool_stats['visual_tracks']} + "
+              f"ctrl={pool_stats['control_tracks']} = {pool_stats['total_tracks']} tracks")
+    else:
+        build_columns(main_doc, idle, main_columns, total_frames, 0, args.idle_track + "_")
+        build_columns(main_doc, attack, main_columns, total_frames,
+                      idle.frame_count, args.attack_track + "_")
+        for (pam_label, reanim_track, action), (_, _, start, _) in zip(extras, extra_offsets):
+            build_columns(main_doc, action, main_columns, total_frames,
+                          start, reanim_track + "_")
     main_path = reanim_dir / args.main_reanim
     max_error = write_reanim(main_path, main_doc.fps, main_columns, parts, scale, anchor)
     main_reanim = read_reanim(main_path)
@@ -1083,6 +1263,8 @@ def main(argv: list[str] | None = None) -> int:
         "reanim_files": [str(path) for _, path in reanim_entries],
         "preview_files": [str(p) for p in produced_previews] + [str(seed)],
     }
+    if pool_stats is not None:
+        report["pool_stats"] = pool_stats
     if extra_reports:
         report["extra_actions"] = extra_reports
         report["extra_total_frames"] = total_frames

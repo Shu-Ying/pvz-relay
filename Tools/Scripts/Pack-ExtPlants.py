@@ -83,6 +83,47 @@ def stage_wave(source, folder, name):
     print(f"{name}: {frames} frames, {rate} Hz")
 
 
+def validate_action_tracks(root, name, actions):
+    total = sum(length for _, length in actions)
+    if len(set(label for label, _ in actions)) != len(actions):
+        raise ValueError("Duplicate action")
+    tracks = root.findall("track")
+    if any(len(t.findall("t")) != total for t in tracks):
+        raise ValueError(f"{name}: expected {total} frames")
+    exact_counts = {}
+    by_name = {}
+    for t in tracks:
+        tname = t.findtext("name", "")
+        exact_counts[tname] = exact_counts.get(tname, 0) + 1
+        by_name[tname] = t
+    existing_exact = set()
+    stop = 0
+    for label, length in actions:
+        start, stop = stop, stop + length
+        if length <= 0:
+            raise ValueError(f"Missing action {label}")
+        has_exact = label in by_name
+        has_prefixed = any(t.findtext("name", "").startswith(label + "_") for t in tracks)
+        if not (has_exact or has_prefixed):
+            raise ValueError(f"Missing action {label}")
+        if has_exact:
+            if exact_counts[label] != 1:
+                raise ValueError(f"{name}: duplicate control track {label}")
+            cur_f = 0.0
+            for i, frame in enumerate(by_name[label].findall("t")):
+                f_node = frame.find("f")
+                if f_node is not None and f_node.text is not None:
+                    cur_f = float(f_node.text)
+                expected_visible = start <= i < stop
+                if (cur_f >= 0.0) != expected_visible:
+                    raise ValueError(
+                        f"{name}: control track {label} mismatch at frame {i} "
+                        f"(f={cur_f}, expected {'visible' if expected_visible else 'hidden'})"
+                    )
+            existing_exact.add(label)
+    return existing_exact
+
+
 def stage(source, folder, names, idle, attack, scale, extra_actions=()):
     folder.mkdir(parents=True)
     for image in (source / "parts_2x").glob("*.png"):
@@ -114,15 +155,11 @@ def stage(source, folder, names, idle, attack, scale, extra_actions=()):
         if name == names[0]:
             actions = [("anim_idle", idle), ("anim_shooting", attack), *extra_actions]
             total = sum(length for _, length in actions)
-            if len(set(label for label, _ in actions)) != len(actions):
-                raise ValueError("Duplicate action")
-            for label, length in actions:
-                if length <= 0 or not any(t.findtext("name", "").startswith(label + "_") for t in root.findall("track")):
-                    raise ValueError(f"Missing action {label}")
-            if any(len(t.findall("t")) != total for t in root.findall("track")):
-                raise ValueError(f"{name}: expected {total} frames")
+            existing_exact = validate_action_tracks(root, name, actions)
             # The converter uses a foot pivot. Map it into a logical 80px cell.
             for t in root.findall("track"):
+                if t.findtext("name", "") in existing_exact:
+                    continue
                 for frame in t.findall("t"):
                     for key, offset in (("x", 40), ("y", 76), ("sx", 0), ("sy", 0)):
                         field = frame.find(key)
@@ -131,6 +168,8 @@ def stage(source, folder, names, idle, attack, scale, extra_actions=()):
             stop = 0
             for label, length in actions:
                 start, stop = stop, stop + length
+                if label in existing_exact:
+                    continue
                 track = ET.SubElement(root, "track")
                 ET.SubElement(track, "name").text = label
                 for i in range(total):
