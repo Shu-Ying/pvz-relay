@@ -215,7 +215,7 @@
   - `CustomSpriteEntry::flags`：`bits 0..2` 为 `SpriteBossPose / SpriteGround / SpriteAbsoluteFrame`，`bits 3..5` 编码行桶 `0..5` 或 `6 (Top)`，`bit 6` 为 `SpriteRowSorted`，`bit 7` 为 `SpriteHideImp`；
   - `asset_hash`：`0..NUM_REANIMS-1` 为原生骨骼，`0x00010000 + MagnetItemType` 为磁力菇/吸金磁吸附贴图，`0x00020000` 为 1P 玉米炮瞄准准星（`IMAGE_COBCANNON_TARGET`）。
 
-现行生效版本以文首总表为准（公网主协议 `47`、LAN 握手 `"49"`、战斗默认 `RelaySync v2`、合作开场 `10`、合作控制 `1`）。历史普通观战快照载荷 `v37`（原随公网 `40` / LAN `42` 演进，现仅用于 `-legacy-sync-v1` 回退）要求同版本；独立观战与队友互看共用完整帧，旧合作战斗帧版本 `9` 已在战斗期由 `RelaySync v2` 替代。
+现行生效版本以文首总表为准（公网主协议 `48`、LAN 握手 `"50"`、战斗默认 `RelaySync v2`、合作开场 `10`、合作控制 `1`）。历史普通观战快照载荷 `v37`（原随公网 `40` / LAN `42` 演进，现仅用于 `-legacy-sync-v1` 回退）要求同版本；独立观战与队友互看共用完整帧，旧合作战斗帧版本 `9` 已在战斗期由 `RelaySync v2` 替代。
 
 - 原帧以 `0x25` 开始，含版本字节最多 32768 B。仅当压缩流加 4 B 严格小于原帧时使用 `0xA5 | codec_id:u8=1 | raw_len:u16 LE | zlib流`，压缩级别为 Z_BEST_SPEED。解压长度必须等于声明值，内部仍含原帧版本。
 - 固定头音频计数后依次追加小端 `frame_seq:u32` 与 `capture_ms:u32`，分别为从 1 开始的产出序号和采集端单调毫秒低 32 位。LAN 在同一订阅中并行重组最新序号及前一序号，完成后淘汰已交付及更早的分片。
@@ -411,16 +411,16 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 
 ## 银/金向日葵联机独立终伤加成（历史演进：自公网 v43 / LAN `"45"` 引入，现行公网 `48` / LAN `"50"`）
 
-- **历史版本号演进**：该特性引入时公网主协议升至 `43`、局域网房间握手 `ROOM_HANDSHAKE_VERSION` 升至 `"45"`（现行生效版本为公网 `47` / LAN `"49"`），不做跨版本兼容。
+- **历史版本号演进**：该特性引入时公网主协议升至 `43`、局域网房间握手 `ROOM_HANDSHAKE_VERSION` 升至 `"45"`（现行生效版本为公网 `48` / LAN `"50"`），不做跨版本兼容。
 - **上行上报**：
   - 公网 `Request::Create` 与 `Request::Join`（含 `watch: true` 观战）新增 `sunflower_trophy: u8`（`0` = 无、`1` = 银向日葵、`2` = 金向日葵，超范围返回 `INVALID`）；
   - 局域网 `HOST`、`JOIN`、`WATCH` 握手末尾（`ext=` 之前）同步携带 `sunflower_trophy`；观战席成员入房即记录该值，不贡献光环，在通过 `WATCH_PLAY` 或 `COOP_INVITE`/`COOP_ACCEPT` 转为参战席/2P 合作搭档时自动继承。
 - **下行同步**：`SYNC` 的 `MEMBER` 行在 `SEAT_MODIFIERS` 之前新增 `TROPHY <0..2>`；`COOP_SEAT` 行在 `<name_hex>` 之后（公网 `<avatar_token> <avatar_rev>` 之前）同样使用显式标签 `TROPHY <0..2>`（空合作槽或 2P 离场写 `TROPHY 0`）。换座、2P 合席/离席、重连与云存档读档续打均按最新成员列表实时重算。
 - **客户端结算口径**：每主战席取 1P 与在席未离场 2P 中的最高奖杯档位计 1 份，观战席不计；本席独立终伤倍率 `1 + (selfPercent + ΣteammatePercent) / 100` 挂载于植物伤害独立后置乘区（默认银 `+3%/+1%`、金 `+5%/+2%`，由 `game_config.json` 的 `sunflower_trophy_bonus` 热更控制），保持 `std::lround` 取整，单机与测试关默认隔离。
 
-## 提线傀儡师（Puppeteer）巡回首领协议（公网 v47 / LAN `"49"`）
+## 提线傀儡师（Puppeteer）巡回首领协议（历史演进：自公网 v47 / LAN `"49"` 引入，现行公网 `48` / LAN `"50"`）
 
-- **版本号演进**：公网主协议由 `46` 升至 `47`，局域网房间握手 `ROOM_HANDSHAKE_VERSION` 由 `"48"` 升至 `"49"`，双端须保持一致。
+- **版本号演进**：公网主协议由 `46` 升至 `47`，局域网房间握手 `ROOM_HANDSHAKE_VERSION` 由 `"48"` 升至 `"49"`（现行生效版本为公网 `48` / LAN `"50"`），双端须保持一致。
 - **派发资格与全水池契约**：仅在竞速模式（`GameMode::Race`）、非僵王终关、**非全水池变体（`full_pool` 强制跳过）** 且配置 `boss_puppeteer.enabled == true` 时为该关初始化提线傀儡师；计分模式、僵王关、全水池关及默认关闭状态下不派发且不下发 `PUPPETEER` 行。
 - **配置唯一真相（`game_config.json` -> `boss_puppeteer`）**：统一配置 `enabled`（默认 `false`）、`bossHp`（默认 `13500`，范围 `1000..=500000`）、`puppetHp`（默认 `2700`，范围 `100..=100000`）、`visitDurationTicks`（默认 `3000`，范围 `500..=12000`）、`exposedWindowTicks`（默认 `800`，范围 `100..=3000`）、`summonIntervalTicks`（默认 `700`，范围 `100..=3000`），双端按同一区间校验与读取。
 - **下行同步（`SYNC`）**：在参战席、2P 合作搭档与观战席的 `SYNC` 快照中（`STAGE`/`BOSS` 之后）下发：
