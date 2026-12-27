@@ -1014,7 +1014,12 @@ fn ext_maps_cloud_save_optional_slots_and_legacy_checkpoint_compat() {
         .collect();
     cp_themed.validate(&cfg).unwrap();
     let mut r_themed = restore(&cp_themed, now);
+    // Historical stage 1 Egypt must survive even when new runs exclude it.
+    r_themed.game_config = std::sync::Arc::new(
+        GameConfig::parse(include_bytes!("../game_config.json")).unwrap(),
+    );
     r_themed.start_resumed_run(now).unwrap();
+    assert_eq!(r_themed.run.as_ref().unwrap().stages[0].map_theme, MapTheme::AncientEgypt);
     let restored_stages = &r_themed.run.as_ref().unwrap().stages;
     for (st, &expected_theme) in restored_stages.iter().zip(&cp_themed.stage_map_themes) {
         assert_eq!(st.map_theme as u8, expected_theme);

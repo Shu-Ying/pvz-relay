@@ -501,10 +501,15 @@ pub const EXTREME_STAGES: &[StageConfig] = &[
 
 pub const MAP_THEME_CLASSIC_BASE_WEIGHT: u64 = 100;
 
-pub fn roll_stage_map_theme(
+pub(crate) enum ThemeDraw<'a> {
+    Race { difficulty: Difficulty, used: &'a [u32; 256] },
+    Score,
+}
+
+pub(crate) fn roll_stage_map_theme(
     map: StageMap,
     stage_index: usize,
-    is_score_mode: bool,
+    draw: ThemeDraw<'_>,
     config: &GameConfig,
     shared_extensions: &[u64],
     wave_seed: u64,
@@ -512,6 +517,7 @@ pub fn roll_stage_map_theme(
     if !matches!(map, StageMap::Day | StageMap::Night) {
         return MapTheme::Classic;
     }
+    let stage_number = stage_index as u32 + 1;
     let mut candidates: Vec<(MapTheme, u64)> = Vec::new();
     let mut total_weight = MAP_THEME_CLASSIC_BASE_WEIGHT;
     for entry in config.map_themes() {
@@ -525,7 +531,27 @@ pub fn roll_stage_map_theme(
         if !has_extension_slot(shared_extensions, entry.ext_slot) {
             continue;
         }
-        let w = u64::from(if is_score_mode { entry.score_weight } else { entry.race_weight });
+        let gates = &entry.gates;
+        let w = u64::from(match draw {
+            ThemeDraw::Score => {
+                if !gates.score_allowed_stages.contains(&stage_number) {
+                    continue;
+                }
+                entry.score_weight
+            }
+            ThemeDraw::Race { difficulty, used } => {
+                if stage_number < gates.race_min_stage
+                    || gates.race_max_stage.is_some_and(|max| stage_number > max)
+                    || gates.race_allowed_difficulties.as_ref().is_some_and(|names| {
+                        !names.iter().any(|name| name == difficulty.config_key())
+                    })
+                    || used[entry.theme_id as usize] >= gates.race_max_per_run
+                {
+                    continue;
+                }
+                entry.race_weight
+            }
+        });
         if w == 0 {
             continue;
         }
@@ -535,7 +561,7 @@ pub fn roll_stage_map_theme(
     if candidates.is_empty() {
         return MapTheme::Classic;
     }
-    let mode_salt = if is_score_mode { 0x5343_4f52_4500_0000u64 } else { 0u64 };
+    let mode_salt = if matches!(draw, ThemeDraw::Score) { 0x5343_4f52_4500_0000u64 } else { 0u64 };
     let mut state = wave_seed
         ^ 0x4d41_5054_4845_4d45u64
         ^ mode_salt
@@ -561,20 +587,25 @@ pub fn roll_stage_map_theme(
 
 pub(crate) fn assign_stage_map_themes(
     stages: &mut [StageConfig],
-    is_score_mode: bool,
+    difficulty: Difficulty,
     config: &GameConfig,
     shared_extensions: &[u64],
     wave_seed: u64,
 ) {
+    // Validated theme IDs are unique u8 values. Count draws before mutator overrides.
+    let mut used = [0u32; 256];
     for (index, stage) in stages.iter_mut().enumerate() {
         stage.map_theme = roll_stage_map_theme(
             stage.map,
             index,
-            is_score_mode,
+            ThemeDraw::Race { difficulty, used: &used },
             config,
             shared_extensions,
             wave_seed,
         );
+        if stage.map_theme != MapTheme::Classic {
+            used[stage.map_theme as usize] += 1;
+        }
     }
 }
 
@@ -1285,6 +1316,62 @@ pub fn roll_yeti_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn egypt_config(overrides: serde_json::Value) -> GameConfig {
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!("../game_config.json")).unwrap();
+        let theme = &mut doc["mapThemes"][0];
+        theme["raceWeight"] = 1_000_000.into();
+        theme.as_object_mut().unwrap().extend(overrides.as_object().unwrap().clone());
+        GameConfig::parse(doc.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn egypt_first_stage_and_difficulty_gates() {
+        use Difficulty::*;
+        let cfg = egypt_config(serde_json::json!({}));
+        for difficulty in [Fast, Normal, Hard, Extreme] {
+            let mut stages = build_configured_run_stages(difficulty, &cfg);
+            let mut seen = false;
+            for seed in 0..1024 {
+                assign_stage_map_themes(&mut stages, difficulty, &cfg, &[1; 34], seed);
+                for (i, stage) in stages.iter().enumerate() {
+                    if i == 1 && matches!(difficulty, Hard | Extreme) {
+                        seen |= stage.map_theme == MapTheme::AncientEgypt;
+                    } else {
+                        assert_eq!(stage.map_theme, MapTheme::Classic);
+                    }
+                }
+            }
+            assert_eq!(seen, matches!(difficulty, Hard | Extreme));
+        }
+    }
+
+    #[test]
+    fn egypt_race_cap_and_inclusive_bounds() {
+        use serde_json::json;
+        let hits = |overrides| {
+            let cfg = egypt_config(overrides);
+            let mut stages = [HARD_STAGES[0]; 4];
+            let mut seen = [false; 4];
+            for seed in 0..512 {
+                assign_stage_map_themes(&mut stages, Difficulty::Hard, &cfg, &[1; 34], seed);
+                let mut total = 0;
+                for (i, stage) in stages.iter().enumerate() {
+                    if stage.map_theme == MapTheme::AncientEgypt {
+                        seen[i] = true;
+                        total += 1;
+                    }
+                }
+                assert!(total <= cfg.map_themes()[0].gates.race_max_per_run);
+            }
+            seen
+        };
+        assert!(hits(json!({"raceMaxPerRun":1}))[1]);
+        assert_eq!(hits(json!({"raceMaxPerRun":0})), [false; 4]);
+        assert_eq!(hits(json!({"raceAllowedDifficulties":[]})), [false; 4]);
+        assert_eq!(hits(json!({"raceMaxStage":3, "raceMaxPerRun":4})), [false, true, true, false]);
+        assert_eq!(hits(json!({"raceMaxStage":2, "raceMaxPerRun":4})), [false, true, false, false]);
+    }
 
     #[test]
     fn difficulty_budget_multipliers_match_spec() {

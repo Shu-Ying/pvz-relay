@@ -2577,7 +2577,7 @@ impl RoomState {
             (cfgs, plans)
         } else {
             let mut cfgs = build_configured_run_stages(difficulty, &self.game_config);
-            crate::stage::assign_stage_map_themes(&mut cfgs, false, &self.game_config, &shared_ext, opening_seed);
+            crate::stage::assign_stage_map_themes(&mut cfgs, difficulty, &self.game_config, &shared_ext, opening_seed);
             (cfgs, Vec::new())
         };
         self.swaps.clear();

@@ -2914,16 +2914,26 @@
       "themeId": 1,
       "baseMap": "day",
       "extSlot": 32,
-      "raceWeight": 35,
-      "scoreWeight": 35
+      "raceWeight": 110,
+      "scoreWeight": 120,
+      "raceMinStage": 2,
+      "raceMaxStage": null,
+      "raceAllowedDifficulties": ["hard", "extreme"],
+      "raceMaxPerRun": 1,
+      "scoreAllowedStages": [2, 3]
     },
     {
       "id": "dark_ages",
       "themeId": 2,
       "baseMap": "night",
       "extSlot": 33,
-      "raceWeight": 35,
-      "scoreWeight": 35
+      "raceWeight": 0,
+      "scoreWeight": 0,
+      "raceMinStage": 1,
+      "raceMaxStage": null,
+      "raceAllowedDifficulties": null,
+      "raceMaxPerRun": 1,
+      "scoreAllowedStages": [1, 2, 3]
     }
   ],
   "map_mechanics": {

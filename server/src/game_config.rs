@@ -152,6 +152,29 @@ pub struct MapThemeConfig {
     pub ext_slot: usize,
     pub race_weight: u32,
     pub score_weight: u32,
+    pub gates: MapThemeGates,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MapThemeGates {
+    pub race_min_stage: u32,
+    pub race_max_stage: Option<u32>,
+    pub race_allowed_difficulties: Option<Vec<String>>,
+    pub race_max_per_run: u32,
+    pub score_allowed_stages: Vec<u32>,
+}
+
+impl Default for MapThemeGates {
+    fn default() -> Self {
+        Self {
+            race_min_stage: 1,
+            race_max_stage: None,
+            race_allowed_difficulties: None,
+            race_max_per_run: 1,
+            score_allowed_stages: vec![1, 2, 3, 4],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -393,7 +416,36 @@ fn parse_map_themes(values: &Value) -> io::Result<Vec<MapThemeConfig>> {
             .filter(|&v| v <= 1_000_000)
             .ok_or_else(|| invalid("scoreWeight must be a non-negative integer"))?
             as u32;
+        let gates: MapThemeGates = serde::Deserialize::deserialize(item)
+            .map_err(|e| invalid(&format!("{id}: invalid stage gates: {e}")))?;
+        if gates.race_min_stage == 0 {
+            return Err(invalid("raceMinStage must be at least 1"));
+        }
+        if gates.race_max_stage.is_some_and(|max| max < gates.race_min_stage) {
+            return Err(invalid("raceMaxStage must be >= raceMinStage"));
+        }
+        if let Some(names) = &gates.race_allowed_difficulties {
+            let mut seen = std::collections::HashSet::new();
+            for name in names {
+                if !matches!(name.as_str(), "fast" | "normal" | "hard" | "extreme") {
+                    return Err(invalid("raceAllowedDifficulties accepts only fast, normal, hard, extreme"));
+                }
+                if !seen.insert(name) {
+                    return Err(invalid("raceAllowedDifficulties contains a duplicate"));
+                }
+            }
+        }
+        let mut seen = [false; 4];
+        for &stage in &gates.score_allowed_stages {
+            if !(1..=4).contains(&stage) {
+                return Err(invalid("scoreAllowedStages must contain integers in 1..=4"));
+            }
+            if std::mem::replace(&mut seen[stage as usize - 1], true) {
+                return Err(invalid("scoreAllowedStages contains a duplicate"));
+            }
+        }
         out.push(MapThemeConfig {
+            gates,
             id: id.to_owned(),
             theme_id,
             base_map,
@@ -1437,6 +1489,31 @@ fn solar_sage_defaults_and_progress() {
 }
 
 #[test]
+fn map_theme_gate_validation() {
+    use serde_json::json;
+    let entry = json!({
+        "id":"ancient_egypt", "themeId":1, "baseMap":"day", "extSlot":32,
+        "raceWeight":110, "scoreWeight":120, "raceMinStage":2,
+        "raceAllowedDifficulties":[], "scoreAllowedStages":[]
+    });
+    let parse = |v: &Value| GameConfig::parse(json!({"mapThemes":[v]}).to_string().as_bytes());
+    assert!(parse(&entry).is_ok());
+    for (key, bad) in [
+        ("raceMinStage", json!(0)), ("raceMaxStage", json!(1)),
+        ("raceAllowedDifficulties", json!(["easy"])),
+        ("raceAllowedDifficulties", json!(["hard", "hard"])),
+        ("scoreAllowedStages", json!([0])), ("scoreAllowedStages", json!([5])),
+        ("scoreAllowedStages", json!([3, 3])), ("raceWeight", json!(-1)),
+        ("scoreWeight", json!(-1)), ("raceMaxPerRun", json!(-1)),
+        ("scoreAllowedStages", Value::Null),
+    ] {
+        let mut invalid = entry.clone();
+        invalid[key] = bad;
+        assert!(parse(&invalid).is_err(), "{key} accepted {}", invalid[key]);
+    }
+}
+
+#[test]
 fn map_themes_config_matches_shipped_example_and_validation() {
     let raw_shipped = include_bytes!("../game_config.json");
     let raw_example = include_bytes!("../game_config.example.json");
@@ -1449,14 +1526,14 @@ fn map_themes_config_matches_shipped_example_and_validation() {
     assert_eq!(themes[0].theme_id, 1);
     assert_eq!(themes[0].base_map, crate::stage::StageMap::Day);
     assert_eq!(themes[0].ext_slot, 32);
-    assert_eq!(themes[0].race_weight, 35);
-    assert_eq!(themes[0].score_weight, 35);
+    assert_eq!(themes[0].race_weight, 110);
+    assert_eq!(themes[0].score_weight, 120);
     assert_eq!(themes[1].id, "dark_ages");
     assert_eq!(themes[1].theme_id, 2);
     assert_eq!(themes[1].base_map, crate::stage::StageMap::Night);
     assert_eq!(themes[1].ext_slot, 33);
-    assert_eq!(themes[1].race_weight, 35);
-    assert_eq!(themes[1].score_weight, 35);
+    assert_eq!(themes[1].race_weight, 0);
+    assert_eq!(themes[1].score_weight, 0);
 
     // Omitting mapThemes is valid (defaults to empty).
     let empty = GameConfig::parse(b"{}").unwrap();
@@ -1468,6 +1545,21 @@ fn map_themes_config_matches_shipped_example_and_validation() {
     )
     .unwrap();
     assert_eq!(disabled.map_themes()[0].race_weight, 0);
+    let legacy = &disabled.map_themes()[0].gates;
+    assert_eq!(legacy.race_min_stage, 1);
+    assert_eq!(legacy.race_max_stage, None);
+    assert_eq!(legacy.race_allowed_difficulties, None);
+    assert_eq!(legacy.race_max_per_run, 1);
+    assert_eq!(legacy.score_allowed_stages, [1, 2, 3, 4]);
+    assert_eq!(themes[0].gates.race_min_stage, 2);
+    assert_eq!(themes[0].gates.race_max_stage, None);
+    assert_eq!(themes[0].gates.race_max_per_run, 1);
+    assert_eq!(themes[0].gates.race_allowed_difficulties.as_ref().unwrap(), &["hard", "extreme"]);
+    assert_eq!(themes[0].gates.score_allowed_stages, [2, 3]);
+    assert_eq!(themes[1].gates, MapThemeGates {
+        score_allowed_stages: vec![1, 2, 3],
+        ..Default::default()
+    });
 
     // Invalid themeId == 0
     assert!(GameConfig::parse(

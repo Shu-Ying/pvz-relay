@@ -5848,7 +5848,7 @@ fn ext_maps_shared_extensions_roll_and_missing_fallback() {
         StageConfig { map: StageMap::Night, map_theme: MapTheme::Classic, flags: 2, base: 10.0, step: 1.0, zombie_pool: &[] },
         StageConfig { map: StageMap::Pool, map_theme: MapTheme::Classic, flags: 2, base: 10.0, step: 1.0, zombie_pool: &[] },
     ];
-    assign_stage_map_themes(&mut stages, false, &cfg, &both_maps, 12345);
+    assign_stage_map_themes(&mut stages, crate::stage::Difficulty::Normal, &cfg, &both_maps, 12345);
     assert_eq!(stages[0].map_theme, MapTheme::AncientEgypt);
     assert_eq!(stages[1].map_theme, MapTheme::DarkAges);
     assert_eq!(stages[2].map_theme, MapTheme::Classic);

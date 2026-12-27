@@ -510,7 +510,7 @@ pub fn assign_score_stage_themes(
         plan.map_theme = crate::stage::roll_stage_map_theme(
             plan.map,
             index,
-            true,
+            crate::stage::ThemeDraw::Score,
             config,
             shared_extensions,
             wave_seed,
@@ -1170,6 +1170,35 @@ pub fn normalized_rank_score(team_public: i64, seat_scores: &[i64], initial_seat
 mod tests {
     use super::*;
     use rand::SeedableRng;
+
+    #[test]
+    fn egypt_score_stage_allowlist() {
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!("../game_config.json")).unwrap();
+        doc["mapThemes"][0]["scoreWeight"] = 1_000_000.into();
+        let config = GameConfig::parse(doc.to_string().as_bytes()).unwrap();
+        doc["mapThemes"][0]["scoreAllowedStages"] = serde_json::json!([]);
+        let disabled = GameConfig::parse(doc.to_string().as_bytes()).unwrap();
+        let score = ScoreModeConfig::from_game_config(&config);
+        let mut seen_day = [false; 4];
+        let mut seen_egypt = [false; 4];
+        for seed in 0..4096 {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            let mut plans = build_score_stage_plans(&[], false, &score, &mut rng);
+            assign_score_stage_themes(&mut plans, &config, &[1; 34], seed);
+            for (i, plan) in plans.iter().enumerate() {
+                seen_day[i] |= plan.map == StageMap::Day;
+                if plan.map == StageMap::Day && matches!(i, 1 | 2) {
+                    seen_egypt[i] |= plan.map_theme == MapTheme::AncientEgypt;
+                } else {
+                    assert_eq!(plan.map_theme, MapTheme::Classic);
+                }
+            }
+            assign_score_stage_themes(&mut plans, &disabled, &[1; 34], seed);
+            assert!(plans.iter().all(|p| p.map_theme == MapTheme::Classic));
+        }
+        assert_eq!(seen_day, [true; 4]);
+        assert_eq!(seen_egypt, [false, true, true, false]);
+    }
 
     #[test]
     fn score_stage_waves_sum_to_exact_value_budget_zero_remainder_and_no_bungee() {
