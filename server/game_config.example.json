@@ -7,7 +7,6 @@
   },
   "plant_mechanics": {
     "umbrella_leaf": {
-      "acid_rain_damage_per_sec": 2.0,
       "basketball_damage": 5,
       "bungee_damage": 20,
       "gargantuar_throw_damage": 20,
@@ -2428,6 +2427,41 @@
       "waterways": null
     }
   },
+  "weather_system": {
+    "probabilities": {
+      "clear": 0.45,
+      "rain": 0.14,
+      "acid_rain": 0.11,
+      "light_snow": 0.12,
+      "heavy_snow": 0.08,
+      "fog": 0.1
+    },
+    "zombie_speed_modifier": {
+      "rain_percent": -5,
+      "acid_rain_percent": -5,
+      "light_snow_percent": -5,
+      "heavy_snow_percent": -7,
+      "ice_bonus_percent": 12
+    },
+    "card_drop": {
+      "rain_interval_ticks": 6000,
+      "acid_rain_interval_ticks": 4500
+    },
+    "acid_rain": {
+      "pulse_interval_ticks": 200,
+      "body_flat_damage": 2,
+      "body_percent_bp": 30,
+      "armor_damage": 16,
+      "poison_buildup_bp": 400,
+      "umbrella_damage_per_pulse": 1
+    },
+    "snow": {
+      "light_freeze_interval_ticks": 1200,
+      "heavy_freeze_interval_ticks": 600,
+      "freeze_buildup_percent": 15,
+      "unsupported_ice_damage_percent": 18
+    }
+  },
   "stage_mutators": {
     "portal": {
       "enabled": true,
@@ -2437,11 +2471,6 @@
     "protect-sunflower": {
       "enabled": true,
       "weight": 100,
-      "minStage": 1
-    },
-    "acid_rain": {
-      "enabled": true,
-      "weight": 50,
       "minStage": 1
     },
     "random_projectiles": {
@@ -2472,26 +2501,6 @@
       "weight": 100.0,
       "trackCol": 4,
       "lockLilyPadSlot4": true
-    },
-    "snow_skating": {
-      "enabled": true,
-      "weight": 100,
-      "minStage": 1,
-      "allowFog": false,
-      "intervals": {
-        "fast": {"minSeconds": 70, "maxSeconds": 75},
-        "normal": {"minSeconds": 67, "maxSeconds": 72},
-        "hard": {"minSeconds": 63, "maxSeconds": 68},
-        "extreme": {"minSeconds": 60, "maxSeconds": 65}
-      },
-      "durationSeconds": 5,
-      "moveSlowPercent": 15,
-      "iceMoveBonusPercent": 35,
-      "zombieIceBuildupPercent": 20,
-      "bobsledWeightMultiplier": 4,
-      "slideColumns": 3,
-      "unsupportedIceDamagePercent": 18,
-      "destroyHostTopPlants": false
     },
     "full_pool": {
       "enabled": true,
@@ -2764,7 +2773,7 @@
     "mutatorHijack": {
       "enabled": true,
       "durationSec": 20.0,
-      "pool": ["lightning_night", "blind_box", "acid_rain"]
+      "pool": ["lightning_night", "blind_box"]
     }
   },
   "hex_corruption": {

@@ -188,7 +188,8 @@ fn snow_stack_routes_to_next_seat_and_deduplicates_retries() {
     room.advance_to_next_stage(now);
     room.phase = super::Phase::Playing;
     let run = room.run.as_mut().unwrap();
-    assert_eq!(run.mutators.active_mutator_id(), Some(crate::stage::SNOW_SKATING));
+    assert_ne!(run.mutators.active_mutator_id(), Some(crate::stage::SNOW_SKATING));
+    run.mutators.active_mutator_id = Some(crate::stage::SNOW_SKATING.into()); // legacy transport fixture
     run.lightning_seq = 1;
     run.snow_ticks = 1;
     run.last_lightning_tick = Some(now);
@@ -284,6 +285,7 @@ fn final_snow_handoff_rechecks_recorded_clears_without_another_client_report() {
         room.advance_to_next_stage(now);
         room.phase = super::Phase::Playing;
         let run = room.run.as_mut().unwrap();
+        run.mutators.active_mutator_id = Some(crate::stage::SNOW_SKATING.into()); // legacy transport fixture
         run.lightning_seq = 1;
         run.snow_ticks = 1;
         run.last_lightning_tick = Some(now);
@@ -321,8 +323,10 @@ fn stage_mutator_is_selected_once_and_reused_by_sync() {
     mutators.mutator_miss_streak = 9;
     room.advance_to_next_stage(now);
 
+    let weather = (room.run.as_ref().unwrap().weather as u8).to_string();
     for token in [1, 2, 1] {
         let reply = command(&mut room, token, "SYNC", now);
+        assert!(reply.lines().any(|l| l.starts_with("STAGE ") && l.split_whitespace().nth(21)==Some(weather.as_str())));
         assert!(
             reply.lines().any(|line| line.starts_with("STAGE ") && line.split_whitespace().nth(14) == Some("portal"))
         );
@@ -1159,7 +1163,11 @@ fn room_service_syncs_avatar_changes_for_each_member_and_preserves_them_on_resum
 #[test]
 fn seat_modifiers_follow_occupied_order_and_match_the_opening_wave_table() {
     let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
-    room.game_config = crate::game_config::GameConfig::parse(br#"{"waves":{"stages":{"fast":{"1":{"zombiePool":[0]}}}}}"#).unwrap().into();
+    // Snow uses its own spawn pool. Keep the unit-cost fixture deterministic.
+    room.game_config = crate::game_config::GameConfig::parse(br#"{
+        "weather_system":{"probabilities":{"clear":1,"rain":0,"acid_rain":0,"light_snow":0,"heavy_snow":0,"fog":0}},
+        "waves":{"stages":{"fast":{"1":{"zombiePool":[0]}}}}
+    }"#).unwrap().into();
     room.stage_mutator_registry.clear();
     let gradients = ["1 1 0 0", "1.2 1.15 75 0", "1.5 1.35 125 0.08", "2 1.6 200 0.15"];
     let synced = |room: &mut RoomState, seats: &[usize]| {
@@ -3205,7 +3213,7 @@ fn cloud_resume_config_locks_capacity_and_difficulty_but_allows_name_password_an
 
 #[test]
 fn observer_chat_tracks_roles_and_syncs_all_connections() {
-    assert_eq!(ROOM_HANDSHAKE_VERSION, "50");
+    assert_eq!(ROOM_HANDSHAKE_VERSION, "51");
     let (mut state, now) = room(&["2", "1", "27015", "1", "4e", "-"]);
     watch_room(&mut state, 3, "p2-key", "p2-id", "-", now).unwrap();
     watch_room(&mut state, 4, "obs-key", "obs-id", "-", now).unwrap();

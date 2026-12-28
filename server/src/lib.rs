@@ -20,6 +20,7 @@ pub mod spectate_wire;
 #[cfg(feature = "online-server")]
 mod stats;
 pub mod stage;
+pub mod weather;
 pub mod stage_mutator;
 pub mod sync_v2;
 pub mod sync_v2_cache;

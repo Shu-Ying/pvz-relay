@@ -93,6 +93,8 @@ pub(crate) struct RunCheckpoint {
     yeti_spawned: u8,
     yeti_event: Option<SavedYetiEvent>,
     stage_participants: usize,
+    #[serde(default)]
+    weather: crate::weather::Weather,
     #[serde(flatten)]
     mutators: StageMutators,
     active_enemy_hexes: Vec<String>,
@@ -495,7 +497,7 @@ impl RoomState {
         settings.capacity = cp.capacity;
         settings.difficulty = cp.difficulty;
         let mut room = Self::with_game_config(id, settings, now, config);
-        let known = |key: &str| room.stage_mutator_registry.iter().any(|e| e.id == key);
+        let known = |key: &str| crate::weather::retired(key) || room.stage_mutator_registry.iter().any(|e| e.id == key);
         if cp.mutators.remaining_weights.keys().any(|key| !known(key))
             || cp
                 .mutators
@@ -859,6 +861,7 @@ impl RoomState {
                 target_seat: e.target_seat,
             }),
             stage_participants: r.stage_participants,
+            weather: r.weather,
             mutators: r.mutators.clone(),
             team_pact_stats:r.team_pact_stats.iter().filter(|e|crate::hex_corruption::prismatic_bit(&e.id).is_none()).cloned().collect(),
             team_pact_mask:r.team_pact_stats.iter().filter_map(|e|crate::hex_corruption::prismatic_bit(&e.id)).fold(0,|m,b|m|(1<<b)),
@@ -932,6 +935,19 @@ impl RoomState {
             target_seat: v.target_seat,
         });
         run.mutators = cp.mutators.clone();
+        run.mutators.remaining_weights.retain(|id,_| !crate::weather::retired(id));
+        use crate::weather::Weather;
+        run.weather = match run.mutators.active_mutator_id() {
+            Some("acid_rain") => Weather::AcidRain,
+            Some(SNOW_SKATING) => Weather::HeavySnow,
+            _ => cp.weather,
+        };
+        if run.mutators.active_mutator_id().is_some_and(crate::weather::retired) {
+            run.mutators.active_mutator_id = None;
+        }
+        if !run.weather.allowed(run.current_stage().map_theme, run.mutators.active_mutator_id()==Some(LIGHTNING_NIGHT)) {
+            run.weather=Weather::Clear;
+        }
         run.team_pact_stats=cp.team_pact_stats.clone();
         for (bit,id) in crate::hex_corruption::PRISMATIC_AFFIXES.iter().enumerate(){
             if cp.team_pact_mask&(1<<bit)!=0 {run.team_pact_stats.push(crate::hex_corruption::PersonalCorruptionEntry{id:id.to_string(),tier:3});}

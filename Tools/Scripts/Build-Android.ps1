@@ -131,7 +131,7 @@ try {
     }
     foreach ($name in @('main_menu_relay_grave', 'draft_panel_frame', 'draft_stat_panel_ally', 'draft_stat_panel_zombie', 'plant_card_bg', 'hex_card_silver',
             'hex_card_gold', 'hex_card_prismatic', 'hex_card_amplified', 'hex_card_pact', 'hex_pollution_tray',
-            'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle',
+            'ui_weather_hud_icons', 'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle',
             'hud_tomb_dock', 'hud_stage_clear_tomb', 'hud_tomb_tab', 'hud_tomb_capsule', 'hud_tomb_crest', 'hud_tomb_panel', 'hud_rush_medallion',
             'plant_detail_panel', 'plant_info_badge')) {
         $ui = $package.GetEntry("assets/ui/$name.png")
@@ -139,7 +139,7 @@ try {
             throw "The Android APK is missing UI asset: assets/ui/$name.png"
         }
     }
-    foreach ($name in @('vfx_aurora_ribbon', 'vfx_lilypad_ripple_arc', 'vfx_rain_splash_ripple_sheet', 'vfx_snowflakes_sheet_3x3')) {
+    foreach ($name in @('vfx_aurora_ribbon', 'vfx_lilypad_ripple_arc', 'vfx_rain_splash_ripple_sheet', 'vfx_snowflakes_sheet_3x3', 'vfx_umbrella_dome_shield', 'vfx_weather_frost')) {
         $vfx = $package.GetEntry("assets/vfx/$name.png")
         if ($null -eq $vfx -or $vfx.Length -eq 0) {
             throw "The Android APK is missing VFX asset: assets/vfx/$name.png"

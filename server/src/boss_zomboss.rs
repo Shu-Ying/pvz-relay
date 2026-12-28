@@ -337,14 +337,14 @@ impl BossConfig {
                 arr.iter()
                     .filter_map(|v| {
                         v.as_str()
-                            .filter(|s| crate::stage_mutator::valid_id(s))
+                            .filter(|s| crate::stage_mutator::valid_id(s) && !crate::weather::retired(s))
                             .map(str::to_string)
                     })
                     .collect()
             })
             .unwrap_or_default();
         if hijack_pool.is_empty() {
-            hijack_pool = vec!["lightning_night".into(), "blind_box".into(), "acid_rain".into()];
+            hijack_pool = vec!["lightning_night".into(), "blind_box".into()];
         }
         let bg_p1 = (config.float(
             &["boss_zomboss", "backgroundSpawner", "phases", "1", "intervalSec"],

@@ -443,7 +443,7 @@ fn mutator_allowed_on_map(id: &str, map: StageMap, snow_allow_fog: bool) -> bool
 }
 
 /// Pre-roll 4 distinct standard terrains from 5 maps.
-/// When `cfg.allow_stage_mutators == false` (default), all 12 stage mutators are skipped cleanly.
+/// When `cfg.allow_stage_mutators == false` (default), all 10 stage mutators are skipped cleanly.
 pub fn build_score_stage_plans(
     registry: &[StageMutatorEntry],
     snow_allow_fog: bool,
@@ -473,6 +473,7 @@ pub fn build_score_stage_plans(
             .filter(|entry| {
                 entry.enabled
                     && entry.base_weight > 0.0
+                    && !crate::weather::retired(&entry.id)
                     && !cfg.is_mutator_excluded(&entry.id)
                     && !used_mutators.contains(entry.id.as_str())
                     && (index != 0 || entry.id != WATERWAY_TRACKS)
@@ -555,7 +556,7 @@ pub fn build_score_candidates(
 ) -> Vec<(ZombieSpawn, u32)> {
     let full_pool = mutator_id == Some(FULL_POOL);
     let waterway = mutator_id == Some(WATERWAY_TRACKS);
-    let snow = mutator_id == Some(SNOW_SKATING);
+    let snow = matches!(mutator_id, Some(SNOW_SKATING | "frozen_pool"));
     let is_water_map = map.is_six_row() || waterway;
     let is_mixed_water = is_water_map || full_pool;
 

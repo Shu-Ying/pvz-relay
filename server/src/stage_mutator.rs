@@ -96,6 +96,7 @@ impl StageMutators {
 
         let candidates: Vec<_> = registry
             .iter()
+            .filter(|entry| !crate::weather::retired(&entry.id))
             .filter(|entry| entry.enabled && (entry.min_stage..=entry.max_stage).contains(&stage))
             .filter(|entry| entry.id != GIANT_TOSS_ARENA || stage >= GIANT_TOSS_ARENA_MIN_STAGE)
             .filter(|entry| entry.id != COLUMN_LIKE_YOU_SEE_EM || stage >= COLUMN_LIKE_YOU_SEE_EM_MIN_STAGE)

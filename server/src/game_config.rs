@@ -578,6 +578,7 @@ impl GameConfig {
             }
         }
         validate_solar_sage(&values)?;
+        crate::weather::validate(&values)?;
         // Compact the document once so formatting changes do not affect its identity.
         let json = serde_json::to_vec(&values)?;
         if json.len() > MAX_BYTES {
@@ -651,7 +652,7 @@ impl GameConfig {
             }));
             static EXPLORER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(450));
             static UMBRELLA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
-                "acid_rain_damage_per_sec": 2.0, "basketball_damage": 5,
+                "basketball_damage": 5,
                 "bungee_damage": 20, "gargantuar_throw_damage": 20, "torch_damage": 10
             }));
             static FIRE_GAUGE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(25));
@@ -1130,7 +1131,6 @@ fn umbrella_and_reflection_defaults_match_shipped_config() {
     let empty = GameConfig::parse(b"{}").unwrap();
     let shipped = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
     for (key, expected) in [
-        ("acid_rain_damage_per_sec", Value::from(2.0)),
         ("basketball_damage", Value::from(5)),
         ("bungee_damage", Value::from(20)),
         ("gargantuar_throw_damage", Value::from(20)),
