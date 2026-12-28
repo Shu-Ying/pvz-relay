@@ -169,7 +169,7 @@ $requiredUiAssets = @(
     'hex_card_amplified.png',
     'hex_card_pact.png',
     'hex_pollution_tray.png',
-    'btn_refresh_normal.png',
+    'ui_weather_hud_icons.png', 'btn_refresh_normal.png',
     'btn_refresh_amplified.png',
     'btn_refresh_pact.png',
     'hud_stage_clear_tomb.png', 'hud_tomb_tab.png',
@@ -203,7 +203,7 @@ $requiredVfxAssets = @(
     'vfx_aurora_ribbon.png',
     'vfx_lilypad_ripple_arc.png',
     'vfx_rain_splash_ripple_sheet.png',
-    'vfx_snowflakes_sheet_3x3.png'
+    'vfx_snowflakes_sheet_3x3.png', 'vfx_umbrella_dome_shield.png', 'vfx_weather_frost.png'
 )
 foreach ($name in $requiredVfxAssets) {
     $src = Join-Path $vfxSrcDir $name

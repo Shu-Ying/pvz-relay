@@ -2827,6 +2827,29 @@ fn batch_c_cross_language_golden_vector() {
 }
 
 #[test]
+fn weather_cross_language_golden_vector() {
+    let payload = SyncFramePayloadV2 {
+        env_hud: Some(EnvHudSection {
+            terrain: Some(EnvTerrainData {
+                bg_type: 2,
+                weather_kind: WEATHER_SNOW | WEATHER_SNOW_DETAILS,
+                snow_frozen_pool: 1,
+                snow_phase: 0x1234,
+                snow_fade: 30,
+                snow_slide_columns: (crate::weather::Weather::HeavySnow as u16) << 9,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let wire = encode_single_frame_raw(true, 0, 1, 7, 15, 0, 500, &payload).unwrap();
+    let hex: String = wire.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, "525312100d000700010000000f00000000000000f40100000400024100000134121e000008");
+    assert_eq!(decode_single_frame(&wire).unwrap().1, payload);
+}
+
+#[test]
 fn map_theme_cross_language_golden_vector() {
     // Must stay byte-for-byte identical to C++ MapThemeCrossLanguageGoldenVectorTest.
     let payload = SyncFramePayloadV2 {

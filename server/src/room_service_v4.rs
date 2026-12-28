@@ -1395,7 +1395,7 @@ impl RoomState {
                     self.lightning_night.flash_ms,
                     self.lightning_night.local_flash_ms,
                     if run.snow_ticks != 0 { run.lightning_remaining.as_millis().div_ceil(10) } else { 0 },
-                    run.snow_columns,
+                    if run.mutators.active_mutator_id() == Some(super::SNOW_SKATING) { run.snow_columns } else { run.weather as _ },
                     stage.map_theme as u8,
                 )
                 .expect("string writer");
@@ -1570,7 +1570,7 @@ impl RoomState {
                 self.lightning_night.flash_ms,
                 self.lightning_night.local_flash_ms,
                 if run.snow_ticks != 0 { run.lightning_remaining.as_millis().div_ceil(10) } else { 0 },
-                run.snow_columns,
+                if run.mutators.active_mutator_id() == Some(super::SNOW_SKATING) { run.snow_columns } else { run.weather as _ },
                 stage.map_theme as u8,
             )
             .expect("string writer");

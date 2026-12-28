@@ -4,9 +4,9 @@
 
 | 协议 / 通道 | 现行生效版本 | 说明 |
 | --- | --- | --- |
-| 公网主协议（`/game`、`/spectate`） | `48` | 权威主协议版本，要求客户端与服务端一致 |
-| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"50"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
-| 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用（`EnvTerrainData` 含全泳池漂流木、酸雨、Y 字水道与载台、下雪溜冰及 bit 7 `WeatherMapTheme` 条件地图主题扩展字段） |
+| 公网主协议（`/game`、`/spectate`） | `49` | 权威主协议版本，要求客户端与服务端一致 |
+| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"51"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
+| 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用（`EnvTerrainData` 含全泳池漂流木、酸雨、Y 字水道与载台、六档天气及 bit 7 `WeatherMapTheme` 条件地图主题扩展字段） |
 | 合作选卡开场（`CoopIntro`） | `10` | 合作通道协议 `1`，选卡/开场继续保留轻量 `CoopIntro v10` |
 | 兼容回退观战快照（历史） | `37` | 仅在显式回退至传统观战帧链路时使用（默认已被 `RelaySync v2` 替代） |
 
@@ -28,10 +28,10 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 50 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
-| 新成员 | `JOIN 50 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 50 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
-| 观战 | `WATCH 50 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 51 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
+| 新成员 | `JOIN 51 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 51 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
+| 观战 | `WATCH 51 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
 服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_zombies/explorer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 7 对应提线傀儡师（僵尸 ID 34），按 `ext_zombies/puppeteer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 8 对应火龙草（植物 ID 80），按 `ext_plants/snapdragon/` 下所有文件计算 FNV-1a 64 位指纹。槽位 9 对应太阳鼠尾草（`SEED_SOLAR_SAGE = 81`），按 `ext_plants/solarsage/` 下所有文件计算 FNV-1a 64 位指纹，开悟演出体 `SolarsageEnlightened` 与本体共同保留在 `ext_plants.pak`。槽位 32–63 预留为纯视觉可选扩展地图主题段：槽位 32 对应神秘埃及（`ancient_egypt`，`MapTheme=1`，按 `ext_maps/ancient_egypt/` 下文件计算 FNV-1a 64 位指纹）；槽位 33 对应黑暗时代（`dark_ages`，`MapTheme=2`，按 `ext_maps/dark_ages/` 下文件计算 FNV-1a 64 位指纹）。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6 与槽位 7，使用普僵占位；槽位 32–63 为纯视觉可选槽，观战、重连与云存档读档缺包或指纹不一致均不拒入（不返回 `ERR EXTENSIONS` / `ERR EXTENSIONS_MISSING`），客户端本地静默回退原版底图。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
@@ -119,7 +119,7 @@
 
 `KILL` 的 `kind` 是 C++ `ZombieType` 的十进制编号，当前范围为 `0..=33`。火把僵尸（33）默认 50 XP，由 `waves.zombies.33.killXp` 控制。击杀经验按 `cost × 10` 结算：普通/旗帜（0、1）计 10 经验，路障/读报（2、5）计 20 经验，铁桶/铁栅门/潜水/撑杆/海豚（4、6、11、3、14）计 40 经验，舞王/气球（8、16）计 50 经验，橄榄球/小丑/跳跳/矿工/梯子/投篮/蹦极（7、15、18、17、21、22、20）计 60 经验，冰车（12）计 70 经验，雪橇队员（13）每名计 15 经验，普通巨人/雪人（23、19）计 100 经验，红眼巨人（32）计 150 经验，伴舞（9）与小鬼（24）计 0 经验；击杀雪人（19）同时为全队记入 1 次额外海克斯奖励（单关去重）。`sequence` 按成员和对局独立计数，从 `1` 开始按顺序递增。重连后使用原编号依次补发待确认事件，收到全部回执后才发送 `CLEAR`。服务端确认已受理的序号时不重复结算。下一条上报的僵尸编号或防具经验无效时，服务端推进序号并返回 `KILLSKIPPED sequence`，该条不计经验。遇到跳号时返回 `KILLRESYNC sequence expected`，客户端按期望序号重排未确认的队列。序号为 `0` 时返回 `ERR INVALID`。胜利或失败展示期间仍可确认本局已受理的序号，新击杀返回 `ERR STARTED`。
 
-对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress lightning_min_ms lightning_max_ms lightning_flash_ms lightning_local_flash_ms snow_ticks_left snow_slide_columns map_theme [SNOWROUTE upstream downstream]`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–4 依次对应 Day、Night、Pool、Fog、Roof；`map_theme` 为 `0`（原版 `Classic`）、`1`（神秘埃及 `AncientEgypt`，仅绑定 `Day`）、`2`（黑暗时代 `DarkAges`，仅绑定 `Night`），客户端对缺省或越界值安全回退 `0`，合作 2P 选卡直接复用该字段（`CoopIntroVersion` 维持 `10` 不变）。`RelaySync v2` 战斗同步流在 `EnvTerrainData` 中复用 `weather_kind` 空闲 bit 7（`WeatherMapTheme = 1 << 7`）：仅当 `map_theme != 0` 时置位 bit 7 并在 `EnvTerrainData` 尾部条件追加 1 字节 `map_theme`；`Classic` 帧严禁置位 bit 7，保持零字节膨胀。`is_lightning` 在 `active_mutator_id=lightning_night` 时为 1。闪电的四项参数为闪电间隔下限、间隔上限、全队闪光时长和本地闪光时长，单位为毫秒。下雪溜冰使用天气事件序号、剩余雪刻和滑坡位掩码。每次雪停，服务端固定从第 1–9 列选出三个不同列。上家通过 `M match SNOWSTACK event column payload` 上报每列底行的整格植物状态，空格为 `-`。服务端按天气事件、来源座位和列去重，向下家同步 `SNOWSTACK event source column payload`。植物记录在原字段后追加战斗进度，Rust 服务端原样中转。下家整格落地或因无可落脚格、墓碑等原因销毁后回传 `M match ACKSNOW event source column`，上家通过 `SNOWSENT event column` 停止重发。雪停时 `STAGE` 末尾的 `SNOWROUTE upstream downstream` 表示本轮仍在交接的相邻座位。单条交接全部确认、任一端离场或全员在线且未暂停的交接时间达到 15 秒时，该方向恢复为 0。客户端清理对应方向的等待和重发状态。服务端不再投递已取消的交接，迟到重发不能重开交接。服务端保留交接期间收到的有效清场报告，在全部交接确认、取消或超时后重新判断胜利。顶部格子仅在滑动动画期间预留。客户端按同轮剩余雪刻越过的整秒边界累计冰元素，最后一次脉冲在滑动前结算。`full_pool` 固定下发 `map_id=2` 和 `rows=6`，客户端将六行全部布置成水路。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，按关序归一化。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
+对局进行中（加载、选卡、战斗和结果），`SYNC` 在 `ROOM` 之后附带 `STAGE match_id stage_index total_stages map_id rows is_lightning participants wave_count yeti_wave yeti_seat lightning_seq plant_picks augment_rounds active_mutator_id stage_progress lightning_min_ms lightning_max_ms lightning_flash_ms lightning_local_flash_ms reserved_ticks weather map_theme`。加载与选卡阶段同时附带每波 `WAVE wave_index z1,z2,...`。`map_id` 0–4 依次对应 Day、Night、Pool、Fog、Roof；`map_theme` 为 `0`（原版 `Classic`）、`1`（神秘埃及 `AncientEgypt`，仅绑定 `Day`）、`2`（黑暗时代 `DarkAges`，仅绑定 `Night`），客户端对缺省或越界值安全回退 `0`，合作 2P 选卡直接复用该字段（`CoopIntroVersion` 维持 `10` 不变）。`RelaySync v2` 战斗同步流在 `EnvTerrainData` 中复用 `weather_kind` 空闲 bit 7（`WeatherMapTheme = 1 << 7`）：仅当 `map_theme != 0` 时置位 bit 7 并在 `EnvTerrainData` 尾部条件追加 1 字节 `map_theme`；`Classic` 帧严禁置位 bit 7，保持零字节膨胀。`is_lightning` 在 `active_mutator_id=lightning_night` 时为 1。闪电的四项参数为闪电间隔下限、间隔上限、全队闪光时长和本地闪光时长，单位为毫秒。第 20 个参数保留为 0，第 21 个参数为天气编号。`full_pool` 固定下发 `map_id=2` 和 `rows=6`，客户端将六行全部布置成水路。`active_mutator_id` 由服务端在关卡初始化时确定，同一关的后续同步和重连继续返回同一个值。`active_mutator_id` 为 `-` 时使用标准玩法。`stage_progress` 为 0–1，按关序归一化。变体 ID 最长 128 字节，可使用 ASCII 字母、数字、下划线和连字符。
 
 `giant_toss_arena` 表示巨人军团。热更配置的 `minStage` 与 `maxStage` 对应房间下发的关卡序号，仍受通用词条的末关排除规则约束。混编波的每组随从紧跟一只巨人，客户端将整组放在同一陆地行；剩余普通僵尸排在所有混编组之后。选卡预览复用 `LOADOUT`，最后一个植物条目是锁定植物，观察端将它显示在最末槽。三叶草可向上家传送本关投出的普通、路障和铁桶僵尸，沿用原有的吹飞列号。
 
@@ -129,7 +129,11 @@
 
 `protect-sunflower` 表示保卫向日葵。客户端在各自草坪第 5 列放置黄金向日葵，并在结算时通过 `M match_id CLEAR board_revision epoch cumulative sunflower_alive` 上报存活状态（`0` 或 `1`）。服务端只记录通过现有清场检查的报告，并按本关开场人数计损失。损失 0、1、2 株时，下一关分别给每名参战玩家额外一次彩色、金色、白银海克斯三选一。损失达到 3 株时无额外奖励。
 
-`acid_rain` 表示酸雨。服务端下发变体 ID 后，每块草坪按各自的战斗计时进行预警及降雨。僵尸的中毒槽和中毒状态随既有 `ELEMENT` 字段接力，酸蚀的本地计时由所在草坪维护。
+### 统一天气（公网 49，LAN 51）
+
+服务端在确定变体和有效主题后，按 weather_system.probabilities 为每关独立抽取天气。编号 0–5 分别为晴、雨、酸雨、小雪、大雪、雾霾。埃及排除两种雪，闪电关排除雾霾。其余权重按比例归一，全部为零时回退晴天。计分禁用变体时仍抽天气。STAGE 由参战者、合作搭档和观战席共用，CoopIntro 保持 10。房间握手升级是因为原滑移列字段的含义已变。
+
+战斗 RelaySync v2 维持原有 8 位标志和条件块长度。晴天不置天气标志，雾霾走 bit 2 及原雾格数据。降水置 bit 6，复用原 snow_slide_columns 小端 u16 的 bit 9–11 表示天气编号，低 9 位保留给历史列掩码。雪保留 bit 0、冻结标志、相位和 0–30 的积雪深度，酸雨保留 bit 4，剩余时间 1 表示持续降雨。主题仍走 bit 7。大雪示例为 0x0800。切席或重连通过完整 STAGE 与 I 帧恢复。战斗计时只在本地草坪开战后推进，布防不结算。云存档记录关卡天气，不保存局内粒子或腐蚀余数。旧存档的 acid_rain、snow_skating 映射到酸雨、大雪并从剩余变体权重中删除。历史速通记录不重写。
 
 火把僵尸只在第 2 关及以后且槽位 6 可用时参与常规陆路波次。服务端先校验完整的 `zombiePool`，再过滤缺包候选。云存档恢复使用 `RunCheckpoint.required_extensions` 和原 `wave_seed` 重建波次，新成员额外拥有的扩展不会加入候选。参战者缺少存档要求的扩展或指纹不一致时返回 `EXTENSIONS_MISSING`。
 
@@ -385,7 +389,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 ## 计分模式（Score Mode）扩展（历史演进：自公网 v38 / LAN v40 引入，现行公网 `48` / LAN `"50"`）
 
 - **四步准备流转（`Phase::Prep` = `'R'`）**：计分模式全员在 `Choosing ('C')` 完成 `PICK` 后单向进入 `Prep ('R')`（不可再 `UNPICK`）。客户端发 `PREP_READY match_id` / `PREP_UNREADY match_id` 切换布防就绪；`SYNC` 下发 `PREP match_id ready_count total_count self_ready ready_mask`。全员就绪后进入 `Playing ('P')` 并开始纯战斗计时。
-- **选卡与四幕经济闭环**：P1 开局 `800` 阳光（`allowStageMutators: false` 时跳过全部 12 项关卡变体，5 选 4 不重复标准地形，P1–P3 剔除蹦极），`P1=300/8波`、`P2=440/10波`、`P3=600/12波` 严格等价值守恒；单槽刷新在持有 `score_frugal_reroll`（`free_reroll_charges > 0`）时消耗 `1` 次免费额度、扣 `0` 金币 `0` 阳光且不推进刷新档位。
+- **选卡与四幕经济闭环**：P1 开局 `800` 阳光（`allowStageMutators: false` 时跳过全部 10 项关卡变体，5 选 4 不重复标准地形，P1–P3 剔除蹦极），`P1=300/8波`、`P2=440/10波`、`P3=600/12波` 严格等价值守恒；单槽刷新在持有 `score_frugal_reroll`（`free_reroll_charges > 0`）时消耗 `1` 次免费额度、扣 `0` 金币 `0` 阳光且不推进刷新档位。
 - **P1–P3 圆圈催波与 15s 无封顶倍率胶囊**：上行 `M match_id RUSH_WAVE seq wave progress_bp`，服务端回复 `RUSHED seq sun_grant mult_bp duration_ms temp_csv`（基础 `+150` 阳光与 `30` 价值临时怪，持有 `score_rush_horn` 额外 `+75` 阳光且每档倍率 `+0.25x`）；`SYNC` 同步 `RUSH_STATE match_id mult_bp capsule_count [mult_bp:rem_ms ...]`。催波追加的临时僵尸通过 `BREACH`/`ZOMBIE` 的 `flags` bit 7（`0x80`，`no_sun_drop`）跨座透传：本席击杀 `0 bp`，跨座后被下游击杀按 `50%`（`cost * 50 bp`）计入蓄水池。
 - **击杀/敛财/跨座魅惑/五步转场与 64 位积分**：上行 `M match_id SCORE_KILL seq value_bp`（`1` 价值 = `100 bp`，雪橇单员 `150 bp`，单点基础分 `50`，回复 `SCORED_KILL seq`）、`M match_id SCORE_HOARD seq hundreds`（回复 `SCORED_HOARD seq`）、`M match_id RECYCLE stage_index plant_refund_sun remaining_sun`（`stage_index` 为 1-based `1..=4`，P1–P3 触发五步转场账本 `wallet_carryover → interest_sun → plant_refund_sun → transition_supply_sun → reserve_sun` 并在 `StageClear` 期下发 `SCORE_LEDGER match_id wallet interest refund supply reserve total`；P4 通关按剩余阳光 `×1` 折算、存活植物 `0` 分，回复 `OK`）；`M match_id CHARMKILLXP seq target_seat stage_index kind armor_xp [value_bp]` 支持计分模式 `1.5×` 跨座魅惑回传。`SYNC` 下发 `SCORE match_id team_public normalized_rank raw_team_total seat_score ...` 与过关下幕预揭晓 `NEXT_STAGE match_id map_id mutator_id`。
 - **P4 限时 150 秒混合无限尸潮**：`SYNC` 下发 `ENDLESS match_id seed_u64 remaining_ms`，双端以确定性 `SplitMix64(seed, batch_seq)` 同步批次生成；客户端每次本地触发新批上报 `M match_id ENDLESS_BATCH batch_seq`（回复 `OK`），服务端按暂停感知倒计时归零结单。

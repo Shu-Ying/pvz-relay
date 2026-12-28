@@ -63,8 +63,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
-// Active LAN room handshake version ("50"); corresponds to online protocol VERSION = 48.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "50";
+// Active LAN room handshake version ("51"); corresponds to online protocol VERSION = 49.
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "51";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -448,6 +448,7 @@ struct RunState {
     enemy_hex_tier: Option<usize>,
     #[cfg_attr(not(feature = "online-server"), allow(dead_code))]
     initial_multiplayer: bool,
+    weather: crate::weather::Weather,
     mutators: StageMutators,
     results: RunResults,
     stage_index: usize,
@@ -485,6 +486,15 @@ struct RunState {
 }
 
 impl RunState {
+    // Select the land-only score budget table without changing the published mutator.
+    fn score_spawn_table(&self) -> Option<&str> {
+        if self.weather.snow() && matches!(self.current_stage().map, StageMap::Pool | StageMap::Fog) {
+            Some("frozen_pool")
+        } else {
+            self.mutators.active_mutator_id()
+        }
+    }
+
     fn current_stage(&self) -> StageConfig {
         let mut stage = self.stages[self.stage_index];
         let mutator = self.mutators.active_mutator_id();
@@ -730,7 +740,7 @@ fn generate_waves_for_seats(
                 run.stage_index,
                 stage_cfg.map,
                 stage_cfg.map_theme,
-                run.mutators.active_mutator_id(),
+                run.score_spawn_table(),
                 &run.extensions,
                 wave_seed,
                 seat_salt,
@@ -763,7 +773,7 @@ fn generate_waves_for_seats(
                 progress,
                 giant_toss_arena,
                 full_pool,
-                run.mutators.active_mutator_id() == Some(SNOW_SKATING),
+                run.weather.snow(),
                 lightning_night,
                 &mut wave_rng,
                 config,
@@ -773,7 +783,14 @@ fn generate_waves_for_seats(
         if run.active_enemy_hexes.contains(&"steel_reinforcement") && !late_steel {
             crate::stage::reinforce_stage_waves(&mut waves, &mut wave_rng);
         }
-        if full_pool {
+        if run.weather.snow() && matches!(stage_cfg.map, StageMap::Pool | StageMap::Fog) {
+            use crate::stage::{ZOMBIE_DUCKY_TUBE, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_NORMAL};
+            for spawn in waves.iter_mut().flatten() {
+                if matches!(spawn.kind, ZOMBIE_DUCKY_TUBE | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER) {
+                    spawn.kind = ZOMBIE_NORMAL;
+                }
+            }
+        } else if full_pool {
             crate::stage::enforce_full_pool_waves(&mut waves);
         }
         crate::stage::limit_wave_payloads(&mut waves);
@@ -911,12 +928,6 @@ impl RoomState {
                 max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
-                id: "acid_rain".into(),
-                base_weight: 50.0,
-                min_stage: 1,
-                max_stage: 100,
-                enabled: true,
-            }, StageMutatorEntry {
                 id: "random_projectiles".into(),
                 base_weight: 100.0,
                 min_stage: 1,
@@ -933,12 +944,6 @@ impl RoomState {
                 base_weight: 100.0,
                 min_stage: crate::stage_mutator::GIANT_TOSS_ARENA_MIN_STAGE,
                 max_stage: 11,
-                enabled: true,
-            }, StageMutatorEntry {
-                id: SNOW_SKATING.into(),
-                base_weight: 100.0,
-                min_stage: 1,
-                max_stage: 100,
                 enabled: true,
             }, StageMutatorEntry {
                 id: crate::stage::WATERWAY_TRACKS.into(),
@@ -1839,7 +1844,7 @@ impl RoomState {
                             run.stage_index,
                             st.map,
                             st.map_theme,
-                            run.mutators.active_mutator_id().map(str::to_owned),
+                            run.score_spawn_table().map(str::to_owned),
                             run.wave_seed ^ ((seat as u64).wrapping_mul(0x517c_c1b7_2722_0a95)),
                             crate::stage::has_explorer(&run.extensions),
                         )
@@ -2665,6 +2670,7 @@ impl RoomState {
             enemy_hex_vote: None,
             enemy_hex_tier: None,
             initial_multiplayer: self.members.iter().flatten().count() > 1,
+            weather: Default::default(),
             mutators: StageMutators::new(&self.stage_mutator_registry, difficulty),
             results: RunResults::new(self.members.iter().enumerate().filter_map(|(index, member)| {
                 member.as_ref().map(|member| (index + 1, member.name.clone(), member.results_capable))
@@ -2768,6 +2774,8 @@ impl RoomState {
             let is_boss_stage = self.settings.game_mode != GameMode::Score
                 && run.stage_index + 1 == run.stages.len()
                 && self.game_config.boolean(&["boss_zomboss", "enabled"], true);
+            run.weather = crate::weather::Weather::roll(&self.game_config, run.current_stage().map_theme,
+                run.mutators.active_mutator_id() == Some(LIGHTNING_NIGHT), &mut rng);
             run.wave_seed = wave_seed;
             #[cfg(feature = "online-server")]
             run.cloud.reset();

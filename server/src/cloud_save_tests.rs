@@ -1025,3 +1025,24 @@ fn ext_maps_cloud_save_optional_slots_and_legacy_checkpoint_compat() {
         assert_eq!(st.map_theme as u8, expected_theme);
     }
 }
+
+#[test]
+fn weather_resume_and_legacy_pool_migration() {
+    use crate::weather::Weather;
+    let now = Instant::now();
+    for (id, expected) in [(None, Weather::Rain), (Some("acid_rain"), Weather::AcidRain), (Some("snow_skating"), Weather::HeavySnow)] {
+        let mut cp = sample().checkpoint;
+        cp.weather = Weather::Rain;
+        cp.mutators.active_mutator_id = id.map(str::to_owned);
+        cp.mutators.remaining_weights.insert(if id == Some("acid_rain") {"snow_skating"} else {"acid_rain"}.into(), 50.);
+        let mut val = serde_json::to_value(&cp).unwrap();
+        if id.is_some() { val.as_object_mut().unwrap().remove("weather"); }
+        let legacy = serde_json::from_value(val).unwrap();
+        let mut r = restore(&legacy, now);
+        r.start_resumed_run(now).unwrap();
+        let run = r.run.unwrap();
+        assert_eq!(run.weather, expected);
+        assert_eq!(run.mutators.active_mutator_id(), None);
+        assert!(!run.mutators.remaining_weights.keys().any(|k| crate::weather::retired(k)));
+    }
+}
