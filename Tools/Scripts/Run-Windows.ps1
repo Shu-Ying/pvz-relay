@@ -156,6 +156,19 @@ if ($Upstream) {
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeUiDir $name) -Force
     }
+    $vfxSourceDir = Join-Path $root 'assets\vfx'
+    if (-not (Test-Path -LiteralPath $vfxSourceDir -PathType Container)) {
+        $vfxSourceDir = Join-Path $root 'client\assets\vfx'
+    }
+    $runtimeVfxDir = Join-Path $runtime 'assets\vfx'
+    New-Item -ItemType Directory -Path $runtimeVfxDir -Force | Out-Null
+    foreach ($name in @('vfx_aurora_ribbon.png', 'vfx_lilypad_ripple_arc.png', 'vfx_rain_splash_ripple_sheet.png', 'vfx_snowflakes_sheet_3x3.png')) {
+        $src = Join-Path $vfxSourceDir $name
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            throw "Missing VFX asset: $src"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeVfxDir $name) -Force
+    }
     $modSourceDir = Join-Path $root 'assets\mod_assets\images'
     if (-not (Test-Path -LiteralPath $modSourceDir -PathType Container)) {
         $modSourceDir = Join-Path $root 'client\assets\mod_assets\images'

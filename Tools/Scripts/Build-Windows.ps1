@@ -193,6 +193,25 @@ foreach ($name in $requiredUiAssets) {
     }
     Copy-Item -LiteralPath $src -Destination $uiImages -Force
 }
+$vfxImages = Join-Path $outputDir 'assets\vfx'
+New-Item -ItemType Directory -Path $vfxImages -Force | Out-Null
+$vfxSrcDir = Join-Path $root 'assets\vfx'
+if (-not (Test-Path -LiteralPath $vfxSrcDir -PathType Container)) {
+    $vfxSrcDir = Join-Path $root 'client\assets\vfx'
+}
+$requiredVfxAssets = @(
+    'vfx_aurora_ribbon.png',
+    'vfx_lilypad_ripple_arc.png',
+    'vfx_rain_splash_ripple_sheet.png',
+    'vfx_snowflakes_sheet_3x3.png'
+)
+foreach ($name in $requiredVfxAssets) {
+    $src = Join-Path $vfxSrcDir $name
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "Missing VFX asset: $src"
+    }
+    Copy-Item -LiteralPath $src -Destination $vfxImages -Force
+}
 
 if ($Configuration -eq 'Release') {
     if (-not $UsePreparedResources) {
