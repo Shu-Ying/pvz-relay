@@ -284,6 +284,12 @@ if ($runnerBuild) {
         $uiSrcDir = Join-Path $root 'client/assets/ui'
     }
     Copy-Item -Path (Join-Path $uiSrcDir '*.png') -Destination $uiDest.FullName -Force
+    $vfxDest = New-Item -ItemType Directory -Path (Join-Path $windowsBushAssets 'vfx') -Force
+    $vfxSrcDir = Join-Path $root 'assets/vfx'
+    if (-not (Test-Path -LiteralPath $vfxSrcDir -PathType Container)) {
+        $vfxSrcDir = Join-Path $root 'client/assets/vfx'
+    }
+    Copy-Item -Path (Join-Path $vfxSrcDir '*.png') -Destination $vfxDest.FullName -Force
 }
 
 function Assert-ModImages($archive, $prefix) {
@@ -338,6 +344,19 @@ function Assert-ModImages($archive, $prefix) {
         $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
         if ($null -eq $entry -or $entry.Length -eq 0) {
             throw "Missing UI image in package: $path"
+        }
+    }
+    $vfxAssets = @(
+        'vfx_aurora_ribbon.png',
+        'vfx_lilypad_ripple_arc.png',
+        'vfx_rain_splash_ripple_sheet.png',
+        'vfx_snowflakes_sheet_3x3.png'
+    )
+    foreach ($name in $vfxAssets) {
+        $path = "assets/vfx/$name"
+        $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $path } | Select-Object -First 1
+        if ($null -eq $entry -or $entry.Length -eq 0) {
+            throw "Missing VFX image in package: $path"
         }
     }
 }

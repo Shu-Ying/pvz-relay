@@ -139,6 +139,12 @@ try {
             throw "The Android APK is missing UI asset: assets/ui/$name.png"
         }
     }
+    foreach ($name in @('vfx_aurora_ribbon', 'vfx_lilypad_ripple_arc', 'vfx_rain_splash_ripple_sheet', 'vfx_snowflakes_sheet_3x3')) {
+        $vfx = $package.GetEntry("assets/vfx/$name.png")
+        if ($null -eq $vfx -or $vfx.Length -eq 0) {
+            throw "The Android APK is missing VFX asset: assets/vfx/$name.png"
+        }
+    }
 } finally {
     $package.Dispose()
 }
