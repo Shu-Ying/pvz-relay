@@ -360,14 +360,60 @@ def stage_puppeteer(source: Path, folder: Path) -> None:
     print(f"puppeteer: staged {len(all_images)} PNGs + 2 reanims")
 
 
+def stage_tomb_raiser(source: Path, folder: Path) -> None:
+    folder.mkdir(parents=True)
+    refined = source / "out_refined"
+    specs = (
+        ("ZombieTombRaiser", {"anim_idle", "anim_walk", "anim_throw", "anim_eat", "anim_death"}, 192),
+        ("TombRaiserBoneProj", {"anim_idle"}, 32),
+    )
+    all_images: set[str] = set()
+    for name, actions, max_tracks in specs:
+        path = refined / (name + ".reanim")
+        root = ET.fromstring("<root>" + path.read_text(encoding="utf-8-sig") + "</root>")
+        tracks = root.findall("track")
+        labels = {track.findtext("name") for track in tracks}
+        if not actions <= labels or len(tracks) >= max_tracks:
+            raise ValueError(f"Invalid tracks in {path} (count={len(tracks)}, limit<{max_tracks})")
+        images: set[str] = set()
+        for ref in root.iter("i"):
+            if not ref.text:
+                continue
+            stem = ref.text
+            for prefix in ("ext_zombies/tomb_raiser/", "ext_plants/tomb_raiser/"):
+                if stem.startswith(prefix):
+                    stem = stem.removeprefix(prefix)
+                    break
+            if "/" in stem or not stem or not stem.replace("_", "").isalnum():
+                raise ValueError(f"Invalid texture ref in {path}: {ref.text}")
+            images.add(stem)
+            ref.text = "ext_zombies/tomb_raiser/" + stem
+        if not images:
+            raise ValueError(f"No textures in {path}")
+        all_images.update(images)
+        (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
+        print(f"{name}: {len(tracks)} tracks, {len(images)} textures")
+    for image in sorted(all_images):
+        src = refined / "slices_2x" / (image + ".png")
+        with Image.open(src) as part:
+            if part.format != "PNG" or "A" not in part.getbands():
+                raise ValueError(f"Expected RGBA PNG: {src}")
+            if any(d <= 0 or d > 4096 or d % 2 for d in part.size):
+                raise ValueError(f"Invalid 2x dimensions: {src} {part.size}")
+            part.verify()
+        shutil.copyfile(src, folder / src.name)
+    print(f"tomb_raiser: staged {len(all_images)} PNGs + 2 reanims")
+
+
 def incremental_pack(
     base_pak: Path | None,
     explorer: Path | None,
     puppeteer: Path | None,
+    tomb_raiser: Path | None,
     out_path: Path,
     runtime_dirs: list[Path],
 ) -> None:
-    replace_unit = "explorer" if explorer else "puppeteer"
+    replace_unit = "explorer" if explorer else ("puppeteer" if puppeteer else "tomb_raiser")
     with tempfile.TemporaryDirectory(dir=out_path.parent if out_path.parent.exists() else None) as tmp_str:
         tmp = Path(tmp_str)
         staging = tmp / "staging"
@@ -376,8 +422,10 @@ def incremental_pack(
             retain_zombie_assets(base_pak.resolve(), staging, replace_unit)
         if explorer:
             stage_explorer(explorer.resolve(), staging / "ext_zombies/explorer")
-        else:
+        elif puppeteer:
             stage_puppeteer(puppeteer.resolve(), staging / "ext_zombies/puppeteer")
+        else:
+            stage_tomb_raiser(tomb_raiser.resolve(), staging / "ext_zombies/tomb_raiser")
 
         payloads: dict[str, bytes] = {}
         for path in sorted(p for p in staging.rglob("*") if p.is_file()):
@@ -411,6 +459,7 @@ def main() -> None:
     parser.add_argument("--base-pak", type=Path, help="Existing ext_zombies.pak for incremental update")
     parser.add_argument("--explorer", type=Path, help="Explorer conversion root containing out_v3 and slices_2x")
     parser.add_argument("--puppeteer", type=Path, help="Puppeteer offline asset root containing Puppeteer.reanim, Puppet.reanim, and 33 PNGs")
+    parser.add_argument("--tomb-raiser", type=Path, help="Tomb Raiser offline asset root containing out_refined/ with reanims and slices_2x")
     parser.add_argument("-o", "--out", type=Path, help="Output ext_zombies.pak path (incremental mode)")
     parser.add_argument(
         "--runtime-dir",
@@ -425,7 +474,7 @@ def main() -> None:
     if split:
         if not args.out_zombies_pak or not args.out_plants_pak:
             parser.error("--split-from-ext-plants requires --out-zombies-pak and --out-plants-pak")
-        if args.base_pak or args.explorer or args.puppeteer or args.out:
+        if args.base_pak or args.explorer or args.puppeteer or args.tomb_raiser or args.out:
             parser.error("Split mode cannot be combined with incremental packing options")
         split_from_ext_plants(
             args.split_from_ext_plants.resolve(),
@@ -444,9 +493,10 @@ def main() -> None:
 
     if not args.out:
         parser.error("Incremental mode requires -o/--out")
-    if bool(args.explorer) == bool(args.puppeteer):
-        parser.error("Incremental mode requires exactly one of --explorer or --puppeteer")
-    incremental_pack(args.base_pak, args.explorer, args.puppeteer, args.out.resolve(), args.runtime_dir)
+    selected = sum(bool(x) for x in (args.explorer, args.puppeteer, args.tomb_raiser))
+    if selected != 1:
+        parser.error("Incremental mode requires exactly one of --explorer, --puppeteer, or --tomb-raiser")
+    incremental_pack(args.base_pak, args.explorer, args.puppeteer, args.tomb_raiser, args.out.resolve(), args.runtime_dir)
 
 
 if __name__ == "__main__":

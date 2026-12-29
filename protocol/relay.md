@@ -4,8 +4,8 @@
 
 | 协议 / 通道 | 现行生效版本 | 说明 |
 | --- | --- | --- |
-| 公网主协议（`/game`、`/spectate`） | `49` | 权威主协议版本，要求客户端与服务端一致 |
-| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"51"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
+| 公网主协议（`/game`、`/spectate`） | `50` | 权威主协议版本，要求客户端与服务端一致 |
+| 局域网房间握手（`HOST`/`JOIN`/`RESUME`/`WATCH`） | `"52"` | `ROOM_HANDSHAKE_VERSION`，局域网 TCP 入房握手版本 |
 | 战斗同步二进制流（`RelaySync`） | `v2` | 24B 明文包头 `"RS"` + `"RI"`/`"RN"`/`"RC"` 控制短帧，战斗期观战与合作 2P 默认启用（`EnvTerrainData` 含全泳池漂流木、酸雨、Y 字水道与载台、六档天气及 bit 7 `WeatherMapTheme` 条件地图主题扩展字段） |
 | 合作选卡开场（`CoopIntro`） | `10` | 合作通道协议 `1`，选卡/开场继续保留轻量 `CoopIntro v10` |
 | 兼容回退观战快照（历史） | `37` | 仅在显式回退至传统观战帧链路时使用（默认已被 `RelaySync v2` 替代） |
@@ -28,12 +28,12 @@
 
 | TCP 握手 | 请求 |
 | --- | --- |
-| 房主 | `HOST 51 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
-| 新成员 | `JOIN 51 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
-| 重连 | `RESUME 51 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
-| 观战 | `WATCH 51 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
+| 房主 | `HOST 52 room_id host_secret key identity avatar name_hex sunflower_trophy [ext=f0,f1,...]`。仅接受环回地址和匹配的本地控制凭证。`sunflower_trophy` 为 `0`（无）、`1`（银向日葵）或 `2`（金向日葵）。 |
+| 新成员 | `JOIN 52 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。手动直连可用 `-` 作为 `room_id`。服务器分配第一个空位。 |
+| 重连 | `RESUME 52 room_id key [ext=f0,f1,...]`。验证成功后替换旧连接，保留原座位与既有 `sunflower_trophy`。 |
+| 观战 | `WATCH 52 room_id key identity avatar name_hex password_hex sunflower_trophy [ext=f0,f1,...]`。观战者不参与开局交集、不贡献光环；转为参战席或 2P 合作搭档时自动继承入房时携带的 `sunflower_trophy`；房间关闭观战时返回 `ERR SPECTATE_DISABLED`。 |
 
-服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_zombies/explorer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 7 对应提线傀儡师（僵尸 ID 34），按 `ext_zombies/puppeteer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 8 对应火龙草（植物 ID 80），按 `ext_plants/snapdragon/` 下所有文件计算 FNV-1a 64 位指纹。槽位 9 对应太阳鼠尾草（`SEED_SOLAR_SAGE = 81`），按 `ext_plants/solarsage/` 下所有文件计算 FNV-1a 64 位指纹，开悟演出体 `SolarsageEnlightened` 与本体共同保留在 `ext_plants.pak`。槽位 32–63 预留为纯视觉可选扩展地图主题段：槽位 32 对应神秘埃及（`ancient_egypt`，`MapTheme=1`，按 `ext_maps/ancient_egypt/` 下文件计算 FNV-1a 64 位指纹）；槽位 33 对应黑暗时代（`dark_ages`，`MapTheme=2`，按 `ext_maps/dark_ages/` 下文件计算 FNV-1a 64 位指纹）。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6 与槽位 7，使用普僵占位；槽位 32–63 为纯视觉可选槽，观战、重连与云存档读档缺包或指纹不一致均不拒入（不返回 `ERR EXTENSIONS` / `ERR EXTENSIONS_MISSING`），客户端本地静默回退原版底图。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
+服务端先检查握手版本，版本不符返回 `ERR VERSION`。可选的 `ext=` 使用逗号分隔的 0–64 个十进制无符号 64 位指纹，省略或留空表示无扩展。槽位只在末尾追加，槽位 0–5 依次对应植物 53、75、76、77、78、79。槽位 6 对应火把僵尸（僵尸 ID 33），按 `ext_zombies/explorer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 7 对应提线傀儡师（僵尸 ID 34），按 `ext_zombies/puppeteer/` 下所有文件计算 FNV-1a 64 位指纹；槽位 8 对应火龙草（植物 ID 80），按 `ext_plants/snapdragon/` 下所有文件计算 FNV-1a 64 位指纹。槽位 9 对应太阳鼠尾草（`SEED_SOLAR_SAGE = 81`），按 `ext_plants/solarsage/` 下所有文件计算 FNV-1a 64 位指纹，开悟演出体 `SolarsageEnlightened` 与本体共同保留在 `ext_plants.pak`。槽位 10 对应死神僵尸（`ZOMBIE_TOMB_RAISER = 36`），按 `ext_zombies/tomb_raiser/` 下所有文件计算 FNV-1a 64 位指纹（跨座接力复用 `flags` 16–29 位 `subtypeState` 透传已扔骨头次数 `0..63`）。槽位 32–63 预留为纯视觉可选扩展地图主题段：槽位 32 对应神秘埃及（`ancient_egypt`，`MapTheme=1`，按 `ext_maps/ancient_egypt/` 下文件计算 FNV-1a 64 位指纹）；槽位 33 对应黑暗时代（`dark_ages`，`MapTheme=2`，按 `ext_maps/dark_ages/` 下文件计算 FNV-1a 64 位指纹）。0 和缺失尾项表示不可用，中间空槽必须写 0。非法值或超长列表返回 `ERR INVALID`。开局后每次 `SYNC` 在成员信息前返回 `EXTENSIONS` 和以空格分隔的指纹，空列表只返回关键字。按槽位取交集，只保留所有参战者（含合作搭档）一致的非零指纹。观战允许缺失槽位 6、槽位 7 与槽位 10，使用普僵占位；槽位 32–63 为纯视觉可选槽，观战、重连与云存档读档缺包或指纹不一致均不拒入（不返回 `ERR EXTENSIONS` / `ERR EXTENSIONS_MISSING`），客户端本地静默回退原版底图。其余槽位缺失、非零指纹不匹配或参战者重连缺包时返回 `ERR EXTENSIONS`。详见[外置扩展植物](../docs/extension-plants.md)。
 
 握手成功先发送 `GAMECFG sha256 json_length`，随后的 `GAMECFG_DATA hex` 每行最多携带 480 字节原始 JSON，最后发送 `JOINED room_id`。各端校验房主在建房时提交的快照。握手失败返回 `ERR code`。`identity` 是安装身份，`key` 是当前游戏进程持有的重连凭证。`avatar` 的 0–4 分别对应豌豆射手、向日葵、坚果、普通僵尸和铁桶僵尸。首次握手的回复丢失时，可用相同角色、安装身份和凭证重试，以恢复房间内仍有效的同一座位。
 

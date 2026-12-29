@@ -64,7 +64,7 @@ const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
 // Active LAN room handshake version ("51"); corresponds to online protocol VERSION = 49.
-pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "51";
+pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "52";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
 const ABSOLUTE_ZERO_AUGMENT: &str = "ice-shroom-absolute-zero";
 const GLACIAL_EPOCH_AUGMENT: &str = "ice-shroom-glacial-epoch";
@@ -276,6 +276,7 @@ fn supports_extensions(local: &[u64], required: &[u64], observer: bool) -> bool 
             || local.get(i) == Some(&want)
             || (observer && i == crate::stage::EXPLORER_SLOT && !crate::stage::has_explorer(local))
             || (observer && i == crate::stage::PUPPETEER_SLOT && !crate::stage::has_puppeteer(local))
+            || (observer && i == crate::stage::TOMB_RAISER_SLOT && !crate::stage::has_tomb_raiser(local))
     })
 }
 
@@ -1661,6 +1662,7 @@ impl RoomState {
                     return self.record_plants(seat, stage, entries);
                 }
                 let explorer_enabled = crate::stage::has_explorer(extensions);
+                let tomb_raiser_enabled = crate::stage::has_tomb_raiser(extensions);
                 if matches!(combat, ["CLEAR", ..]) && self.run.as_ref()
                     .and_then(|run| run.boss.as_ref()).is_some_and(|boss| !boss.is_dead())
                 {
@@ -1772,7 +1774,8 @@ impl RoomState {
                     let config = self.game_config.clone();
                     let payload = kind.parse::<u32>().ok().zip(parse_armor_experience(bonus).ok())
                         .filter(|(kind, _)| *kind != crate::stage::ZOMBIE_BOSS &&
-                            (*kind != crate::stage::ZOMBIE_EXPLORER || explorer_enabled));
+                            (*kind != crate::stage::ZOMBIE_EXPLORER || explorer_enabled) &&
+                            (*kind != crate::stage::ZOMBIE_TOMB_RAISER || tomb_raiser_enabled));
                     let playing = self.phase == Phase::Playing;
                     let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
                     let progress = self
@@ -1816,7 +1819,7 @@ impl RoomState {
                     let rush_bonus_sun = score_cfg.rush_bonus_sun
                         + if has_rush_horn { score_cfg.rush_horn_bonus_sun } else { 0 };
                     let member_last = self.member(seat).last_rush_seq;
-                    let (stage_index, map, map_theme, mutator, seed, has_exp) = {
+                    let (stage_index, map, map_theme, mutator, seed, has_exp, has_tr) = {
                         let run = self.run.as_ref().ok_or("STARTED")?;
                         if run.stage_index >= 3 {
                             return Ok(format!("REJECT {sequence}\n"));
@@ -1829,9 +1832,10 @@ impl RoomState {
                             run.score_spawn_table().map(str::to_owned),
                             run.wave_seed ^ ((seat as u64).wrapping_mul(0x517c_c1b7_2722_0a95)),
                             crate::stage::has_explorer(&run.extensions),
+                            crate::stage::has_tomb_raiser(&run.extensions),
                         )
                     };
-                    let temp_spawns = crate::score_mode::generate_rush_temp_zombies(
+                    let temp_spawns = crate::score_mode::generate_rush_temp_zombies_with_ext(
                         seed,
                         sequence,
                         wave,
@@ -1840,6 +1844,7 @@ impl RoomState {
                         map_theme,
                         mutator.as_deref(),
                         has_exp,
+                        has_tr,
                         &score_cfg,
                         &self.game_config,
                     );
@@ -2119,7 +2124,9 @@ impl RoomState {
                         [sv] => sv.parse().map_err(|_| "INVALID")?,
                         _ => 0,
                     };
-                    if kind == crate::stage::ZOMBIE_EXPLORER && !explorer_enabled {
+                    if (kind == crate::stage::ZOMBIE_EXPLORER && !explorer_enabled)
+                        || (kind == crate::stage::ZOMBIE_TOMB_RAISER && !tomb_raiser_enabled)
+                    {
                         return Err("INVALID");
                     }
                     let xp_amount = crate::stage::configured_kill_xp(&self.game_config, kind, armor_xp).ok_or("INVALID")?;

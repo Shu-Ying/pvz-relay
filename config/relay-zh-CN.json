@@ -1633,6 +1633,8 @@
   "ZOMBIE_EXPLORER_DESCRIPTION": "他用火把烧毁接触到的植物，还会向同一行的植物投掷火把。叶子保护伞能弹开火把，但自己也会着火。用冰系攻击命中他，就能永久熄灭他手中的火把。",
   "ZOMBIE_PUPPET": "提线木偶",
   "ZOMBIE_PUPPETEER": "提线傀儡师",
+  "ZOMBIE_TOMB_RAISER": "死神僵尸",
+  "ZOMBIE_TOMB_RAISER_DESCRIPTION": "神秘埃及的召墓者。每向前走过一格便会向本行前方空地投掷骨头，落地后生成可被植物击碎的埃及墓碑。叶子保护伞可拦截骨头；被魅惑或冰冻定身时无法施法。",
   "ZOMBIE_CC_IMMUNITY": "霸体",
   "ZOMBIE_CC_IMMUNITY_BLOCKED": "免疫"
 }

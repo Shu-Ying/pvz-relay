@@ -259,6 +259,7 @@ impl Default for MapThemeGates {
 pub struct MapMechanicsConfig {
     pub sandstorm: Value,
     pub ancient_egypt_explorer_weight_multiplier: f64,
+    pub ancient_egypt_tomb_raiser_weight_multiplier: f64,
     pub ancient_egypt_high_occupancy_mutator_scale: f64,
 }
 
@@ -267,6 +268,7 @@ impl Default for MapMechanicsConfig {
         Self {
             sandstorm: default_sandstorm(),
             ancient_egypt_explorer_weight_multiplier: 1.5,
+            ancient_egypt_tomb_raiser_weight_multiplier: 1.5,
             ancient_egypt_high_occupancy_mutator_scale: 0.6,
         }
     }
@@ -396,6 +398,13 @@ fn parse_map_mechanics(values: &Value) -> io::Result<MapMechanicsConfig> {
                 .filter(|m| m.is_finite() && *m > 0.0 && *m <= 10.0)
                 .ok_or_else(|| invalid("ancient_egypt.explorerWeightMultiplier must be in (0, 10]"))?;
             cfg.ancient_egypt_explorer_weight_multiplier = mult;
+        }
+        if let Some(v) = egypt_obj.get("tombRaiserWeightMultiplier").filter(|v| !v.is_null()) {
+            let mult = v
+                .as_f64()
+                .filter(|m| m.is_finite() && *m > 0.0 && *m <= 10.0)
+                .ok_or_else(|| invalid("ancient_egypt.tombRaiserWeightMultiplier must be in (0, 10]"))?;
+            cfg.ancient_egypt_tomb_raiser_weight_multiplier = mult;
         }
         if let Some(v) = egypt_obj.get("highOccupancyMutatorScale").filter(|v| !v.is_null()) {
             let scale = v
@@ -684,6 +693,10 @@ impl GameConfig {
         self.map_mechanics.ancient_egypt_explorer_weight_multiplier
     }
 
+    pub fn ancient_egypt_tomb_raiser_weight_multiplier(&self) -> f64 {
+        self.map_mechanics.ancient_egypt_tomb_raiser_weight_multiplier
+    }
+
     pub fn from_file(path: &std::path::Path) -> io::Result<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -729,9 +742,22 @@ impl GameConfig {
                 "throw_direct_damage": 50, "throw_fire_gauge_percent": 100, "charmed_bite_fire_gauge_percent": 20
             }));
             static EXPLORER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(450));
+            static TOMB_RAISER: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "speed_multiplier": 0.88,
+                "trigger_interval_tiles": 1,
+                "min_target_col": 1,
+                "max_active_tombs_per_row": 4,
+                "max_active_tombs_on_board": 18,
+                "tomb_health": 350,
+                "throw_anim_fps": 45.0,
+                "bone_flight_ticks": 65,
+                "umbrella_can_block_bone": true,
+                "nearest_target_mode": false
+            }));
+            static TOMB_RAISER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(500));
             static UMBRELLA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
                 "basketball_damage": 5,
-                "bungee_damage": 20, "gargantuar_throw_damage": 20, "torch_damage": 10
+                "bungee_damage": 20, "gargantuar_throw_damage": 20, "torch_damage": 10, "tomb_bone_damage": 10
             }));
             static FIRE_GAUGE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(25));
             static BOSS_PUPPETEER: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
@@ -807,8 +833,10 @@ impl GameConfig {
             }));
             match path {
                 ["zombie_health", "33"] => Some(&EXPLORER_HEALTH),
+                ["zombie_health", "36"] => Some(&TOMB_RAISER_HEALTH),
                 ["plant_health", "80"] => Some(&SNAPDRAGON_HEALTH),
                 ["zombie_mechanics", "explorer", key] => EXPLORER.get(*key),
+                ["zombie_mechanics", "tomb_raiser", key] => TOMB_RAISER.get(*key),
                 ["plant_mechanics", "umbrella_leaf", key] => UMBRELLA.get(*key),
                 ["zombie_mechanics", "iron_door", "fire_burn_gauge_percent"] => Some(&FIRE_GAUGE),
                 ["sun_crit", key] => DEFAULTS.get(*key),
