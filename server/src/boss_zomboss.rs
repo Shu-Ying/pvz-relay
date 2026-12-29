@@ -534,18 +534,25 @@ impl BossState {
         self.hijack_remaining_ms = self.config.hijack_duration_ms;
     }
 
-    pub fn apply_damage(&mut self, seat: usize, seq: u64, amount: u32, action_seq: u64, rng: &mut impl Rng) -> bool {
+    pub fn apply_damage_effective(
+        &mut self,
+        seat: usize,
+        seq: u64,
+        amount: u32,
+        action_seq: u64,
+        rng: &mut impl Rng,
+    ) -> Option<u32> {
         let (last_seq, _) = self.damage_receipts.get(&seat).copied().unwrap_or_default();
         if seq <= last_seq {
-            return false;
+            return None;
         }
         self.damage_receipts.insert(seat, (seq, 0));
         if self.is_dead() || amount == 0 {
-            return true;
+            return Some(0);
         }
         // Acknowledge stale reports without charging them to a later bend.
         if action_seq == 0 || action_seq > self.action_seq || self.head_down_action_seq != Some(action_seq) {
-            return true;
+            return Some(0);
         }
         let cap = ((u64::from(self.max_hp) * u64::from(self.config.max_damage_percent_per_bend)) / 100).max(1) as u32;
         let threshold = match self.phase {
@@ -597,7 +604,12 @@ impl BossState {
             }
             self.bg_surge_cooldown_ms = self.config.surge_interval_ms[usize::from(self.phase - 2)];
         }
-        true
+        Some(effective)
+    }
+
+    pub fn apply_damage(&mut self, seat: usize, seq: u64, amount: u32, action_seq: u64, rng: &mut impl Rng) -> bool {
+        self.apply_damage_effective(seat, seq, amount, action_seq, rng)
+            .is_some()
     }
 
     /// Cancel only the charging ball while keeping the head-down window alive.

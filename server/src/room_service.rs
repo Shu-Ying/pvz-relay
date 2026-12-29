@@ -2318,15 +2318,26 @@ impl RoomState {
                         let action_seq: u64 = action_seq.parse().map_err(|_| "INVALID")?;
                         if self.phase == Phase::Playing {
                             let mut rng = rand::rng();
-                            if let Some(boss) = self.run.as_mut().and_then(|run| run.boss.as_mut()) {
+                            let is_race = self.settings.game_mode == GameMode::Race;
+                            let mut boss_killed = false;
+                            if let Some(run) = self.run.as_mut()
+                                && let Some(boss) = run.boss.as_mut()
+                            {
                                 let alive = !boss.is_dead();
-                                boss.apply_damage(seat, seq, amount, action_seq, &mut rng);
-                                if alive && boss.is_dead() {
-                                    let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
-                                    let xp = kill_experience_with_armor(crate::stage::ZOMBIE_BOSS, 0).unwrap_or(0);
-                                    if let Some(progress) = self.member_mut(seat).progress.as_mut() {
-                                        progress.add_kill_experience(xp, difficulty);
-                                    }
+                                if let Some(effective) =
+                                    boss.apply_damage_effective(seat, seq, amount, action_seq, &mut rng)
+                                    && is_race
+                                    && effective > 0
+                                {
+                                    run.results.record_boss_damage(seat, u64::from(effective));
+                                }
+                                boss_killed = alive && boss.is_dead();
+                            }
+                            if boss_killed {
+                                let difficulty = Difficulty::from_u8(self.settings.difficulty).unwrap_or(Difficulty::Fast);
+                                let xp = kill_experience_with_armor(crate::stage::ZOMBIE_BOSS, 0).unwrap_or(0);
+                                if let Some(progress) = self.member_mut(seat).progress.as_mut() {
+                                    progress.add_kill_experience(xp, difficulty);
                                 }
                             }
                         }

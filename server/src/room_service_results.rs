@@ -91,16 +91,26 @@ impl RunResults {
         }
     }
 
-    fn report_local_damage(&mut self, seat: SeatId, cumulative: u64) {
+    pub(super) fn record_boss_damage(&mut self, seat: SeatId, amount: u64) {
+        if let Some(row) = self.rows.get_mut(&seat) {
+            row.damage = row.damage.saturating_add(amount);
+        }
+    }
+
+    fn report_local_damage(&mut self, seat: SeatId, cumulative: u64, count_into_total: bool) {
         let row = self.rows.get_mut(&seat).expect("active participant");
         let delta = cumulative.saturating_sub(row.local_damage);
         row.local_damage += delta;
-        row.damage = row.damage.saturating_add(delta);
+        if count_into_total {
+            row.damage = row.damage.saturating_add(delta);
+        }
     }
 
-    fn attribute_remote_damage(&mut self, owner: SeatId, amount: u64) -> Option<()> {
+    fn attribute_remote_damage(&mut self, owner: SeatId, amount: u64, count_into_total: bool) -> Option<()> {
         let row = self.rows.get_mut(&owner)?;
-        row.damage = row.damage.saturating_add(amount);
+        if count_into_total {
+            row.damage = row.damage.saturating_add(amount);
+        }
         Some(())
     }
 }
@@ -269,6 +279,7 @@ impl RoomState {
         self.require_match(match_id).ok()?;
         let playing = self.phase == Phase::Playing;
         let all_online = self.members.iter().flatten().all(super::Member::online);
+        let count_into_total = self.settings.game_mode == crate::stage::GameMode::Score;
         let run = self.run.as_mut()?;
         let results = &mut run.results;
         let awaiting = match results.finish {
@@ -299,11 +310,11 @@ impl RoomState {
                 format!("DMGBASE {} {}\n", row.epoch, row.local_damage)
             }
             ["DAMAGE", generation, cumulative] if valid_epoch(generation) => {
-                results.report_local_damage(seat, cumulative.parse().ok()?);
+                results.report_local_damage(seat, cumulative.parse().ok()?, count_into_total);
                 "OK\n".into()
             }
             ["DAMAGEDONE", generation, cumulative] if awaiting && valid_epoch(generation) => {
-                results.report_local_damage(seat, cumulative.parse().ok()?);
+                results.report_local_damage(seat, cumulative.parse().ok()?, count_into_total);
                 if let Some(FinishReport::DefeatPending { seats, .. }) = &mut results.finish {
                     *seats &= !seat_bit(seat);
                 }
@@ -314,7 +325,7 @@ impl RoomState {
             {
                 let (revision, cumulative) = (revision.parse().ok()?, cumulative.parse().ok()?);
                 self.combat.as_mut()?.report_clear(seat, revision).ok()?;
-                results.report_local_damage(seat, cumulative);
+                results.report_local_damage(seat, cumulative, count_into_total);
                 "OK\n".into()
             }
             ["CLEAR", revision, generation, cumulative, sunflower]
@@ -333,7 +344,7 @@ impl RoomState {
                 } else {
                     run.sunflower_survivors &= !seat_bit(seat);
                 }
-                results.report_local_damage(seat, cumulative);
+                results.report_local_damage(seat, cumulative, count_into_total);
                 "OK\n".into()
             }
             [
@@ -366,7 +377,7 @@ impl RoomState {
                     ("BURNDAMAGE", []) => combat.record_remote_burn_damage(seat, id, source, owner, cumulative),
                     _ => return None,
                 }.ok()?;
-                results.attribute_remote_damage(owner, delta)?;
+                results.attribute_remote_damage(owner, delta, count_into_total)?;
                 "OK\n".into()
             }
             ["ICEDAMAGE", generation, owner, sequence, cumulative] if valid_epoch(generation) => {
@@ -381,7 +392,7 @@ impl RoomState {
                 let accepted = results.ice_damage.entry((seat, id)).or_default();
                 let delta = cumulative.parse::<u64>().ok()?.saturating_sub(*accepted);
                 *accepted += delta;
-                results.attribute_remote_damage(owner, delta)?;
+                results.attribute_remote_damage(owner, delta, count_into_total)?;
                 "OK\n".into()
             }
             _ => return None,
