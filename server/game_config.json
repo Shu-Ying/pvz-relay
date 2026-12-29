@@ -72,26 +72,10 @@
       "interceptedHealthRatio": 0.35,
       "releaseDelayTicks": 100,
       "weightByDifficulty": {
-        "fast": {
-          "light": 100,
-          "medium": 45,
-          "heavy": 12
-        },
-        "normal": {
-          "light": 100,
-          "medium": 65,
-          "heavy": 25
-        },
-        "hard": {
-          "light": 100,
-          "medium": 80,
-          "heavy": 45
-        },
-        "extreme": {
-          "light": 100,
-          "medium": 100,
-          "heavy": 65
-        }
+        "fast": {"light": 100, "medium": 45, "heavy": 12},
+        "normal": {"light": 100, "medium": 65, "heavy": 25},
+        "hard": {"light": 100, "medium": 80, "heavy": 45},
+        "extreme": {"light": 100, "medium": 100, "heavy": 65}
       }
     },
     "tomb_raiser": {
@@ -108,10 +92,7 @@
     }
   },
   "element_resistance": {
-    "enabledDifficulties": [
-      "hard",
-      "extreme"
-    ],
+    "enabledDifficulties": ["hard", "extreme"],
     "durationSec": 15.0,
     "normalEfficiencyPercent": 75,
     "eliteEfficiencyPercent": 50
@@ -124,34 +105,14 @@
     "eliteDurationSec": 9.0,
     "decayDelaySec": 2.0,
     "decayRatePerSec": 1.5,
-    "warningThresholdRatio": 0.7,
-    "immunePopupCooldownSec": 0.9
+    "warningThresholdRatio": 0.70,
+    "immunePopupCooldownSec": 0.90
   },
-  "sun_crit": {
-    "missBonusBasisPoints": 200,
-    "baseChargePercent": 10,
-    "chargePercent": 40,
-    "rewardMinUnits": 1,
-    "rewardMaxUnits": 2,
-    "primalRewardMinUnits": 1,
-    "primalRewardMaxUnits": 1
-  },
+  "sun_crit": {"missBonusBasisPoints": 200, "baseChargePercent": 10, "chargePercent": 40, "rewardMinUnits": 1, "rewardMaxUnits": 2, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 1},
   "enemy_hexes": {
-    "jack_death_box": {
-      "offset_px": -70,
-      "damage_multiplier": 1.0
-    },
-    "gargantuar_ally_throw": {
-      "health_threshold": 0.7,
-      "red_eye_cooldown_sec": 3.5
-    },
-    "armor_relay": {
-      "pickupMoveSpeedPercent": 20,
-      "pickupDurationSec": 3.0,
-      "pickupHealPercent": 25,
-      "easterEggDropPercent": 30,
-      "impAirPickupPercent": 1
-    }
+    "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},
+    "gargantuar_ally_throw": {"health_threshold": 0.70, "red_eye_cooldown_sec": 3.5},
+    "armor_relay": {"pickupMoveSpeedPercent": 20, "pickupDurationSec": 3.0, "pickupHealPercent": 25, "easterEggDropPercent": 30, "impAirPickupPercent": 1}
   },
   "plant_health": {
     "0": 300,
@@ -273,7 +234,7 @@
   "gargantuar_throw": {
     "animation_ticks": 75,
     "throw_fall_damage_ratio": 0.25,
-    "bounce_fall_damage_ratio": 0.5,
+    "bounce_fall_damage_ratio": 0.50,
     "tallnut_intercept_stun_ticks": 125
   },
   "blind_box": {
@@ -326,44 +287,17 @@
     "draft_weight": 100
   },
   "bonkchoy": {
-    "cost": 150,
-    "cooldown_ticks": 750,
-    "interval_ticks": 28,
-    "damage": 15,
-    "range_px": 116,
-    "back_range_px": 100,
-    "uppercut_health_percent": 35,
-    "heavy_percent": 250,
-    "bleed_ticks": 50,
-    "assist_ticks": 300,
-    "energy": 15,
-    "elite_energy": 30,
-    "summon_percent": 50,
-    "ult_range_px": 56,
-    "ult_front_range_px": 116,
-    "ult_area_back_px": 120,
-    "ult_area_front_px": 150,
-    "ult_start_ticks": 35,
-    "ult_ticks": 150,
-    "ult_step_ticks": 15,
-    "ult_damage": 65,
-    "ult_end_ticks": 33,
-    "ult_element_ratio": 0.25,
-    "draft_weight": 100
+    "cost": 150, "cooldown_ticks": 750, "interval_ticks": 28, "damage": 15,
+    "range_px": 116, "back_range_px": 100, "uppercut_health_percent": 35, "heavy_percent": 250, "bleed_ticks": 50,
+    "assist_ticks": 300, "energy": 15, "elite_energy": 30, "summon_percent": 50,
+    "ult_range_px": 56, "ult_front_range_px": 116, "ult_area_back_px": 120, "ult_area_front_px": 150,
+    "ult_start_ticks": 35, "ult_ticks": 150, "ult_step_ticks": 15,
+    "ult_damage": 65, "ult_end_ticks": 33, "ult_element_ratio": 0.25, "draft_weight": 100
   },
   "lightning_reed": {
-    "cost": 125,
-    "cooldown_ticks": 750,
-    "interval_ticks": 140,
-    "draft_weight": 100,
-    "back_range_px": 60,
-    "range_px": 360,
-    "damage": 12,
-    "shock_percent": 12,
-    "bounces": 3,
-    "chain_damage": 10,
-    "chain_shock_percent": 8,
-    "radius_px": 140
+    "cost": 125, "cooldown_ticks": 750, "interval_ticks": 140, "draft_weight": 100,
+    "back_range_px": 60, "range_px": 360, "damage": 12, "shock_percent": 12,
+    "bounces": 3, "chain_damage": 10, "chain_shock_percent": 8, "radius_px": 140
   },
   "solar_sage": {
     "sunCost": 75,
@@ -406,11 +340,7 @@
     "rangeRowsHalf": 1,
     "draft_weight": 100,
     "stars": {
-      "thresholds": [
-        1500,
-        7500,
-        35000
-      ],
+      "thresholds": [1500, 7500, 35000],
       "star1AttackSpeedBonusPercent": 12,
       "star2BurnBuildupFlatBonusPercent": 5,
       "star2ElementalTargetDamageBonusPercent": 15,
@@ -422,127 +352,34 @@
   },
   "plant_stars": {
     "lightning_reed": {
-      "1": {
-        "threshold": 1500,
-        "ratePercent": 12
-      },
-      "2": {
-        "threshold": 7500,
-        "ratePercent": 12,
-        "reedBounces": 2,
-        "reedBonusPercent": 20
-      },
-      "3": {
-        "threshold": 35000,
-        "ratePercent": 12,
-        "reedBounces": 2,
-        "reedBonusPercent": 20,
-        "reedEvery": 5,
-        "reedDirectPercent": 250,
-        "reedShockPercent": 200,
-        "reedRadiusPx": 180,
-        "reedChainPercent": 150,
-        "reedBlastRadiusPx": 90,
-        "reedBlastDamage": 25
-      }
+      "1": { "threshold": 1500, "ratePercent": 12 },
+      "2": { "threshold": 7500, "ratePercent": 12, "reedBounces": 2, "reedBonusPercent": 20 },
+      "3": { "threshold": 35000, "ratePercent": 12, "reedBounces": 2, "reedBonusPercent": 20, "reedEvery": 5, "reedDirectPercent": 250, "reedShockPercent": 200, "reedRadiusPx": 180, "reedChainPercent": 150, "reedBlastRadiusPx": 90, "reedBlastDamage": 25 }
     },
     "bonkchoy": {
-      "1": {
-        "threshold": 1000,
-        "ratePercent": 12
-      },
-      "2": {
-        "threshold": 5000,
-        "ratePercent": 12,
-        "bonkEnergyPercent": 35
-      },
-      "3": {
-        "threshold": 25000,
-        "ratePercent": 12,
-        "initialArmor": 500,
-        "bonkEnergyPercent": 35,
-        "bonkHealPercent": 35,
-        "bonkSpeedPercent": 25,
-        "bonkSpeedTicks": 400
-      }
+      "1": { "threshold": 1000, "ratePercent": 12 },
+      "2": { "threshold": 5000, "ratePercent": 12, "bonkEnergyPercent": 35 },
+      "3": { "threshold": 25000, "ratePercent": 12, "initialArmor": 500, "bonkEnergyPercent": 35, "bonkHealPercent": 35, "bonkSpeedPercent": 25, "bonkSpeedTicks": 400 }
     },
     "primal_peashooter": {
-      "1": {
-        "threshold": 1000,
-        "ratePercent": 12
-      },
-      "2": {
-        "threshold": 5000,
-        "ratePercent": 12,
-        "rockControlBonus": 15,
-        "rockHeavyDamagePercent": 20
-      },
-      "3": {
-        "threshold": 25000,
-        "ratePercent": 12,
-        "rockControlBonus": 15,
-        "rockHeavyDamagePercent": 20,
-        "rockEvery": 3,
-        "rockDirectPercent": 150,
-        "rockSplashPercent": 40,
-        "rockRadiusPx": 60
-      }
+      "1": { "threshold": 1000, "ratePercent": 12 },
+      "2": { "threshold": 5000, "ratePercent": 12, "rockControlBonus": 15, "rockHeavyDamagePercent": 20 },
+      "3": { "threshold": 25000, "ratePercent": 12, "rockControlBonus": 15, "rockHeavyDamagePercent": 20, "rockEvery": 3, "rockDirectPercent": 150, "rockSplashPercent": 40, "rockRadiusPx": 60 }
     },
     "primal_sunflower": {
-      "1": {
-        "threshold": 300000,
-        "ratePercent": 12
-      },
-      "2": {
-        "threshold": 2000000,
-        "ratePercent": 12,
-        "healthPercent": 50,
-        "cooldownReducePercent": 15
-      },
-      "3": {
-        "threshold": 30000000,
-        "ratePercent": 12,
-        "healthPercent": 50,
-        "cooldownReducePercent": 15,
-        "giantSunChancePercent": 25,
-        "lossRefundTicks": 1000,
-        "lossRefundCap": 50
-      }
+      "1": { "threshold": 300000, "ratePercent": 12 },
+      "2": { "threshold": 2000000, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15 },
+      "3": { "threshold": 30000000, "ratePercent": 12, "healthPercent": 50, "cooldownReducePercent": 15, "giantSunChancePercent": 25, "lossRefundTicks": 1000, "lossRefundCap": 50 }
     },
     "iceberg_lettuce": {
-      "1": {
-        "threshold": 80,
-        "cooldownReducePercent": 15
-      },
-      "2": {
-        "threshold": 320,
-        "cooldownReducePercent": 15,
-        "icebergOuterPercent": 5
-      },
-      "3": {
-        "threshold": 1200,
-        "cooldownReducePercent": 15,
-        "icebergOuterPercent": 5,
-        "icebergBuildupBonusPercent": 40,
-        "icebergBlastDamage": 80
-      }
+      "1": { "threshold": 80, "cooldownReducePercent": 15 },
+      "2": { "threshold": 320, "cooldownReducePercent": 15, "icebergOuterPercent": 5 },
+      "3": { "threshold": 1200, "cooldownReducePercent": 15, "icebergOuterPercent": 5, "icebergBuildupBonusPercent": 40, "icebergBlastDamage": 80 }
     },
     "bloomerang": {
-      "1": {
-        "threshold": 1000,
-        "ratePercent": 12
-      },
-      "2": {
-        "threshold": 5000,
-        "ratePercent": 12,
-        "extraPassHits": 1
-      },
-      "3": {
-        "threshold": 25000,
-        "ratePercent": 12,
-        "extraPassHits": 1,
-        "returnDamagePercent": 50
-      }
+      "1": { "threshold": 1000, "ratePercent": 12 },
+      "2": { "threshold": 5000, "ratePercent": 12, "extraPassHits": 1 },
+      "3": { "threshold": 25000, "ratePercent": 12, "extraPassHits": 1, "returnDamagePercent": 50 }
     },
     "spikerock": {
       "1": {
@@ -1412,67 +1249,17 @@
   "perk_pool": {
     "commonChancePercent": 70
   },
-  "augment_tier_weights": {
-    "silver": 30,
-    "gold": 50,
-    "prismatic": 20
-  },
+  "augment_tier_weights": {"silver": 30, "gold": 50, "prismatic": 20},
   "perks": {
-    "family-pea-burn": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 8
-    },
-    "family-pea-poison": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 8
-    },
-    "family-pea-freeze": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 8
-    },
-    "family-pea-shock": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 8
-    },
-    "family-pea-barrage": {
-      "enabled": true,
-      "weight": 1,
-      "damagePercent": 40,
-      "critRatePercent": 35,
-      "pierceCount": 3,
-      "shockwaveRadiusPx": 115,
-      "secondHitPercent": 60,
-      "laterHitPercent": 40,
-      "shockwaveElementRatio": 0.5
-    },
-    "family-lobber-burn": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 20,
-      "splashBuildupPercent": 5
-    },
-    "family-lobber-poison": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 20,
-      "splashBuildupPercent": 5
-    },
-    "family-lobber-freeze": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 20,
-      "splashBuildupPercent": 5
-    },
-    "family-lobber-shock": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 20,
-      "splashBuildupPercent": 5
-    },
+    "family-pea-burn": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-poison": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-freeze": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-shock": {"enabled": true, "weight": 1, "buildupPercent": 8},
+    "family-pea-barrage": {"enabled": true, "weight": 1, "damagePercent": 40, "critRatePercent": 35, "pierceCount": 3, "shockwaveRadiusPx": 115, "secondHitPercent": 60, "laterHitPercent": 40, "shockwaveElementRatio": 0.5},
+    "family-lobber-burn": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-poison": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-freeze": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
+    "family-lobber-shock": {"enabled": true, "weight": 1, "buildupPercent": 20, "splashBuildupPercent": 5},
     "family-lobber-meteor-rain": {
       "enabled": true,
       "weight": 1,
@@ -1494,89 +1281,19 @@
       "highLoadMergeMaxProjectiles": 200,
       "highLoadDirectSettleMaxProjectiles": 400
     },
-    "family-mushroom-burn": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 6
-    },
-    "family-mushroom-freeze": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 6
-    },
-    "family-mushroom-shock": {
-      "enabled": true,
-      "weight": 1,
-      "buildupPercent": 6
-    },
+    "family-mushroom-burn": {"enabled": true, "weight": 1, "buildupPercent": 6},
+    "family-mushroom-freeze": {"enabled": true, "weight": 1, "buildupPercent": 6},
+    "family-mushroom-shock": {"enabled": true, "weight": 1, "buildupPercent": 6},
     "family-mushroom-spore-burst": {
-      "enabled": true,
-      "weight": 1,
-      "damagePercent": 45,
-      "critRatePercent": 25,
-      "radiusPx": 170,
-      "durationTicks": 15,
-      "soloMultiplier": 4,
-      "pairMultiplier": 2,
-      "crowdMultiplier": 1,
-      "puffBuildupPercent": 12,
-      "fumeBuildupPercent": 16,
-      "gloomBuildupPercent": 6
+      "enabled": true, "weight": 1, "damagePercent": 45, "critRatePercent": 25,
+      "radiusPx": 170, "durationTicks": 15,
+      "soloMultiplier": 4, "pairMultiplier": 2, "crowdMultiplier": 1,
+      "puffBuildupPercent": 12, "fumeBuildupPercent": 16, "gloomBuildupPercent": 6
     },
-    "stats": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 0,
-      "percentPerLevel": 10,
-      "qualityPercents": {
-        "1": 10,
-        "2": 15,
-        "3": 20
-      }
-    },
-    "production": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 0,
-      "percentPerLevel": 10,
-      "qualityPercents": {
-        "1": 10,
-        "2": 15,
-        "3": 20
-      }
-    },
-    "haste": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 0,
-      "percentPerLevel": 10,
-      "qualityPercents": {
-        "1": 10,
-        "2": 15,
-        "3": 20
-      },
-      "cooldownReducePercent": {
-        "1": 7,
-        "2": 10,
-        "3": 15
-      }
-    },
-    "intensity": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 0,
-      "percentPerLevel": 5,
-      "qualityPercents": {
-        "1": 5,
-        "2": 10,
-        "3": 15
-      },
-      "elementBuildupPercent": {
-        "1": 10,
-        "2": 20,
-        "3": 30
-      }
-    },
+    "stats": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
+    "production": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}},
+    "haste": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "cooldownReducePercent": {"1": 7, "2": 10, "3": 15}},
+    "intensity": {"enabled": true, "weight": 1, "maxLevel": 0, "percentPerLevel": 5, "qualityPercents": {"1": 5, "2": 10, "3": 15}, "elementBuildupPercent": {"1": 10, "2": 20, "3": 30}},
     "pea-double-shot": {
       "enabled": true,
       "weight": 1,
@@ -1615,16 +1332,8 @@
       "rangeTiles": 1,
       "cooldownTicks": 100
     },
-    "super-glove": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "cooldownTicks": 500
-    },
-    "bottomless-pocket": {
-      "enabled": true,
-      "weight": 1
-    },
+    "super-glove": {"enabled": true, "weight": 1, "maxLevel": 1, "cooldownTicks": 500},
+    "bottomless-pocket": {"enabled": true, "weight": 1},
     "potato-blazing-mine": {
       "enabled": true,
       "weight": 1,
@@ -1673,17 +1382,7 @@
       "percentPerLevel": 0,
       "sunDiscount": 25
     },
-    "flower-discount": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "percentPerLevel": 15,
-      "qualityPercents": {
-        "1": 0,
-        "2": 15,
-        "3": 25
-      }
-    },
+    "flower-discount": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 15, "qualityPercents": {"1": 0, "2": 15, "3": 25}},
     "bonk-master": {
       "enabled": true,
       "weight": 1,
@@ -1788,14 +1487,7 @@
       "durationTicks": 500,
       "speedPercentPerHit": 1
     },
-    "hoarding": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "percentPerLevel": 0,
-      "intervalTicks": 300,
-      "moneyBonusPercent": 10
-    },
+    "hoarding": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 0, "intervalTicks": 300, "moneyBonusPercent": 10},
     "final-execution": {
       "enabled": true,
       "weight": 1,
@@ -1813,95 +1505,12 @@
       "maxLevel": 1,
       "percentPerLevel": 0
     },
-    "chosen-one": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "percentPerLevel": 0,
-      "bonusPercent": 33,
-      "cooldownReducePercent": 15
-    },
-    "reserve": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 0,
-      "uniquePerQuality": true,
-      "percentPerLevel": 25,
-      "qualityPercents": {
-        "1": 25,
-        "2": 50,
-        "3": 100
-      },
-      "flagSun": {
-        "1": 50,
-        "2": 100,
-        "3": 150
-      }
-    },
-    "double_magazine": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "quality": 2,
-      "max_charges": 2
-    },
-    "slot-machine": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "percentPerLevel": 10,
-      "qualityPercents": {
-        "1": 10,
-        "2": 15,
-        "3": 20
-      },
-      "slotCount": {
-        "1": 1,
-        "2": 2,
-        "3": 3
-      },
-      "cooldownReducePercent": {
-        "1": 20,
-        "2": 35,
-        "3": 50
-      },
-      "sunDiscountPercent": {
-        "1": 30,
-        "2": 40,
-        "3": 50
-      },
-      "idleRerollSeconds": {
-        "1": 45.0,
-        "2": 35.0,
-        "3": 25.0
-      },
-      "purplePityPlantings": {
-        "1": 0,
-        "2": 0,
-        "3": 0
-      },
-      "jackpotPercent": {
-        "1": 0,
-        "2": 0,
-        "3": 5
-      }
-    },
-    "critical-rhythm": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "critRatePercent": 15,
-      "speedPercentPerStack": 5,
-      "maxStacks": 5,
-      "durationTicks": 500
-    },
-    "slow-tempo": {
-      "enabled": true,
-      "weight": 1,
-      "maxLevel": 1,
-      "damagePercent": 20,
-      "flightSlowPercent": 20
-    },
+    "chosen-one": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 0, "bonusPercent": 33, "cooldownReducePercent": 15},
+    "reserve": {"enabled": true, "weight": 1, "maxLevel": 0, "uniquePerQuality": true, "percentPerLevel": 25, "qualityPercents": {"1": 25, "2": 50, "3": 100}, "flagSun": {"1": 50, "2": 100, "3": 150}},
+    "double_magazine": {"enabled": true, "weight": 1, "maxLevel": 1, "quality": 2, "max_charges": 2},
+    "slot-machine": {"enabled": true, "weight": 1, "maxLevel": 1, "percentPerLevel": 10, "qualityPercents": {"1": 10, "2": 15, "3": 20}, "slotCount": {"1": 1, "2": 2, "3": 3}, "cooldownReducePercent": {"1": 20, "2": 35, "3": 50}, "sunDiscountPercent": {"1": 30, "2": 40, "3": 50}, "idleRerollSeconds": {"1": 45.0, "2": 35.0, "3": 25.0}, "purplePityPlantings": {"1": 0, "2": 0, "3": 0}, "jackpotPercent": {"1": 0, "2": 0, "3": 5}},
+    "critical-rhythm": {"enabled": true, "weight": 1, "maxLevel": 1, "critRatePercent": 15, "speedPercentPerStack": 5, "maxStacks": 5, "durationTicks": 500},
+    "slow-tempo": {"enabled": true, "weight": 1, "maxLevel": 1, "damagePercent": 20, "flightSlowPercent": 20},
     "transmutation": {
       "enabled": true,
       "weight": 1,
@@ -1946,46 +1555,17 @@
       "freeRerollsPerStage": 2
     }
   },
-  "openingSun": {
-    "base": 50,
-    "hexCap": 175
-  },
+  "openingSun": {"base": 50, "hexCap": 175},
   "seatModifiers": [
-    {
-      "budget_mult": 1.0,
-      "elite_weight_mult": 1.0,
-      "bonus_sun": 0,
-      "seed_cd_reduction": 0.0
-    },
-    {
-      "budget_mult": 1.2,
-      "elite_weight_mult": 1.15,
-      "bonus_sun": 75,
-      "seed_cd_reduction": 0.0
-    },
-    {
-      "budget_mult": 1.5,
-      "elite_weight_mult": 1.35,
-      "bonus_sun": 125,
-      "seed_cd_reduction": 0.08
-    },
-    {
-      "budget_mult": 2.0,
-      "elite_weight_mult": 1.6,
-      "bonus_sun": 200,
-      "seed_cd_reduction": 0.15
-    }
+    {"budget_mult": 1.0, "elite_weight_mult": 1.0, "bonus_sun": 0, "seed_cd_reduction": 0.0},
+    {"budget_mult": 1.2, "elite_weight_mult": 1.15, "bonus_sun": 75, "seed_cd_reduction": 0.0},
+    {"budget_mult": 1.5, "elite_weight_mult": 1.35, "bonus_sun": 125, "seed_cd_reduction": 0.08},
+    {"budget_mult": 2.0, "elite_weight_mult": 1.6, "bonus_sun": 200, "seed_cd_reduction": 0.15}
   ],
   "waves": {
-    "flagHealthBonus": {
-      "hardPerFlag": 0.06,
-      "extremePerFlag": 0.08
-    },
+    "flagHealthBonus": {"hardPerFlag": 0.06, "extremePerFlag": 0.08},
     "multiplayerBodyHealthBonusPerExtraSeat": 0.05,
-    "speedBonus": {
-      "hardPerWave": 0.01,
-      "extremePerWave": 0.02
-    },
+    "speedBonus": {"hardPerWave": 0.01, "extremePerWave": 0.02},
     "timing": {
       "firstTicks": 2000,
       "flagTicks": 4500,
@@ -3014,12 +2594,12 @@
       "zombieHealthMultiplier": 0.65,
       "armorHealthMultiplier": 0.55,
       "flagBudgetMultiplier": 1.85,
-      "eliteWeightMultiplier": 0.5,
-      "variantWeightMultiplier": 0.3,
+      "eliteWeightMultiplier": 0.50,
+      "variantWeightMultiplier": 0.30,
       "maxVariantId": 8,
       "seatBudgetMultiplierCap": 1.35,
       "speedBonusCapPercent": 15,
-      "threatZombieWeightMultiplier": 0.3,
+      "threatZombieWeightMultiplier": 0.30,
       "maxThreatZombiesPerWave": 2,
       "disallowGigaGargantuar": true
     },
@@ -3035,12 +2615,7 @@
   "boss_zomboss": {
     "enabled": true,
     "lockFlowerPotSlot4": false,
-    "playerHealthScale": [
-      1.0,
-      1.5,
-      2.0,
-      2.5
-    ],
+    "playerHealthScale": [1.0, 1.5, 2.0, 2.5],
     "difficultyHealthMultiplier": {
       "fast": 0.75,
       "normal": 1.0,
@@ -3048,7 +2623,7 @@
       "extreme": 1.8
     },
     "phaseThresholds": {
-      "p2": 0.8,
+      "p2": 0.80,
       "p3": 0.25
     },
     "elementBuildupMultiplier": 0.05,
@@ -3059,12 +2634,7 @@
     "allowElementInterruptInPhase3": false,
     "executeFallbackDamagePercent": 3.0,
     "iceFireBallElementInterruptThreshold": 260,
-    "iceFireBallInterruptPlayerScale": [
-      1.0,
-      1.5,
-      2.0,
-      2.5
-    ],
+    "iceFireBallInterruptPlayerScale": [1.0, 1.5, 2.0, 2.5],
     "iceFireBallInterruptEscalationPercent": 25,
     "iceFireBallInterruptEscalationMaxPercent": 100,
     "actions": {
@@ -3256,10 +2826,7 @@
     "mutatorHijack": {
       "enabled": true,
       "durationSec": 20.0,
-      "pool": [
-        "lightning_night",
-        "blind_box"
-      ]
+      "pool": ["lightning_night", "blind_box"]
     }
   },
   "hex_corruption": {
@@ -3274,79 +2841,19 @@
     "pactChance": 0.07,
     "secondStepAmpChance": 0.04,
     "secondStepPactChance": 0.05,
-    "scoreModeRefreshSunCosts": [
-      5,
-      25,
-      50,
-      100,
-      200,
-      400
-    ],
+    "scoreModeRefreshSunCosts": [5, 25, 50, 100, 200, 400],
     "affixes": {
-      "corrupt_hp": {
-        "silver": 15,
-        "gold": 28,
-        "prismatic": 45,
-        "cap": 100
-      },
-      "corrupt_armor": {
-        "silver": 18,
-        "gold": 32,
-        "prismatic": 50,
-        "cap": 100
-      },
-      "corrupt_speed": {
-        "silver": 6,
-        "gold": 12,
-        "prismatic": 18,
-        "cap": 36
-      },
-      "corrupt_bite": {
-        "silver": 20,
-        "gold": 38,
-        "prismatic": 60,
-        "cap": 120
-      },
-      "corrupt_elem_resist": {
-        "silver": 12,
-        "gold": 22,
-        "prismatic": 35,
-        "cap": 60
-      },
-      "corrupt_opening_sun": {
-        "silver": 25,
-        "gold": 50,
-        "prismatic": 75,
-        "cap": 125,
-        "minOpeningSun": 50
-      },
-      "corrupt_supply_shortage": {
-        "silver": 100,
-        "gold": 200,
-        "prismatic": 0,
-        "cap": 300,
-        "minTransitionSupplySun": 100
-      },
-      "global_damage_reduction": {
-        "silver": 5,
-        "gold": 10,
-        "prismatic": 15,
-        "cap": 25
-      },
-      "explosion_resistance": {
-        "silver": 12,
-        "gold": 22,
-        "prismatic": 35,
-        "cap": 55
-      }
+      "corrupt_hp": { "silver": 15, "gold": 28, "prismatic": 45, "cap": 100 },
+      "corrupt_armor": { "silver": 18, "gold": 32, "prismatic": 50, "cap": 100 },
+      "corrupt_speed": { "silver": 6, "gold": 12, "prismatic": 18, "cap": 36 },
+      "corrupt_bite": { "silver": 20, "gold": 38, "prismatic": 60, "cap": 120 },
+      "corrupt_elem_resist": { "silver": 12, "gold": 22, "prismatic": 35, "cap": 60 },
+      "corrupt_opening_sun": { "silver": 25, "gold": 50, "prismatic": 75, "cap": 125, "minOpeningSun": 50 },
+      "corrupt_supply_shortage": { "silver": 100, "gold": 200, "prismatic": 0, "cap": 300, "minTransitionSupplySun": 100 },
+      "global_damage_reduction": { "silver": 5, "gold": 10, "prismatic": 15, "cap": 25 },
+      "explosion_resistance": { "silver": 12, "gold": 22, "prismatic": 35, "cap": 55 }
     },
-    "prismaticAffixes": [
-      "damage_cap",
-      "unyielding_march",
-      "nano_repair",
-      "gargantuar_ally_throw",
-      "steel_reinforcement"
-    ]
+    "prismaticAffixes": ["damage_cap", "unyielding_march", "nano_repair", "gargantuar_ally_throw", "steel_reinforcement"]
   },
   "score_mode": {
     "allowStageMutators": false,
@@ -3354,74 +2861,25 @@
     "transitionBaseSupplySun": 400,
     "minTransitionSupplySun": 100,
     "initialSeedSlots": 8,
-    "stageSeedSlots": [
-      8,
-      9,
-      10,
-      10
-    ],
-    "stagePlantPicks": [
-      5,
-      2,
-      2,
-      2
-    ],
-    "stageHexPicks": [
-      3,
-      1,
-      1,
-      1
-    ],
-    "stageValueBudgets": [
-      300,
-      440,
-      600
-    ],
-    "stageWaveCounts": [
-      8,
-      10,
-      12
-    ],
+    "stageSeedSlots": [8, 9, 10, 10],
+    "stagePlantPicks": [5, 2, 2, 2],
+    "stageHexPicks": [3, 1, 1, 1],
+    "stageValueBudgets": [300, 440, 600],
+    "stageWaveCounts": [8, 10, 12],
     "bpPerValue": 100,
     "p1FootballMinWave": 4,
     "p1GargantuarMinWave": 6,
     "sunValueDropThresholdsByStage": {
-      "1": [
-        1,
-        1,
-        2,
-        2,
-        4,
-        4,
-        6,
-        8,
-        10
-      ],
-      "2": [
-        4,
-        6,
-        8,
-        10
-      ],
-      "3": [
-        6,
-        8,
-        10
-      ],
-      "4": [
-        10
-      ]
+      "1": [1, 1, 2, 2, 4, 4, 6, 8, 10],
+      "2": [4, 6, 8, 10],
+      "3": [6, 8, 10],
+      "4": [10]
     },
     "sunDropAmount": 50,
     "p4SustainBpPercent": 25,
     "baseScorePerValue": 50,
     "defaultPlantRefundPercent": 0,
-    "stageClearBonus": [
-      4000,
-      6000,
-      10000,
-      15000
-    ],
+    "stageClearBonus": [4000, 6000, 10000, 15000],
     "mowerBonusPerSlot": 4000,
     "remainingSunScorePerSun": 1,
     "survivingPlantScorePerSun": 0,
@@ -3522,15 +2980,9 @@
       "scoreWeight": 120,
       "raceMinStage": 2,
       "raceMaxStage": null,
-      "raceAllowedDifficulties": [
-        "hard",
-        "extreme"
-      ],
+      "raceAllowedDifficulties": ["hard", "extreme"],
       "raceMaxPerRun": 1,
-      "scoreAllowedStages": [
-        2,
-        3
-      ]
+      "scoreAllowedStages": [2, 3]
     },
     {
       "id": "dark_ages",
@@ -3543,16 +2995,13 @@
       "raceMaxStage": null,
       "raceAllowedDifficulties": null,
       "raceMaxPerRun": 1,
-      "scoreAllowedStages": [
-        1,
-        2,
-        3
-      ]
+      "scoreAllowedStages": [1, 2, 3]
     }
   ],
   "map_mechanics": {
     "ancient_egypt": {
       "explorerWeightMultiplier": 1.5,
+      "tombRaiserWeightMultiplier": 1.5,
       "highOccupancyMutatorScale": 0.6,
       "sandstorm": {
         "enabled": true,
@@ -3564,210 +3013,36 @@
         "explorerLandingColMin": 6,
         "explorerLandingColMax": 7,
         "race": {
-          "fast": {
-            "minWave": 4,
-            "maxTriggers": 2,
-            "waveChancePercent": 40,
-            "flagChancePercent": 80,
-            "minZombies": 1,
-            "maxZombies": 2,
-            "allowFootball": false,
-            "allowExplorer": false
-          },
-          "normal": {
-            "minWave": 4,
-            "maxTriggers": 3,
-            "waveChancePercent": 45,
-            "flagChancePercent": 85,
-            "minZombies": 1,
-            "maxZombies": 2,
-            "allowFootball": false,
-            "allowExplorer": false
-          },
-          "hard": {
-            "minWave": 4,
-            "maxTriggers": 4,
-            "waveChancePercent": 50,
-            "flagChancePercent": 90,
-            "minZombies": 1,
-            "maxZombies": 3,
-            "allowFootball": true,
-            "allowExplorer": true
-          },
-          "extreme": {
-            "minWave": 3,
-            "maxTriggers": 5,
-            "waveChancePercent": 55,
-            "flagChancePercent": 95,
-            "minZombies": 2,
-            "maxZombies": 3,
-            "allowFootball": true,
-            "allowExplorer": true
-          }
+          "fast":    { "minWave": 4, "maxTriggers": 2, "waveChancePercent": 40, "flagChancePercent": 80, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "normal":  { "minWave": 4, "maxTriggers": 3, "waveChancePercent": 45, "flagChancePercent": 85, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "hard":    { "minWave": 4, "maxTriggers": 4, "waveChancePercent": 50, "flagChancePercent": 90, "minZombies": 1, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  },
+          "extreme": { "minWave": 3, "maxTriggers": 5, "waveChancePercent": 55, "flagChancePercent": 95, "minZombies": 2, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  }
         },
         "score": {
-          "p1": {
-            "minWave": 4,
-            "maxTriggers": 2,
-            "waveChancePercent": 40,
-            "flagChancePercent": 80,
-            "minZombies": 1,
-            "maxZombies": 2,
-            "allowFootball": false,
-            "allowExplorer": false
-          },
-          "p2": {
-            "minWave": 4,
-            "maxTriggers": 3,
-            "waveChancePercent": 45,
-            "flagChancePercent": 85,
-            "minZombies": 1,
-            "maxZombies": 2,
-            "allowFootball": true,
-            "allowExplorer": true
-          },
-          "p3": {
-            "minWave": 4,
-            "maxTriggers": 4,
-            "waveChancePercent": 50,
-            "flagChancePercent": 90,
-            "minZombies": 1,
-            "maxZombies": 3,
-            "allowFootball": true,
-            "allowExplorer": true
-          },
-          "p4": {
-            "everyNBatches": 3,
-            "maxTriggers": 0,
-            "waveChancePercent": 65,
-            "flagChancePercent": 100,
-            "minZombies": 1,
-            "maxZombies": 3,
-            "allowFootball": true,
-            "allowExplorer": true
-          }
+          "p1": { "minWave": 4, "maxTriggers": 2, "waveChancePercent": 40, "flagChancePercent": 80, "minZombies": 1, "maxZombies": 2, "allowFootball": false, "allowExplorer": false },
+          "p2": { "minWave": 4, "maxTriggers": 3, "waveChancePercent": 45, "flagChancePercent": 85, "minZombies": 1, "maxZombies": 2, "allowFootball": true,  "allowExplorer": true  },
+          "p3": { "minWave": 4, "maxTriggers": 4, "waveChancePercent": 50, "flagChancePercent": 90, "minZombies": 1, "maxZombies": 3, "allowFootball": true,  "allowExplorer": true  },
+          "p4": { "everyNBatches": 3, "maxTriggers": 0, "waveChancePercent": 65, "flagChancePercent": 100, "minZombies": 1, "maxZombies": 3, "allowFootball": true, "allowExplorer": true }
         }
       },
       "gravestones": {
         "minCol": 4,
         "maxCol": 8,
         "race": {
-          "fast": {
-            "initialCount": 5,
-            "waveChancePercent": 50,
-            "waveCount": 1,
-            "waveCountMax": 1,
-            "flagCount": 2,
-            "flagCountMax": 2,
-            "maxActive": 9,
-            "hp": 350,
-            "initialRowCap": 2
-          },
-          "normal": {
-            "initialCount": 6,
-            "initialCountMax": 7,
-            "waveChancePercent": 100,
-            "waveCount": 1,
-            "waveCountMax": 1,
-            "flagCount": 2,
-            "flagCountMax": 2,
-            "maxActive": 11,
-            "hp": 450,
-            "initialRowCap": 3
-          },
-          "hardEarly": {
-            "initialCount": 7,
-            "waveChancePercent": 100,
-            "waveCount": 1,
-            "waveCountMax": 2,
-            "flagCount": 3,
-            "flagCountMax": 3,
-            "maxActive": 12,
-            "hp": 550,
-            "initialRowCap": 3
-          },
-          "hardLate": {
-            "initialCount": 10,
-            "waveChancePercent": 100,
-            "waveCount": 1,
-            "waveCountMax": 2,
-            "flagCount": 3,
-            "flagCountMax": 3,
-            "maxActive": 14,
-            "hp": 550,
-            "initialRowCap": 3
-          },
-          "extremeEarly": {
-            "initialCount": 9,
-            "waveChancePercent": 100,
-            "waveCount": 2,
-            "waveCountMax": 2,
-            "flagCount": 3,
-            "flagCountMax": 4,
-            "maxActive": 14,
-            "hp": 650,
-            "initialRowCap": 3
-          },
-          "extremeLate": {
-            "initialCount": 12,
-            "waveChancePercent": 100,
-            "waveCount": 2,
-            "waveCountMax": 2,
-            "flagCount": 3,
-            "flagCountMax": 4,
-            "maxActive": 16,
-            "hp": 650,
-            "initialRowCap": 3
-          }
+          "fast":         { "initialCount": 5,  "waveChancePercent": 50,  "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 9,  "hp": 350, "initialRowCap": 2 },
+          "normal":       { "initialCount": 6,  "initialCountMax": 7, "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 11, "hp": 450, "initialRowCap": 3 },
+          "hardEarly":    { "initialCount": 7,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 12, "hp": 550, "initialRowCap": 3 },
+          "hardLate":     { "initialCount": 10, "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 14, "hp": 550, "initialRowCap": 3 },
+          "extremeEarly": { "initialCount": 9,  "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 4, "maxActive": 14, "hp": 650, "initialRowCap": 3 },
+          "extremeLate":  { "initialCount": 12, "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 4, "maxActive": 16, "hp": 650, "initialRowCap": 3 }
         },
         "score": {
-          "p1": {
-            "initialCount": 5,
-            "waveChancePercent": 50,
-            "waveCount": 1,
-            "waveCountMax": 1,
-            "flagCount": 2,
-            "flagCountMax": 2,
-            "maxActive": 9,
-            "hp": 350,
-            "initialRowCap": 2
-          },
-          "p2": {
-            "initialCount": 7,
-            "waveChancePercent": 100,
-            "waveCount": 1,
-            "waveCountMax": 1,
-            "flagCount": 2,
-            "flagCountMax": 2,
-            "maxActive": 11,
-            "hp": 450,
-            "initialRowCap": 3
-          },
-          "p3": {
-            "initialCount": 9,
-            "waveChancePercent": 100,
-            "waveCount": 1,
-            "waveCountMax": 2,
-            "flagCount": 3,
-            "flagCountMax": 3,
-            "maxActive": 13,
-            "hp": 550,
-            "initialRowCap": 3
-          },
-          "p4": {
-            "initialCount": 11,
-            "waveChancePercent": 100,
-            "waveCount": 2,
-            "waveCountMax": 2,
-            "flagCount": 3,
-            "flagCountMax": 3,
-            "maxActive": 15,
-            "hp": 650,
-            "initialRowCap": 3
-          }
+          "p1": { "initialCount": 5,  "waveChancePercent": 50,  "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 9,  "hp": 350, "initialRowCap": 2 },
+          "p2": { "initialCount": 7,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 1, "flagCount": 2, "flagCountMax": 2, "maxActive": 11, "hp": 450, "initialRowCap": 3 },
+          "p3": { "initialCount": 9,  "waveChancePercent": 100, "waveCount": 1, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 13, "hp": 550, "initialRowCap": 3 },
+          "p4": { "initialCount": 11, "waveChancePercent": 100, "waveCount": 2, "waveCountMax": 2, "flagCount": 3, "flagCountMax": 3, "maxActive": 15, "hp": 650, "initialRowCap": 3 }
         }
-      },
-      "tombRaiserWeightMultiplier": 1.5
+      }
     }
   }
 }

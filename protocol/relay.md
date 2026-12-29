@@ -261,7 +261,7 @@ V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIF
 
 僵尸投递格式为 `ZOMBIE source id kind row body helmet chill [freeze_meter_bp freeze_immune_ticks]`，阳光为 `SUN source id amount`。接收端生成一枚对应点数的阳光，在草坪生成后按来源座位及 ID 去重。新突破会使相关草坪的旧清场报告失效。
 
-## 公网云存档与观战控制（历史演进：自公网 v33 引入，现行公网 `49` / LAN `"51"`）
+## 公网云存档与观战控制（历史演进：自公网 v33 引入，现行公网 `50` / LAN `"52"`）
 
 仅适用于公网 `/game`（该特性自公网 v33 引入；现行公网主协议版本为 `49`，局域网握手版本为 `"51"`）。`create` 与 `list` 房间条目均新增 `allow_spectate`（默认 `true`），容量支持 `1–4`。`SYNC` 在 `ROOM` 行之后下发 `ALLOW_SPECTATE 0|1`。GET /health 增加 cloud_save_enabled。服务端配置 cloud_save_enabled 默认 false，cloud_save_base_url 与 cloud_save_bearer_token 默认空，cloud_save_timeout_ms 默认 3000。环境变量 PVZ_CLOUD_SAVE_ENABLED、PVZ_CLOUD_SAVE_BASE_URL、PVZ_CLOUD_SAVE_BEARER_TOKEN、PVZ_CLOUD_SAVE_TIMEOUT_MS 优先。生产回调使用 HTTPS，HTTP 仅允许回环地址。缺少有效配置时普通房间继续可用，云请求返回 CLOUD_SAVE_DISABLED。
 
@@ -364,7 +364,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 }
 ```
 
-## 公网 QQ 头像与热发公告（历史演进：自公网 v34–v38 引入，现行公网 `49` / LAN `"51"`）
+## 公网 QQ 头像与热发公告（历史演进：自公网 v34–v38 引入，现行公网 `50` / LAN `"52"`）
 
 仅适用于公网 `/game` 及 `/avatar/*`。现行局域网握手版本为 `"50"`（完全不包含、不解析、不下发 `avatar_token`、`avatar_rev` 或公网公告）；现行公网主协议版本为 `48`（自历史 v38 起 `Request::Create` 与 `HostedListing` 含 `game_mode`，`SYNC` 含 `GAME_MODE 0|1`、`STAGE_SUN <match_id> <sun> <t0> <t1> <t2> <free_rerolls>`、`PERSONAL_CORRUPTIONS`（现行 12 字段定位前缀依次以 `sun_pen supply_shortage global_dr_bp explosive_resist_bp` 结尾后接 `tier:id` 列表）、`SCORE_LEDGER`（过关 5 步账本）与 `AUGMENT ... SLOTS ...`，单槽刷新指令 `AUGMENT_REROLL` / `PLANT_REROLL` 支持 `精打细算` 免费额度不涨价）；战斗同步默认使用 `RelaySync v2`，传统回退观战快照载荷版本维持 `37`。
 
@@ -386,7 +386,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 
 基础协商成功后可发 `COOP_CAP 1 2 1`，响应 `COOP_CAPABLE 1 2 1` 表示支持能力位 0。2P 在控制通道 PartnerStarTableSync 额外声明 `glove-slot`。仅双方支持时，1P 的私有 DualHudState 扩展位 7 表示拥有独立手套槽，紧跟扩展字节写入 u16 小端剩余冷却（0–10000，每秒 100 ticks）。旧端仅用位 5 表示就绪，公开观战帧不带手套状态。光标工具编号和操作权限不变。
 
-## 计分模式（Score Mode）扩展（历史演进：自公网 v38 / LAN v40 引入，现行公网 `49` / LAN `"51"`）
+## 计分模式（Score Mode）扩展（历史演进：自公网 v38 / LAN v40 引入，现行公网 `50` / LAN `"52"`）
 
 - **四步准备流转（`Phase::Prep` = `'R'`）**：计分模式全员在 `Choosing ('C')` 完成 `PICK` 后单向进入 `Prep ('R')`（不可再 `UNPICK`）。客户端发 `PREP_READY match_id` / `PREP_UNREADY match_id` 切换布防就绪；`SYNC` 下发 `PREP match_id ready_count total_count self_ready ready_mask`。全员就绪后进入 `Playing ('P')` 并开始纯战斗计时。
 - **选卡与四幕经济闭环**：P1 开局 `800` 阳光（`allowStageMutators: false` 时跳过全部 10 项关卡变体，5 选 4 不重复标准地形，P1–P3 剔除蹦极），`P1=300/8波`、`P2=440/10波`、`P3=600/12波` 严格等价值守恒；单槽刷新在持有 `score_frugal_reroll`（`free_reroll_charges > 0`）时消耗 `1` 次免费额度、扣 `0` 金币 `0` 阳光且不推进刷新档位。
@@ -395,7 +395,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 - **P4 限时 150 秒混合无限尸潮**：`SYNC` 下发 `ENDLESS match_id seed_u64 remaining_ms`，双端以确定性 `SplitMix64(seed, batch_seq)` 同步批次生成；客户端每次本地触发新批上报 `M match_id ENDLESS_BATCH batch_seq`（回复 `OK`），服务端按暂停感知倒计时归零结单。
 - **统计隔离与双模式排行榜上报**：`stats.db` 的计分模式局写入 `mode = "score_roguelike"`，统计查询支持 `mode=race|relay|coop|score|all`，默认 `race` 合并接力与合作竞速。仅 `levels` 支持 `category=classic|expansion|all`（默认 `all`），关卡项含 `short_name` 和 `category`。`/internal/pvz/speedrun/submit` 顶层扩展 `mode`（`"race"|"score"`）、`result`（`"victory"|"defeat"`）、`reached_stage`、`normalized_rank_score`、`raw_team_total_score`、`team_public_score`、`stages`。路线仅包含已到达的关卡，每项含 `stage`、`terrain_id`、`terrain_name`、`terrain_short_name`、`mutator_id`、`mutator_name`，经典夜间泳池沿用 `fog`（统计为 `night_pool`）。各 `participants[]` 增加 `seat_score` 与 `personal_corruptions`；计分模式破防团灭延后至 `DefeatPending -> Terminal` 冻结并正常上榜。
 
-## 全队契约（历史演进：自公网 v39 / LAN v41 引入，现行公网 `49` / LAN `"51"`）
+## 全队契约（历史演进：自公网 v39 / LAN v41 引入，现行公网 `50` / LAN `"52"`）
 
 本版要求同版本握手。战斗同步默认使用 `RelaySync v2`（传统回退观战快照仍为 v37，单帧上限 32,768 B）。
 
@@ -405,7 +405,7 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 - 计分模式在 ARMOR 的 is_enraged 与 armor_xp 之间增加 VALUE initial_score_bp，传递初始身价（0–15000），不从新增或损毁的防具反推。
 - 白银投票过滤后不足两项时跳过该节点，ENEMY_HEX_NODE match_id 0 0 清除等待状态。
 
-## 单槽刷新预告（历史演进：自公网 v40 / LAN v42 引入，现行公网 `49` / LAN `"51"`）
+## 单槽刷新预告（历史演进：自公网 v40 / LAN v42 引入，现行公网 `50` / LAN `"52"`）
 
 选卡槽编码为 `frame:tier:steps:reroll:pollution:next`，末字段依次以 0、1、2 表示无预告、必增幅、必契约。黄金锁定槽同类预告表示必升彩。普通槽无预告刷新洗净，契约池耗尽时回退同阶，已有锁定保留。现行战斗同步默认使用 `RelaySync v2`（合作开场维持 `CoopIntro v10`，传统回退观战快照维持 `v37`）。
 
@@ -413,18 +413,18 @@ pvz_online_create_room_ex 返回与 pvz_online_peer_open 相同的 Peer。未绑
 
 计分幕索引在服务端从 0 开始，催波请求的 wave 从 1 开始。P1 常规与临时怪池均禁止矿工、气球、红眼，橄榄球与白眼默认从第 4、6 波解锁。蓄阳按 sunValueDropThresholdsByStage 的幕号（1 至 4）读取逐颗价值，末项重复，缺省或空数组回退 10。跨幕保留 bp，仅在开战后下一笔正收益入账时结算。
 
-## 银/金向日葵联机独立终伤加成（历史演进：自公网 v43 / LAN `"45"` 引入，现行公网 `49` / LAN `"51"`）
+## 银/金向日葵联机独立终伤加成（历史演进：自公网 v43 / LAN `"45"` 引入，现行公网 `50` / LAN `"52"`）
 
-- **历史版本号演进**：该特性引入时公网主协议升至 `43`、局域网房间握手 `ROOM_HANDSHAKE_VERSION` 升至 `"45"`（现行生效版本为公网 `49` / LAN `"51"`），不做跨版本兼容。
+- **历史版本号演进**：该特性引入时公网主协议升至 `43`、局域网房间握手 `ROOM_HANDSHAKE_VERSION` 升至 `"45"`（现行生效版本为公网 `50` / LAN `"52"`），不做跨版本兼容。
 - **上行上报**：
   - 公网 `Request::Create` 与 `Request::Join`（含 `watch: true` 观战）新增 `sunflower_trophy: u8`（`0` = 无、`1` = 银向日葵、`2` = 金向日葵，超范围返回 `INVALID`）；
   - 局域网 `HOST`、`JOIN`、`WATCH` 握手末尾（`ext=` 之前）同步携带 `sunflower_trophy`；观战席成员入房即记录该值，不贡献光环，在通过 `WATCH_PLAY` 或 `COOP_INVITE`/`COOP_ACCEPT` 转为参战席/2P 合作搭档时自动继承。
 - **下行同步**：`SYNC` 的 `MEMBER` 行在 `SEAT_MODIFIERS` 之前新增 `TROPHY <0..2>`；`COOP_SEAT` 行在 `<name_hex>` 之后（公网 `<avatar_token> <avatar_rev>` 之前）同样使用显式标签 `TROPHY <0..2>`（空合作槽或 2P 离场写 `TROPHY 0`）。换座、2P 合席/离席、重连与云存档读档续打均按最新成员列表实时重算。
 - **客户端结算口径**：每主战席取 1P 与在席未离场 2P 中的最高奖杯档位计 1 份，观战席不计；本席独立终伤倍率 `1 + (selfPercent + ΣteammatePercent) / 100` 挂载于植物伤害独立后置乘区（默认银 `+3%/+1%`、金 `+5%/+2%`，由 `game_config.json` 的 `sunflower_trophy_bonus` 热更控制），保持 `std::lround` 取整，单机与测试关默认隔离。
 
-## 提线傀儡师（Puppeteer）巡回首领协议（历史演进：自公网 v47 / LAN `"49"` 引入，现行公网 `49` / LAN `"51"`）
+## 提线傀儡师（Puppeteer）巡回首领协议（历史演进：自公网 v47 / LAN `"49"` 引入，现行公网 `50` / LAN `"52"`）
 
-- **版本号演进**：公网主协议由 `46` 升至 `47`，局域网房间握手 `ROOM_HANDSHAKE_VERSION` 由 `"48"` 升至 `"49"`（现行生效版本为公网 `49` / LAN `"51"`），双端须保持一致。
+- **版本号演进**：公网主协议由 `46` 升至 `47`，局域网房间握手 `ROOM_HANDSHAKE_VERSION` 由 `"48"` 升至 `"49"`（现行生效版本为公网 `50` / LAN `"52"`），双端须保持一致。
 - **派发资格与全水池契约**：仅在竞速模式（`GameMode::Race`）、非僵王终关、**非全水池变体（`full_pool` 强制跳过）** 且配置 `boss_puppeteer.enabled == true` 时为该关初始化提线傀儡师；计分模式、僵王关、全水池关及默认关闭状态下不派发且不下发 `PUPPETEER` 行。
 - **配置唯一真相（`game_config.json` -> `boss_puppeteer`）**：统一配置 `enabled`（默认 `false`）、`bossHp`（默认 `13500`，范围 `1000..=500000`）、`puppetHp`（默认 `2700`，范围 `100..=100000`）、`visitDurationTicks`（默认 `3000`，范围 `500..=12000`）、`exposedWindowTicks`（默认 `800`，范围 `100..=3000`）、`summonIntervalTicks`（默认 `700`，范围 `100..=3000`），双端按同一区间校验与读取。
 - **下行同步（`SYNC`）**：在参战席、2P 合作搭档与观战席的 `SYNC` 快照中（`STAGE`/`BOSS` 之后）下发：
