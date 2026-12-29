@@ -5993,3 +5993,138 @@ fn ext_maps_current_stage_strong_mutator_exclusions() {
     let tokens: Vec<&str> = stage_line.split_whitespace().collect();
     assert_eq!(tokens.last().copied(), Some("2"), "expected DarkAges=2 at end of STAGE line: {stage_line}");
 }
+
+#[cfg(feature = "online-server")]
+#[test]
+fn stats_stage_records_ancient_egypt_and_fallbacks() {
+    use crate::stage::{FULL_POOL, LIGHTNING_NIGHT, MapTheme, StageConfig, StageMap, WATERWAY_TRACKS};
+
+    let cfg_json = r#"{
+        "mapThemes": [{
+            "id": "ancient_egypt",
+            "themeId": 1,
+            "baseMap": "day",
+            "extSlot": 32,
+            "raceWeight": 1000000,
+            "scoreWeight": 1000000,
+            "gates": {
+                "raceMinStage": 1,
+                "raceMaxStage": 1,
+                "raceMaxPerRun": 1,
+                "scoreAllowedStages": [1, 2, 3, 4]
+            }
+        }]
+    }"#;
+    let forced_cfg = std::sync::Arc::new(crate::game_config::GameConfig::parse(cfg_json.as_bytes()).unwrap());
+    let mut full_ext = vec![0u64; 33];
+    full_ext[32] = 0x1111_2222;
+
+    // 1. All seats have slot 32 -> AncientEgypt recorded as "ancient_egypt"
+    let now = Instant::now();
+    let settings = RoomSettings::hosted(2, 0, "4567797074", "-").unwrap();
+    let mut state = RoomState::with_game_config("egypt-ok".into(), settings, now, forced_cfg.clone());
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    state.stats_tx = Some(tx);
+    state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &full_ext, key: "k1", identity: "i1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
+    }), now).unwrap();
+    state.admit(2, super::RoomAdmission::Join {
+        profile: super::MemberProfile {
+            extensions: &full_ext, key: "k2", identity: "i2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
+        },
+        password_hex: "-",
+    }, now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    // Ensure deterministic AncientEgypt without random mutator interference on stage 0
+    {
+        let run = state.run.as_mut().unwrap();
+        assert_eq!(run.stages[0].map_theme, MapTheme::AncientEgypt);
+        run.mutators.active_mutator_id = None;
+    }
+    state.stats.as_mut().unwrap().stages.clear();
+    let current = state.run.as_ref().unwrap().current_stage();
+    let recorded = crate::stage::effective_map_meta(
+        &current,
+        state.run.as_ref().unwrap().mutators.active_mutator_id(),
+        state.run.as_ref().unwrap().boss.is_some(),
+    ).id;
+    assert_eq!(recorded, "ancient_egypt");
+    // Also test prepare_stage directly with mutator registry cleared so no random mutator fires
+    state.stage_mutator_registry.clear();
+    state.prepare_stage(now, true, 42);
+    assert_eq!(state.stats.as_ref().unwrap().stages.last().unwrap().level, "ancient_egypt");
+    state.finish(now, 'D');
+    state.return_to_waiting(false, now);
+    let event = rx.try_recv().unwrap();
+    assert_eq!(event.stages.last().unwrap().level, "ancient_egypt");
+
+    // 2. Missing slot 32 on seat 2 -> falls back to Classic "day"
+    let settings2 = RoomSettings::hosted(2, 0, "4567797074", "-").unwrap();
+    let mut state2 = RoomState::with_game_config("egypt-miss".into(), settings2, now, forced_cfg.clone());
+    state2.stage_mutator_registry.clear();
+    let (tx2, rx2) = std::sync::mpsc::sync_channel(4);
+    state2.stats_tx = Some(tx2);
+    state2.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &full_ext, key: "k1", identity: "i1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
+    }), now).unwrap();
+    state2.admit(2, super::RoomAdmission::Join {
+        profile: super::MemberProfile {
+            extensions: &[], key: "k2", identity: "i2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
+        },
+        password_hex: "-",
+    }, now).unwrap();
+    assert_eq!(command(&mut state2, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state2, 1, "START", now), "OK\n");
+    state2.finish(now, 'D');
+    state2.return_to_waiting(false, now);
+    let event2 = rx2.try_recv().unwrap();
+    assert_eq!(event2.stages[0].level, "day");
+
+    // 3. Conflicting mutators on AncientEgypt (LIGHTNING_NIGHT -> "day", FULL_POOL -> "pool", WATERWAY_TRACKS -> "waterway_tracks")
+    for (mutator, expected_level) in [
+        (LIGHTNING_NIGHT, "day"),
+        (FULL_POOL, "pool"),
+        (WATERWAY_TRACKS, "waterway_tracks"),
+    ] {
+        let settings3 = RoomSettings::hosted(2, 0, "4567797074", "-").unwrap();
+        let mut state3 = RoomState::with_game_config("egypt-mut".into(), settings3, now, forced_cfg.clone());
+        state3.stage_mutator_registry = vec![crate::stage_mutator::StageMutatorEntry {
+            id: mutator.to_string(),
+            base_weight: 100.0,
+            min_stage: 1,
+            max_stage: 10,
+            enabled: true,
+        }];
+        let (tx3, _rx3) = std::sync::mpsc::sync_channel(4);
+        state3.stats_tx = Some(tx3);
+        state3.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+            extensions: &full_ext, key: "k1", identity: "i1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
+        }), now).unwrap();
+        state3.admit(2, super::RoomAdmission::Join {
+            profile: super::MemberProfile {
+                extensions: &full_ext, key: "k2", identity: "i2", avatar: "0", name_hex: "5032", sunflower_trophy: 0,
+            },
+            password_hex: "-",
+        }, now).unwrap();
+        assert_eq!(command(&mut state3, 2, "READY 1", now), "OK\n");
+        assert_eq!(command(&mut state3, 1, "START", now), "OK\n");
+        // Force deterministic AncientEgypt + specific active mutator via Score-like plan or direct mutator setup
+        {
+            let run = state3.run.as_mut().unwrap();
+            run.stages[0] = StageConfig { map: StageMap::Day, map_theme: MapTheme::AncientEgypt, flags: 1, base: 2.5, step: 1.5, zombie_pool: &[] };
+            run.score_plans = vec![crate::score_mode::ScoreStagePlan {
+                map: StageMap::Day,
+                map_theme: MapTheme::AncientEgypt,
+                mutator_id: Some(mutator.to_string()),
+            }];
+            state3.settings.game_mode = crate::stage::GameMode::Score;
+        }
+        state3.prepare_stage(now, true, 99);
+        assert_eq!(
+            state3.stats.as_ref().unwrap().stages.last().unwrap().level,
+            expected_level,
+            "mutator {mutator} should fall back to {expected_level}"
+        );
+    }
+}

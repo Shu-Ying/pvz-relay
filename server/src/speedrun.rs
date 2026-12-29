@@ -490,22 +490,7 @@ impl RoomState {
             state.initial_seat_count,
         );
         let stages_json: Vec<Value> = if is_score_mode {
-            state
-                .score_plans
-                .iter()
-                .take(reached_stage)
-                .enumerate()
-                .map(|(i, plan)| {
-                    let mid = plan.mutator_id.as_deref();
-                    json!({
-                        "stage": i + 1,
-                        "terrain_id": crate::score_mode::terrain_id(plan.map),
-                        "terrain_name": crate::score_mode::terrain_name(plan.map),
-                        "mutator_id": mid,
-                        "mutator_name": mid.map(crate::score_mode::mutator_name),
-                    })
-                })
-                .collect()
+            build_score_stages_json(&state.score_plans, reached_stage)
         } else {
             Vec::new()
         };
@@ -539,6 +524,44 @@ impl RoomState {
         self.speedrun.pending = Some(payload);
         self.speedrun.active = Some(run);
     }
+}
+
+fn build_score_stages_json(
+    plans: &[crate::score_mode::ScoreStagePlan],
+    reached_stage: usize,
+) -> Vec<Value> {
+    plans
+        .iter()
+        .take(reached_stage)
+        .enumerate()
+        .map(|(i, plan)| {
+            let mid = plan.mutator_id.as_deref();
+            let (effective_map, effective_theme) = crate::stage::resolve_effective_map_theme(
+                plan.map,
+                plan.map_theme,
+                mid,
+                false,
+            );
+            let (terrain_id, terrain_name, terrain_short_name) =
+                if let Some(meta) = effective_theme.meta() {
+                    (meta.id, meta.name, meta.short_name)
+                } else {
+                    (
+                        crate::score_mode::terrain_id(effective_map),
+                        crate::score_mode::terrain_name(effective_map),
+                        effective_map.meta().short_name,
+                    )
+                };
+            json!({
+                "stage": i + 1,
+                "terrain_id": terrain_id,
+                "terrain_name": terrain_name,
+                "terrain_short_name": terrain_short_name,
+                "mutator_id": mid,
+                "mutator_name": mid.map(crate::score_mode::mutator_name),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -897,5 +920,107 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn score_stages_emit_effective_map_theme_and_short_name() {
+        use crate::score_mode::ScoreStagePlan;
+        use crate::stage::{FULL_POOL, LIGHTNING_NIGHT, MapTheme, StageMap, WATERWAY_TRACKS};
+
+        let plans = vec![
+            ScoreStagePlan {
+                map: StageMap::Day,
+                map_theme: MapTheme::Classic,
+                mutator_id: None,
+            },
+            ScoreStagePlan {
+                map: StageMap::Day,
+                map_theme: MapTheme::AncientEgypt,
+                mutator_id: None,
+            },
+            ScoreStagePlan {
+                map: StageMap::Day,
+                map_theme: MapTheme::AncientEgypt,
+                mutator_id: Some(LIGHTNING_NIGHT.to_string()),
+            },
+            ScoreStagePlan {
+                map: StageMap::Day,
+                map_theme: MapTheme::AncientEgypt,
+                mutator_id: Some(FULL_POOL.to_string()),
+            },
+        ];
+        let stages = build_score_stages_json(&plans, 4);
+        assert_eq!(stages.len(), 4);
+        assert_eq!(
+            stages[0],
+            json!({
+                "stage": 1,
+                "terrain_id": "day",
+                "terrain_name": "前院白天",
+                "terrain_short_name": "昼",
+                "mutator_id": null,
+                "mutator_name": null,
+            })
+        );
+        assert_eq!(
+            stages[1],
+            json!({
+                "stage": 2,
+                "terrain_id": "ancient_egypt",
+                "terrain_name": "神秘埃及",
+                "terrain_short_name": "埃及",
+                "mutator_id": null,
+                "mutator_name": null,
+            })
+        );
+        assert_eq!(
+            stages[2],
+            json!({
+                "stage": 3,
+                "terrain_id": "day",
+                "terrain_name": "前院白天",
+                "terrain_short_name": "昼",
+                "mutator_id": LIGHTNING_NIGHT,
+                "mutator_name": "雷电之夜",
+            })
+        );
+        assert_eq!(
+            stages[3],
+            json!({
+                "stage": 4,
+                "terrain_id": "pool",
+                "terrain_name": "泳池",
+                "terrain_short_name": "泳",
+                "mutator_id": FULL_POOL,
+                "mutator_name": "全水路泳池",
+            })
+        );
+
+        let extra_plans = vec![
+            ScoreStagePlan {
+                map: StageMap::Fog,
+                map_theme: MapTheme::Classic,
+                mutator_id: None,
+            },
+            ScoreStagePlan {
+                map: StageMap::Night,
+                map_theme: MapTheme::DarkAges,
+                mutator_id: None,
+            },
+            ScoreStagePlan {
+                map: StageMap::Day,
+                map_theme: MapTheme::AncientEgypt,
+                mutator_id: Some(WATERWAY_TRACKS.to_string()),
+            },
+        ];
+        let extra = build_score_stages_json(&extra_plans, 3);
+        assert_eq!(extra[0]["terrain_id"], "fog");
+        assert_eq!(extra[0]["terrain_name"], "浓雾");
+        assert_eq!(extra[0]["terrain_short_name"], "雾");
+        assert_eq!(extra[1]["terrain_id"], "dark_ages");
+        assert_eq!(extra[1]["terrain_name"], "黑暗时代");
+        assert_eq!(extra[1]["terrain_short_name"], "黑暗");
+        assert_eq!(extra[2]["terrain_id"], "day");
+        assert_eq!(extra[2]["terrain_short_name"], "昼");
     }
 }

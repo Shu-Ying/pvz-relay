@@ -1,3 +1,7 @@
+pub fn level(id: &str) -> &str {
+    crate::stage::map_meta_by_id(id).map_or(id, |m| m.name)
+}
+
 pub fn key(id: &str, tier: &str) -> String {
     match id {
         "transmutation" => format!("transmute_{tier}"),

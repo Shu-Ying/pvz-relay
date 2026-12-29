@@ -46,6 +46,7 @@ fn query(endpoint: Endpoint) -> Query {
         current: true,
         min: 3,
         mode: super::ModeFilter::Race,
+        category: super::CategoryFilter::All,
     }
 }
 
@@ -200,7 +201,7 @@ fn cache_expiry_and_dimension_isolation() {
     });
     cache.insert(key.clone(), Cached::Hexes(Arc::new(base)));
     let hit = cache.get(&key).unwrap();
-    let filtered: serde_json::Value = serde_json::from_str(&hit.materialize(3)).unwrap();
+    let filtered: serde_json::Value = serde_json::from_str(&hit.materialize(&query(Endpoint::Hexes))).unwrap();
     assert_eq!(filtered["min_offers"], 3);
     assert_eq!(filtered["filtered_low_sample_count"], 1);
     assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
@@ -217,6 +218,52 @@ fn cache_expiry_and_dimension_isolation() {
     assert!(
         cache
             .get(&(Endpoint::Hexes, Some(7), true, ModeFilter::Score, "abcd1234".into()))
+            .is_none()
+    );
+    assert!(
+        cache
+            .get(&(Endpoint::Hexes, Some(7), true, ModeFilter::Relay, "abcd1234".into()))
+            .is_none()
+    );
+    assert!(
+        cache
+            .get(&(Endpoint::Hexes, Some(7), true, ModeFilter::Coop, "abcd1234".into()))
+            .is_none()
+    );
+    let lv_key = (Endpoint::Levels, Some(7), true, ModeFilter::Relay, "abcd1234".to_owned());
+    let lv_base = serde_json::json!({
+        "window_days": 7,
+        "config_scope": "current",
+        "config_hash": "abcd1234",
+        "mode": "relay",
+        "category": "all",
+        "cached_at": 1,
+        "items": [
+            {"mode": "relay_roguelike", "level_id": "day", "category": "classic"},
+            {"mode": "relay_roguelike", "level_id": "ancient_egypt", "category": "expansion"}
+        ]
+    });
+    cache.insert(lv_key.clone(), Cached::Levels(Arc::new(lv_base)));
+    let lv_hit = cache.get(&lv_key).unwrap();
+    let exp_only: serde_json::Value = serde_json::from_str(&lv_hit.materialize(&Query {
+        mode: ModeFilter::Relay,
+        category: CategoryFilter::Expansion,
+        ..query(Endpoint::Levels)
+    })).unwrap();
+    assert_eq!(exp_only["category"], "expansion");
+    assert_eq!(exp_only["items"].as_array().unwrap().len(), 1);
+    assert_eq!(exp_only["items"][0]["level_id"], "ancient_egypt");
+    let cls_only: serde_json::Value = serde_json::from_str(&lv_hit.materialize(&Query {
+        mode: ModeFilter::Relay,
+        category: CategoryFilter::Classic,
+        ..query(Endpoint::Levels)
+    })).unwrap();
+    assert_eq!(cls_only["category"], "classic");
+    assert_eq!(cls_only["items"].as_array().unwrap().len(), 1);
+    assert_eq!(cls_only["items"][0]["level_id"], "day");
+    assert!(
+        cache
+            .get(&(Endpoint::Levels, Some(7), true, ModeFilter::Coop, "abcd1234".into()))
             .is_none()
     );
     cache.0.lock().unwrap().get_mut(&key).unwrap().0 -= Duration::from_secs(61);
@@ -445,4 +492,127 @@ fn flower_discount_stats_names_and_legacy_silver_history() {
     assert_eq!(find("flower-discount_prismatic")["name"], "妙手开花");
     assert_eq!(find("flower-discount_silver")["name"], "妙手开花");
     assert_eq!(find("flower-discount_1")["offers"], 1);
+}
+
+#[tokio::test]
+async fn levels_map_meta_expansion_modes_categories_and_unknown_fallback() {
+    let p = path();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let hash = "cafebabe";
+    let now_i = Instant::now();
+
+    let make_event = |coop_count: usize, is_score: bool, levels: &[&'static str]| -> Box<MatchStatsEvent> {
+        let mut e = MatchStatsEvent::new(now_i, hash, 1, coop_count, [true, true, false, false]);
+        e.is_score_mode = is_score;
+        for (idx, &lv) in levels.iter().enumerate() {
+            e.stage(now_i + Duration::from_secs((idx as u64) * 30), lv);
+            if idx + 1 < levels.len() {
+                e.end_stage(now_i + Duration::from_secs(((idx + 1) as u64) * 30), "win", None);
+            }
+        }
+        e.finish(now_i + Duration::from_secs((levels.len() as u64) * 30), "win", None);
+        Box::new(e)
+    };
+
+    {
+        let mut c = db::open(&p).unwrap();
+        db::write(&mut c, &make_event(0, false, &["day", "ancient_egypt", "legacy_custom"])).unwrap();
+        db::write(&mut c, &make_event(1, false, &["night", "dark_ages"])).unwrap();
+        db::write(&mut c, &make_event(0, true, &["ancient_egypt", "roof"])).unwrap();
+
+        let now = unix();
+        // 1. Default race mode (relay + coop, excludes score)
+        let race = queries::run(&mut c, query(Endpoint::Levels), hash, now).unwrap();
+        assert_eq!(race["category"], "all");
+        let items = race["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5);
+        let find = |mode: &str, id: &str| {
+            items
+                .iter()
+                .find(|x| x["mode"] == mode && x["level_id"] == id)
+                .unwrap_or_else(|| panic!("missing ({mode}, {id}) in {items:?}"))
+        };
+        let egypt = find("relay_roguelike", "ancient_egypt");
+        assert_eq!(egypt["name"], "神秘埃及");
+        assert_eq!(egypt["short_name"], "埃及");
+        assert_eq!(egypt["category"], "expansion");
+
+        let dark = find("coop_roguelike", "dark_ages");
+        assert_eq!(dark["name"], "黑暗时代");
+        assert_eq!(dark["short_name"], "黑暗");
+        assert_eq!(dark["category"], "expansion");
+
+        let legacy = find("relay_roguelike", "legacy_custom");
+        assert_eq!(legacy["name"], "legacy_custom");
+        assert_eq!(legacy["short_name"], "legacy_custom");
+        assert_eq!(legacy["category"], "classic");
+
+        // 2. Relay vs Coop isolation on Levels & Overview
+        let relay = queries::run(&mut c, Query { mode: ModeFilter::Relay, ..query(Endpoint::Levels) }, hash, now).unwrap();
+        assert!(relay["items"].as_array().unwrap().iter().all(|x| x["mode"] == "relay_roguelike"));
+        assert_eq!(relay["items"].as_array().unwrap().len(), 3);
+        let coop = queries::run(&mut c, Query { mode: ModeFilter::Coop, ..query(Endpoint::Levels) }, hash, now).unwrap();
+        assert!(coop["items"].as_array().unwrap().iter().all(|x| x["mode"] == "coop_roguelike"));
+        assert_eq!(coop["items"].as_array().unwrap().len(), 2);
+        let score = queries::run(&mut c, Query { mode: ModeFilter::Score, ..query(Endpoint::Levels) }, hash, now).unwrap();
+        assert!(score["items"].as_array().unwrap().iter().all(|x| x["mode"] == "score_roguelike"));
+        assert_eq!(score["items"].as_array().unwrap().len(), 2);
+        let all = queries::run(&mut c, Query { mode: ModeFilter::All, ..query(Endpoint::Levels) }, hash, now).unwrap();
+        assert_eq!(all["items"].as_array().unwrap().len(), 7);
+
+        let relay_ov = queries::run(&mut c, Query { mode: ModeFilter::Relay, ..query(Endpoint::Overview) }, hash, now).unwrap();
+        assert_eq!(relay_ov["total_matches"], 1);
+        let coop_ov = queries::run(&mut c, Query { mode: ModeFilter::Coop, ..query(Endpoint::Overview) }, hash, now).unwrap();
+        assert_eq!(coop_ov["total_matches"], 1);
+
+        // 3. Direct CategoryFilter on queries::run
+        let exp = queries::run(&mut c, Query { category: CategoryFilter::Expansion, ..query(Endpoint::Levels) }, hash, now).unwrap();
+        assert_eq!(exp["category"], "expansion");
+        assert_eq!(exp["items"].as_array().unwrap().len(), 2);
+        let cls = queries::run(&mut c, Query { category: CategoryFilter::Classic, ..query(Endpoint::Levels) }, hash, now).unwrap();
+        assert_eq!(cls["category"], "classic");
+        assert_eq!(cls["items"].as_array().unwrap().len(), 3);
+    }
+
+    // 4. Service cached in-memory CategoryFilter filtering
+    let (service, drain) = Service::start(&p).unwrap();
+    let exp_body = service
+        .query(
+            Query {
+                mode: ModeFilter::All,
+                category: CategoryFilter::Expansion,
+                ..query(Endpoint::Levels)
+            },
+            hash.into(),
+        )
+        .await
+        .unwrap();
+    let exp_json: serde_json::Value = serde_json::from_str(&exp_body).unwrap();
+    assert_eq!(exp_json["category"], "expansion");
+    assert_eq!(exp_json["items"].as_array().unwrap().len(), 3);
+
+    let cls_body = service
+        .query(
+            Query {
+                mode: ModeFilter::All,
+                category: CategoryFilter::Classic,
+                ..query(Endpoint::Levels)
+            },
+            hash.into(),
+        )
+        .await
+        .unwrap();
+    let cls_json: serde_json::Value = serde_json::from_str(&cls_body).unwrap();
+    assert_eq!(cls_json["category"], "classic");
+    assert_eq!(cls_json["items"].as_array().unwrap().len(), 4);
+
+    drop(drain);
+    drop(service);
+    for _ in 0..50 {
+        if std::fs::remove_dir_all(p.parent().unwrap()).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("stats reader did not close")
 }
