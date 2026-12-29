@@ -495,6 +495,62 @@ fn flower_discount_stats_names_and_legacy_silver_history() {
 }
 
 #[tokio::test]
+async fn cached_hexes_and_levels_isolate_modes_and_filters() {
+    use CategoryFilter::{All, Classic, Expansion};
+    use ModeFilter::{Coop, Relay};
+    let path = path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let hash = "cafebabe";
+    let t = Instant::now();
+    {
+        let mut db = db::open(&path).unwrap();
+        for (coop, id, base, theme) in [
+            (0, "family-pea-burn", "day", "ancient_egypt"),
+            (1, "family-pea-freeze", "night", "dark_ages"),
+        ] {
+            let mut e = MatchStatsEvent::new(t, hash, 1, coop, [true, true, false, false]);
+            e.stage(t, base);
+            e.offer(t, 0, 1, &[id], Some(id), 2);
+            e.end_stage(t, "win", None);
+            e.stage(t, theme);
+            e.finish(t, "win", None);
+            db::write(&mut db, &e).unwrap();
+        }
+    }
+    let (service, drain) = Service::start(&path).unwrap();
+    for (mode, min) in [(Relay, 2), (Coop, 1), (Relay, 1), (Coop, 2), (Coop, 1)] {
+        let q = Query { mode, min, ..query(Endpoint::Hexes) };
+        let body = service.query(q, hash.into()).await.unwrap();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let items = json["items"].as_array().unwrap();
+        assert_eq!(items.len(), usize::from(min == 1));
+        if min == 1 {
+            assert_eq!(items[0]["hex_id"], if mode == Relay { "family-pea-burn" } else { "family-pea-freeze" });
+            assert_eq!(items[0]["picks"], 1);
+            assert_eq!(items[0]["carry_matches"], 1);
+        }
+    }
+    for (mode, order, base, theme) in [
+        (Relay, [Classic, Expansion, All], "day", "ancient_egypt"),
+        (Coop, [All, Expansion, Classic], "night", "dark_ages"),
+    ] {
+        for category in order {
+            let q = Query { mode, category, ..query(Endpoint::Levels) };
+            let body = service.query(q, hash.into()).await.unwrap();
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["category"], category.as_str());
+            let items = json["items"].as_array().unwrap();
+            assert_eq!(items.len(), if category == All { 2 } else { 1 });
+            assert_eq!(items.iter().any(|v| v["level_id"] == base), category != Expansion);
+            assert_eq!(items.iter().any(|v| v["level_id"] == theme), category != Classic);
+        }
+    }
+    drop(drain);
+    drop(service);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
 async fn levels_map_meta_expansion_modes_categories_and_unknown_fallback() {
     let p = path();
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();

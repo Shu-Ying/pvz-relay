@@ -5996,6 +5996,60 @@ fn ext_maps_current_stage_strong_mutator_exclusions() {
 
 #[cfg(feature = "online-server")]
 #[test]
+fn score_early_defeat_records_only_reached_stage_in_stats_and_route() {
+    let now = Instant::now();
+    let settings = RoomSettings::hosted_with_mode(2, 1, true, crate::stage::GameMode::Score, "4e", "-").unwrap();
+    let mut state = RoomState::new("early-defeat".into(), settings, now);
+    let dir = std::env::temp_dir().join(format!("score-route-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("stats.db");
+    let (service, drain) = crate::stats::Service::start(&path).unwrap();
+    state.stats_tx = Some(service.writer.clone());
+    state.speedrun.enabled = true;
+    state.admit(1, super::RoomAdmission::Host(super::MemberProfile {
+        extensions: &[], key: "k1", identity: "id1", avatar: "0", name_hex: "5031", sunflower_trophy: 0,
+    }), now).unwrap();
+    state.set_leaderboard(1, Some("test".into()), true);
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    let run = state.run.as_ref().unwrap();
+    assert_eq!(run.score_plans.len(), 4);
+    let map = run.current_stage().map;
+    assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+    for i in 0..state.member(1).augments.len() {
+        let tier = state.member(1).augments[i].tier;
+        let skip = format!("AUGMENT 1 {} {tier} 1 0 3 -", i + 1);
+        assert_eq!(command(&mut state, 1, &skip, now), "OK\n");
+    }
+    for action in ["PICK 1", "PREP_READY 1"] {
+        assert_eq!(command(&mut state, 1, action, now), "OK\n");
+    }
+    let breach = "M 1 BREACH 1 0 2 200 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0";
+    assert_eq!(command(&mut state, 1, breach, now), "BREACHED 1\n");
+    let after = now + Duration::from_secs(12);
+    state.tick(after);
+    let payload = state.take_speedrun_submission().unwrap();
+    assert_eq!(payload["result"], "defeat");
+    assert_eq!(payload["reached_stage"], 1);
+    let stages = payload["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0]["stage"], 1);
+    assert_eq!(stages[0]["terrain_id"], crate::score_mode::terrain_id(map));
+    assert_eq!(stages[0]["terrain_short_name"], map.meta().short_name);
+
+    state.return_to_waiting(false, after);
+    drop(drain); // Flush the real writer before reading match_stages.
+    drop(service);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (count, stage, level): (i64, i64, String) = db.query_row(
+        "SELECT count(*), min(stage_index), min(level_id) FROM match_stages WHERE match_id = ?1",
+        [payload["match_id"].as_str().unwrap()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!((count, stage, level.as_str()), (1, 1, map.meta().id));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "online-server")]
+#[test]
 fn stats_stage_records_ancient_egypt_and_fallbacks() {
     use crate::stage::{FULL_POOL, LIGHTNING_NIGHT, MapTheme, StageConfig, StageMap, WATERWAY_TRACKS};
 
@@ -6005,19 +6059,30 @@ fn stats_stage_records_ancient_egypt_and_fallbacks() {
             "themeId": 1,
             "baseMap": "day",
             "extSlot": 32,
-            "raceWeight": 1000000,
-            "scoreWeight": 1000000,
-            "gates": {
-                "raceMinStage": 1,
-                "raceMaxStage": 1,
-                "raceMaxPerRun": 1,
-                "scoreAllowedStages": [1, 2, 3, 4]
-            }
+            "raceWeight": 100,
+            "scoreWeight": 100,
+            "raceMinStage": 1,
+            "raceMaxStage": 1,
+            "raceMaxPerRun": 1,
+            "scoreAllowedStages": [1, 2, 3, 4]
         }]
     }"#;
     let forced_cfg = std::sync::Arc::new(crate::game_config::GameConfig::parse(cfg_json.as_bytes()).unwrap());
     let mut full_ext = vec![0u64; 33];
     full_ext[32] = 0x1111_2222;
+    let draw = |seed, extensions: &[u64], index| {
+        crate::stage::roll_stage_map_theme(
+            StageMap::Day, index,
+            crate::stage::ThemeDraw::Race { difficulty: crate::stage::Difficulty::Fast, used: &[0; 256] },
+            &forced_cfg, extensions, seed,
+        )
+    };
+    // Equal weights. Stage 1 rolls 47 (classic) and 190 (Egypt), respectively.
+    assert_eq!(draw(1, &full_ext, 0), MapTheme::Classic);
+    assert_eq!(draw(0, &full_ext, 0), MapTheme::AncientEgypt);
+    assert_eq!(draw(0, &[], 0), MapTheme::Classic);
+    assert_eq!(forced_cfg.map_themes()[0].gates.race_max_stage, Some(1));
+    assert_eq!(draw(0, &full_ext, 1), MapTheme::Classic);
 
     // 1. All seats have slot 32 -> AncientEgypt recorded as "ancient_egypt"
     let now = Instant::now();
@@ -6036,20 +6101,11 @@ fn stats_stage_records_ancient_egypt_and_fallbacks() {
     }, now).unwrap();
     assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
     assert_eq!(command(&mut state, 1, "START", now), "OK\n");
-    // Ensure deterministic AncientEgypt without random mutator interference on stage 0
-    {
-        let run = state.run.as_mut().unwrap();
-        assert_eq!(run.stages[0].map_theme, MapTheme::AncientEgypt);
-        run.mutators.active_mutator_id = None;
-    }
+    // START chooses a random seed. Pin the stage for the independent persistence check.
+    let run = state.run.as_mut().unwrap();
+    run.stages[0].map_theme = MapTheme::AncientEgypt;
+    run.mutators.active_mutator_id = None;
     state.stats.as_mut().unwrap().stages.clear();
-    let current = state.run.as_ref().unwrap().current_stage();
-    let recorded = crate::stage::effective_map_meta(
-        &current,
-        state.run.as_ref().unwrap().mutators.active_mutator_id(),
-        state.run.as_ref().unwrap().boss.is_some(),
-    ).id;
-    assert_eq!(recorded, "ancient_egypt");
     // Also test prepare_stage directly with mutator registry cleared so no random mutator fires
     state.stage_mutator_registry.clear();
     state.prepare_stage(now, true, 42);

@@ -84,6 +84,17 @@
     "normalEfficiencyPercent": 75,
     "eliteEfficiencyPercent": 50
   },
+  "zombie_cc_immunity": {
+    "enabled": true,
+    "normalTriggerSec": 8.0,
+    "normalDurationSec": 6.0,
+    "eliteTriggerSec": 8.0,
+    "eliteDurationSec": 9.0,
+    "decayDelaySec": 2.0,
+    "decayRatePerSec": 1.5,
+    "warningThresholdRatio": 0.70,
+    "immunePopupCooldownSec": 0.90
+  },
   "sun_crit": {"missBonusBasisPoints": 200, "baseChargePercent": 10, "chargePercent": 40, "rewardMinUnits": 1, "rewardMaxUnits": 2, "primalRewardMinUnits": 1, "primalRewardMaxUnits": 1},
   "enemy_hexes": {
     "jack_death_box": {"offset_px": -70, "damage_multiplier": 1.0},

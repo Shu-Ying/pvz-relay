@@ -1632,5 +1632,7 @@
   "ZOMBIE_EXPLORER": "火把僵尸",
   "ZOMBIE_EXPLORER_DESCRIPTION": "他用火把烧毁接触到的植物，还会向同一行的植物投掷火把。叶子保护伞能弹开火把，但自己也会着火。用冰系攻击命中他，就能永久熄灭他手中的火把。",
   "ZOMBIE_PUPPET": "提线木偶",
-  "ZOMBIE_PUPPETEER": "提线傀儡师"
+  "ZOMBIE_PUPPETEER": "提线傀儡师",
+  "ZOMBIE_CC_IMMUNITY": "霸体",
+  "ZOMBIE_CC_IMMUNITY_BLOCKED": "免疫"
 }

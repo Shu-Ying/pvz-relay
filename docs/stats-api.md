@@ -15,7 +15,9 @@
 
 - `days` 支持 7（默认）、30、all，按整局结束时间向前滚动。all 时 window_days 为 null。
 - `config` 支持 current（默认）、all。all 时 config_hash 为 null。current 取服务端当前有效配置。建房或读取全局 /config 时刷新配置，单查统计不会重读磁盘。配置快照使用服务端压缩 JSON 的 SHA256 前 8 位，现有房间继续用建房时的快照。
-- `mode` 适用于 `overview`、`hexes`、`levels`（不适用于 `meta`），支持 **`race`（默认）**、**`score`**、**`all`**。`race` 汇总所有非计分对局（合并 `relay_roguelike` 与 `coop_roguelike`），`score` 仅聚合计分模式（`score_roguelike`），`all` 合并全部模式。
+- `mode` 适用于 `overview`、`hexes`、`levels`（不适用于 `meta`），支持 `race`（默认）、`relay`、`coop`、`score`、`all`。`relay` 只查接力竞速（`relay_roguelike`），`coop` 只查合作竞速（`coop_roguelike`）。`race` 汇总所有非计分对局（合并 `relay_roguelike` 与 `coop_roguelike`），`score` 仅聚合计分模式（`score_roguelike`），`all` 合并全部模式。
+- 仅 `levels` 接受 `category=classic|expansion|all`，分别筛选经典、扩展或全部地图（默认 `all`）。响应顶层 `mode` 和 `category` 为查询条件。每项 `mode` 为实际存储模式，`level_id`、`name`、`short_name`、`category` 分别表示地图 ID、全名、短名及所属分类。未知旧地图按 `classic` 处理，全名、短名均回退到原 ID。
+- 计分榜上报 `/internal/pvz/speedrun/submit` 的 `stages` 只列已到达的关卡，按实际生效地形返回 `terrain_id`、`terrain_name`、`terrain_short_name`。白天、黑夜、泳池、屋顶在两套接口中均为 `day`、`night`、`pool`、`roof`。夜间泳池的历史路线 ID 为 `fog`，统计 ID 为 `night_pool`。生效的扩展主题使用 `ancient_egypt` 或 `dark_ages`，缺槽或冲突回退时使用实际地形。
 - `min_offers` 仅适用于 hexes，1–10000，默认 10。filtered_low_sample_count 和 filtered_count 只统计被过滤的常规海克斯 ID 数量。
 - cached_at 为 Unix 秒。相同维度最多缓存 60 秒，最多保留 128 项。db_since 为初始化数据库的 UTC 日期。比率是 0–1 的小数，机器人显示时乘 100。空样本下总体比率为 0，列表为空。无有效耗时、携带样本或失败波次时，相应字段为 null，建议显示“暂无数据”。
 - 400 参数错误，401 Token 缺失或不符，404 路径不存在，405 方法错误，429 超限，503 数据库或查询服务不可用。错误体只有 error 字符串。429 请等下一分钟，503 延时重试。不要把接口故障展示成零场对局。

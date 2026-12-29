@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline processor for the 4 weather/water VFX textures in assets/vfx/.
 
-Reads source images strictly read-only from --source-dir (default D:\\AI\\PVZ),
+Reads source images strictly read-only from --source-dir (default $PVZ_ART_SOURCE_DIR or D:\\AI\\PVZ),
 checks/removes bottom-right watermarks and chromatic speckles, converts white-bg
 sheets into cleanly feathered, white-halo-free RGBA8 PNGs sized for GpuAtlasPool
 (<= 512) or exact POT GL_REPEAT (1024x256 for aurora), and emits an optional
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 import math
+import os
 from pathlib import Path
 from PIL import Image, ImageDraw
 
@@ -644,7 +645,7 @@ def build_preview(out_path: Path, snow: Image.Image, lily: Image.Image, rain: Im
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Preprocess 4 weather/water VFX assets into assets/vfx/.")
-    parser.add_argument("--source-dir", type=Path, default=Path(r"D:\AI\PVZ"))
+    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("PVZ_ART_SOURCE_DIR") or r"D:\AI\PVZ"))
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parents[2] / "assets" / "vfx")
     parser.add_argument("--preview", type=Path, default=None)
     args = parser.parse_args()

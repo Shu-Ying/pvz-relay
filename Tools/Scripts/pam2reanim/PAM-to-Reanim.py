@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -953,7 +954,7 @@ def save_seed_icon(path: Path, defn: ParsedReanim, parts: dict[str, Part],
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--work-dir", type=Path, default=Path("D:/pvz2_work/bloomerang"))
+    parser.add_argument("--work-dir", type=Path, default=Path(os.environ.get("PVZ_WORK_DIR") or "D:/pvz2_work/bloomerang"))
     parser.add_argument("--out-dir", type=Path, default=None,
                         help="defaults to <work-dir>/out")
     parser.add_argument("--resources", default="RESOURCES.json")
