@@ -134,6 +134,35 @@ impl Default for SnapdragonConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZombieCcImmunityConfig {
+    pub enabled: bool,
+    pub normal_trigger_sec: f64,
+    pub normal_duration_sec: f64,
+    pub elite_trigger_sec: f64,
+    pub elite_duration_sec: f64,
+    pub decay_delay_sec: f64,
+    pub decay_rate_per_sec: f64,
+    pub warning_threshold_ratio: f64,
+    pub immune_popup_cooldown_sec: f64,
+}
+
+impl Default for ZombieCcImmunityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            normal_trigger_sec: 8.0,
+            normal_duration_sec: 6.0,
+            elite_trigger_sec: 8.0,
+            elite_duration_sec: 9.0,
+            decay_delay_sec: 2.0,
+            decay_rate_per_sec: 1.5,
+            warning_threshold_ratio: 0.70,
+            immune_popup_cooldown_sec: 0.90,
+        }
+    }
+}
+
 #[test]
 fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     let config = GameConfig::parse(br#"{"seatModifiers":[{},{},{"bonus_sun":150,"seed_cd_reduction":2}]}"#).unwrap();
@@ -716,6 +745,17 @@ impl GameConfig {
                     "star3BurstBurnBuildupMultiplier": 1.5
                 }
             }));
+            static ZOMBIE_CC_IMMUNITY: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "enabled": true,
+                "normalTriggerSec": 8.0,
+                "normalDurationSec": 6.0,
+                "eliteTriggerSec": 8.0,
+                "eliteDurationSec": 9.0,
+                "decayDelaySec": 2.0,
+                "decayRatePerSec": 1.5,
+                "warningThresholdRatio": 0.70,
+                "immunePopupCooldownSec": 0.90
+            }));
             match path {
                 ["zombie_health", "33"] => Some(&EXPLORER_HEALTH),
                 ["plant_health", "80"] => Some(&SNAPDRAGON_HEALTH),
@@ -735,6 +775,7 @@ impl GameConfig {
                     .and_then(|s| s.get("thresholds"))
                     .and_then(Value::as_array)
                     .and_then(|a| idx.parse::<usize>().ok().and_then(|i| a.get(i))),
+                ["zombie_cc_immunity", key] => ZOMBIE_CC_IMMUNITY.get(*key),
                 _ => None,
             }
         })
@@ -938,6 +979,61 @@ impl GameConfig {
                     10.0,
                 ),
             },
+        }
+    }
+
+    pub fn zombie_cc_immunity(&self) -> ZombieCcImmunityConfig {
+        let d = ZombieCcImmunityConfig::default();
+        ZombieCcImmunityConfig {
+            enabled: self.boolean(&["zombie_cc_immunity", "enabled"], d.enabled),
+            normal_trigger_sec: self.clamped_number(
+                &["zombie_cc_immunity", "normalTriggerSec"],
+                d.normal_trigger_sec,
+                0.1,
+                60.0,
+            ),
+            normal_duration_sec: self.clamped_number(
+                &["zombie_cc_immunity", "normalDurationSec"],
+                d.normal_duration_sec,
+                0.1,
+                60.0,
+            ),
+            elite_trigger_sec: self.clamped_number(
+                &["zombie_cc_immunity", "eliteTriggerSec"],
+                d.elite_trigger_sec,
+                0.1,
+                60.0,
+            ),
+            elite_duration_sec: self.clamped_number(
+                &["zombie_cc_immunity", "eliteDurationSec"],
+                d.elite_duration_sec,
+                0.1,
+                60.0,
+            ),
+            decay_delay_sec: self.clamped_number(
+                &["zombie_cc_immunity", "decayDelaySec"],
+                d.decay_delay_sec,
+                0.0,
+                30.0,
+            ),
+            decay_rate_per_sec: self.clamped_number(
+                &["zombie_cc_immunity", "decayRatePerSec"],
+                d.decay_rate_per_sec,
+                0.0,
+                30.0,
+            ),
+            warning_threshold_ratio: self.clamped_number(
+                &["zombie_cc_immunity", "warningThresholdRatio"],
+                d.warning_threshold_ratio,
+                0.0,
+                1.0,
+            ),
+            immune_popup_cooldown_sec: self.clamped_number(
+                &["zombie_cc_immunity", "immunePopupCooldownSec"],
+                d.immune_popup_cooldown_sec,
+                0.0,
+                10.0,
+            ),
         }
     }
 
@@ -1671,4 +1767,66 @@ fn map_mechanics_parses_defaults_and_rejects_invalid_values() {
     assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "minCol": 7, "maxCol": 5 } } } }"#).is_err());
     assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "race": { "fast": { "hp": 0 } } } } } }"#).is_err());
     assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "score": { "p1": { "waveChancePercent": 101 } } } } } }"#).is_err());
+}
+
+#[test]
+fn zombie_cc_immunity_defaults_match_shipped_and_clamp() {
+    let raw_shipped = include_bytes!("../game_config.json");
+    let raw_example = include_bytes!("../game_config.example.json");
+    assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
+
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(raw_shipped).unwrap();
+    let example = GameConfig::parse(raw_example).unwrap();
+    let defaults = ZombieCcImmunityConfig::default();
+    assert_eq!(empty.zombie_cc_immunity(), defaults);
+    assert_eq!(shipped.zombie_cc_immunity(), defaults);
+    assert_eq!(example.zombie_cc_immunity(), defaults);
+    for key in [
+        "enabled",
+        "normalTriggerSec",
+        "normalDurationSec",
+        "eliteTriggerSec",
+        "eliteDurationSec",
+        "decayDelaySec",
+        "decayRatePerSec",
+        "warningThresholdRatio",
+        "immunePopupCooldownSec",
+    ] {
+        assert_eq!(
+            empty.value(&["zombie_cc_immunity", key]),
+            shipped.values["zombie_cc_immunity"].get(key),
+            "{key}"
+        );
+    }
+
+    let partial = GameConfig::parse(
+        br#"{ "zombie_cc_immunity": { "normalTriggerSec": 6.5, "eliteDurationSec": 11.0 } }"#,
+    )
+    .unwrap();
+    let p = partial.zombie_cc_immunity();
+    assert!(p.enabled);
+    assert!((p.normal_trigger_sec - 6.5).abs() < 1e-9);
+    assert!((p.normal_duration_sec - 6.0).abs() < 1e-9);
+    assert!((p.elite_duration_sec - 11.0).abs() < 1e-9);
+    assert!((p.decay_delay_sec - 2.0).abs() < 1e-9);
+
+    let extreme = GameConfig::parse(
+        br#"{ "zombie_cc_immunity": {
+            "enabled": false,
+            "normalTriggerSec": -5.0,
+            "normalDurationSec": 999.0,
+            "eliteTriggerSec": "bad",
+            "warningThresholdRatio": 1.5,
+            "immunePopupCooldownSec": -1.0
+        } }"#,
+    )
+    .unwrap();
+    let e = extreme.zombie_cc_immunity();
+    assert!(!e.enabled);
+    assert!((e.normal_trigger_sec - 0.1).abs() < 1e-9);
+    assert!((e.normal_duration_sec - 60.0).abs() < 1e-9);
+    assert!((e.elite_trigger_sec - defaults.elite_trigger_sec).abs() < 1e-9);
+    assert!((e.warning_threshold_ratio - 1.0).abs() < 1e-9);
+    assert!((e.immune_popup_cooldown_sec - 0.0).abs() < 1e-9);
 }
