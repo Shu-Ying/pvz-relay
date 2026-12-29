@@ -986,55 +986,62 @@ impl GameConfig {
         let d = ZombieCcImmunityConfig::default();
         ZombieCcImmunityConfig {
             enabled: self.boolean(&["zombie_cc_immunity", "enabled"], d.enabled),
-            normal_trigger_sec: self.clamped_number(
+            normal_trigger_sec: self.number(
                 &["zombie_cc_immunity", "normalTriggerSec"],
                 d.normal_trigger_sec,
                 0.1,
                 60.0,
             ),
-            normal_duration_sec: self.clamped_number(
+            normal_duration_sec: self.number(
                 &["zombie_cc_immunity", "normalDurationSec"],
                 d.normal_duration_sec,
                 0.1,
                 60.0,
             ),
-            elite_trigger_sec: self.clamped_number(
+            elite_trigger_sec: self.number(
                 &["zombie_cc_immunity", "eliteTriggerSec"],
                 d.elite_trigger_sec,
                 0.1,
                 60.0,
             ),
-            elite_duration_sec: self.clamped_number(
+            elite_duration_sec: self.number(
                 &["zombie_cc_immunity", "eliteDurationSec"],
                 d.elite_duration_sec,
                 0.1,
                 60.0,
             ),
-            decay_delay_sec: self.clamped_number(
+            decay_delay_sec: self.number(
                 &["zombie_cc_immunity", "decayDelaySec"],
                 d.decay_delay_sec,
                 0.0,
                 30.0,
             ),
-            decay_rate_per_sec: self.clamped_number(
+            decay_rate_per_sec: self.number(
                 &["zombie_cc_immunity", "decayRatePerSec"],
                 d.decay_rate_per_sec,
                 0.0,
                 30.0,
             ),
-            warning_threshold_ratio: self.clamped_number(
+            warning_threshold_ratio: self.number(
                 &["zombie_cc_immunity", "warningThresholdRatio"],
                 d.warning_threshold_ratio,
                 0.0,
                 1.0,
             ),
-            immune_popup_cooldown_sec: self.clamped_number(
+            immune_popup_cooldown_sec: self.number(
                 &["zombie_cc_immunity", "immunePopupCooldownSec"],
                 d.immune_popup_cooldown_sec,
                 0.0,
                 10.0,
             ),
         }
+    }
+
+    pub fn number(&self, path: &[&str], default: f64, min: f64, max: f64) -> f64 {
+        self.value(path)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && (min..=max).contains(value))
+            .unwrap_or(default)
     }
 
     fn clamped_number(&self, path: &[&str], default: f64, min: f64, max: f64) -> f64 {
@@ -1199,7 +1206,7 @@ mod client_api {
             _ => None,
         };
         result
-            .filter(|value| (min..=max).contains(value))
+            .filter(|value| value.is_finite() && (min..=max).contains(value))
             .unwrap_or(default)
     }
 }
@@ -1770,7 +1777,7 @@ fn map_mechanics_parses_defaults_and_rejects_invalid_values() {
 }
 
 #[test]
-fn zombie_cc_immunity_defaults_match_shipped_and_clamp() {
+fn zombie_cc_immunity_defaults_match_shipped_and_fallback_matches_ffi() {
     let raw_shipped = include_bytes!("../game_config.json");
     let raw_example = include_bytes!("../game_config.example.json");
     assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
@@ -1811,22 +1818,102 @@ fn zombie_cc_immunity_defaults_match_shipped_and_clamp() {
     assert!((p.elite_duration_sec - 11.0).abs() < 1e-9);
     assert!((p.decay_delay_sec - 2.0).abs() < 1e-9);
 
-    let extreme = GameConfig::parse(
+    let boundary = GameConfig::parse(
+        br#"{ "zombie_cc_immunity": {
+            "enabled": true,
+            "normalTriggerSec": 0.1,
+            "normalDurationSec": 60.0,
+            "eliteTriggerSec": 60.0,
+            "eliteDurationSec": 0.1,
+            "decayDelaySec": 0.0,
+            "decayRatePerSec": 30.0,
+            "warningThresholdRatio": 1.0,
+            "immunePopupCooldownSec": 10.0
+        } }"#,
+    )
+    .unwrap();
+    let b = boundary.zombie_cc_immunity();
+    assert!(b.enabled);
+    assert!((b.normal_trigger_sec - 0.1).abs() < 1e-9);
+    assert!((b.normal_duration_sec - 60.0).abs() < 1e-9);
+    assert!((b.elite_trigger_sec - 60.0).abs() < 1e-9);
+    assert!((b.elite_duration_sec - 0.1).abs() < 1e-9);
+    assert!((b.decay_delay_sec - 0.0).abs() < 1e-9);
+    assert!((b.decay_rate_per_sec - 30.0).abs() < 1e-9);
+    assert!((b.warning_threshold_ratio - 1.0).abs() < 1e-9);
+    assert!((b.immune_popup_cooldown_sec - 10.0).abs() < 1e-9);
+
+    // Out-of-range and invalid values fall back to defaults (matching pvz_game_config_number).
+    let out_of_range = GameConfig::parse(
         br#"{ "zombie_cc_immunity": {
             "enabled": false,
-            "normalTriggerSec": -5.0,
+            "normalTriggerSec": 0.0,
             "normalDurationSec": 999.0,
             "eliteTriggerSec": "bad",
+            "eliteDurationSec": -2.0,
+            "decayDelaySec": 31.0,
+            "decayRatePerSec": -1.0,
             "warningThresholdRatio": 1.5,
             "immunePopupCooldownSec": -1.0
         } }"#,
     )
     .unwrap();
-    let e = extreme.zombie_cc_immunity();
+    let e = out_of_range.zombie_cc_immunity();
     assert!(!e.enabled);
-    assert!((e.normal_trigger_sec - 0.1).abs() < 1e-9);
-    assert!((e.normal_duration_sec - 60.0).abs() < 1e-9);
+    assert!((e.normal_trigger_sec - defaults.normal_trigger_sec).abs() < 1e-9);
+    assert!((e.normal_duration_sec - defaults.normal_duration_sec).abs() < 1e-9);
     assert!((e.elite_trigger_sec - defaults.elite_trigger_sec).abs() < 1e-9);
-    assert!((e.warning_threshold_ratio - 1.0).abs() < 1e-9);
-    assert!((e.immune_popup_cooldown_sec - 0.0).abs() < 1e-9);
+    assert!((e.elite_duration_sec - defaults.elite_duration_sec).abs() < 1e-9);
+    assert!((e.decay_delay_sec - defaults.decay_delay_sec).abs() < 1e-9);
+    assert!((e.decay_rate_per_sec - defaults.decay_rate_per_sec).abs() < 1e-9);
+    assert!((e.warning_threshold_ratio - defaults.warning_threshold_ratio).abs() < 1e-9);
+    assert!((e.immune_popup_cooldown_sec - defaults.immune_popup_cooldown_sec).abs() < 1e-9);
+
+    #[cfg(feature = "online-client")]
+    {
+        let assert_ffi_matches = |cfg: &GameConfig, label: &str| {
+            let rust = cfg.zombie_cc_immunity();
+            let ffi_flag = |path: &str, default: bool| -> bool {
+                let raw = unsafe {
+                    client_api::pvz_game_config_number(
+                        cfg as *const GameConfig,
+                        path.as_ptr(),
+                        path.len(),
+                        if default { 1.0 } else { 0.0 },
+                        0.0,
+                        1.0,
+                        2,
+                    )
+                };
+                raw != 0.0
+            };
+            let ffi_num = |path: &str, default: f64, min: f64, max: f64| -> f64 {
+                unsafe {
+                    client_api::pvz_game_config_number(
+                        cfg as *const GameConfig,
+                        path.as_ptr(),
+                        path.len(),
+                        default,
+                        min,
+                        max,
+                        1,
+                    )
+                }
+            };
+            assert_eq!(ffi_flag("zombie_cc_immunity.enabled", true), rust.enabled, "{label}.enabled");
+            assert_eq!(ffi_num("zombie_cc_immunity.normalTriggerSec", 8.0, 0.1, 60.0), rust.normal_trigger_sec, "{label}.normalTriggerSec");
+            assert_eq!(ffi_num("zombie_cc_immunity.normalDurationSec", 6.0, 0.1, 60.0), rust.normal_duration_sec, "{label}.normalDurationSec");
+            assert_eq!(ffi_num("zombie_cc_immunity.eliteTriggerSec", 8.0, 0.1, 60.0), rust.elite_trigger_sec, "{label}.eliteTriggerSec");
+            assert_eq!(ffi_num("zombie_cc_immunity.eliteDurationSec", 9.0, 0.1, 60.0), rust.elite_duration_sec, "{label}.eliteDurationSec");
+            assert_eq!(ffi_num("zombie_cc_immunity.decayDelaySec", 2.0, 0.0, 30.0), rust.decay_delay_sec, "{label}.decayDelaySec");
+            assert_eq!(ffi_num("zombie_cc_immunity.decayRatePerSec", 1.5, 0.0, 30.0), rust.decay_rate_per_sec, "{label}.decayRatePerSec");
+            assert_eq!(ffi_num("zombie_cc_immunity.warningThresholdRatio", 0.70, 0.0, 1.0), rust.warning_threshold_ratio, "{label}.warningThresholdRatio");
+            assert_eq!(ffi_num("zombie_cc_immunity.immunePopupCooldownSec", 0.90, 0.0, 10.0), rust.immune_popup_cooldown_sec, "{label}.immunePopupCooldownSec");
+        };
+        assert_ffi_matches(&empty, "empty");
+        assert_ffi_matches(&shipped, "shipped");
+        assert_ffi_matches(&partial, "partial");
+        assert_ffi_matches(&boundary, "boundary");
+        assert_ffi_matches(&out_of_range, "out_of_range");
+    }
 }
