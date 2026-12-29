@@ -104,7 +104,7 @@ pub fn enemy(id: &str) -> Option<&'static str> {
     .into_iter()
     .find(|s| *s == id)
 }
-pub const ZOMBIES: [(&str, &str); 34] = [
+pub const ZOMBIES: [(&str, &str); 37] = [
     ("normal", "普通僵尸"),
     ("flag", "旗帜僵尸"),
     ("traffic_cone", "路障僵尸"),
@@ -139,6 +139,9 @@ pub const ZOMBIES: [(&str, &str); 34] = [
     ("tallnut_head", "高坚果僵尸"),
     ("redeye_gargantuar", "红眼巨人僵尸"),
     ("explorer", "火把僵尸"),
+    ("puppeteer", "提线傀儡师"),
+    ("puppet", "提线木偶"),
+    ("tomb_raiser", "死神僵尸"),
 ];
 
 pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[
@@ -156,4 +159,5 @@ pub(super) const EXTENSION_PLANTS: &[(&str, &str)] = &[
 #[test]
 fn explorer_defeat_name_is_stable() {
     assert_eq!(ZOMBIES[crate::stage::ZOMBIE_EXPLORER as usize], ("explorer", "火把僵尸"));
+    assert_eq!(ZOMBIES[crate::stage::ZOMBIE_TOMB_RAISER as usize], ("tomb_raiser", "死神僵尸"));
 }

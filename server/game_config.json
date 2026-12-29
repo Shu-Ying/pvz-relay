@@ -10,7 +10,8 @@
       "basketball_damage": 5,
       "bungee_damage": 20,
       "gargantuar_throw_damage": 20,
-      "torch_damage": 10
+      "torch_damage": 10,
+      "tomb_bone_damage": 10
     }
   },
   "zombie_mechanics": {
@@ -76,6 +77,19 @@
         "hard": {"light": 100, "medium": 80, "heavy": 45},
         "extreme": {"light": 100, "medium": 100, "heavy": 65}
       }
+    },
+    "tomb_raiser": {
+      "speed_multiplier": 0.88,
+      "trigger_interval_tiles": 2,
+      "target_row_span": 1,
+      "min_target_col": 1,
+      "max_active_tombs_per_row": 4,
+      "max_active_tombs_on_board": 18,
+      "tomb_health": 350,
+      "throw_anim_fps": 45.0,
+      "bone_flight_ticks": 65,
+      "umbrella_can_block_bone": true,
+      "nearest_target_mode": false
     }
   },
   "element_resistance": {
@@ -198,7 +212,8 @@
     "30": 270,
     "31": 270,
     "32": 7500,
-    "33": 450
+    "33": 450,
+    "36": 450
   },
   "armor": {
     "helm": {
@@ -2268,6 +2283,14 @@
         "elite": true,
         "decay": 0.0,
         "killXp": 50
+      },
+      "36": {
+        "cost": 5,
+        "weight": 1300,
+        "minWave": 4,
+        "elite": false,
+        "decay": 0.0,
+        "killXp": 50
       }
     }
   },
@@ -2979,6 +3002,7 @@
   "map_mechanics": {
     "ancient_egypt": {
       "explorerWeightMultiplier": 1.5,
+      "tombRaiserWeightMultiplier": 1.5,
       "highOccupancyMutatorScale": 0.6,
       "sandstorm": {
         "enabled": true,

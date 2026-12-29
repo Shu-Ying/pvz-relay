@@ -10,7 +10,7 @@ fn extension_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>
     Ok(values)
 }
 
-pub(super) const VERSION: u32 = 49;
+pub(super) const VERSION: u32 = 50;
 
 fn default_true() -> bool {
     true

@@ -664,6 +664,7 @@ struct GiftReceipt {
 
 pub struct Room {
     explorer_enabled: bool,
+    tomb_raiser_enabled: bool,
     #[cfg(feature = "online-server")]
     pub(crate) stats_leaks: [u64; 4],
     game_config: std::sync::Arc<crate::game_config::GameConfig>,
@@ -710,6 +711,7 @@ impl Room {
         Ok(Self {
             game_config,
             explorer_enabled: crate::stage::has_explorer(extensions),
+            tomb_raiser_enabled: crate::stage::has_tomb_raiser(extensions),
             seats,
             receipts: BTreeMap::new(),
             gifts: BTreeMap::new(),
@@ -773,6 +775,7 @@ impl Room {
                 || (self.explorer_enabled && zombie.kind == crate::stage::ZOMBIE_NORMAL
                     && bb.real_helm == 0 && bb.real_extra_helm == 0 && bb.real_shield == 0
                     && bb.real_body_max <= 150_000))
+                && bb.real_kind != crate::stage::ZOMBIE_TOMB_RAISER
                 && bb.shell_hp > 0
                 && bb.shell_hp <= self.game_config.blind_box_health()
                 && bb.real_helm <= 4
@@ -795,7 +798,11 @@ impl Room {
             || (self.explorer_enabled && ((zombie.flags >> 16) & 0x3fff) <= 7
                 && zombie.helmet_hp == 0 && zombie.shield_hp == 0 && zombie.blind_box.is_none()
                 && zombie.armor.is_none_or(|a| a.extra_helm_hp == 0));
-        if !valid_explorer || zombie.row >= self.seats[from].rows
+        let valid_tomb_raiser = zombie.kind != crate::stage::ZOMBIE_TOMB_RAISER
+            || (self.tomb_raiser_enabled && ((zombie.flags >> 16) & 0x3fff) <= 63
+                && zombie.helmet_hp == 0 && zombie.shield_hp == 0 && zombie.blind_box.is_none()
+                && zombie.armor.is_none_or(|a| a.extra_helm_hp == 0));
+        if !valid_explorer || !valid_tomb_raiser || zombie.row >= self.seats[from].rows
             || !valid_throw
             || zombie.body_hp == 0
             || zombie.freeze_meter_bp > 10_000

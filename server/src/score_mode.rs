@@ -12,8 +12,8 @@ use crate::{
         ZOMBIE_DUCKY_TUBE, ZOMBIE_EXPLORER, ZOMBIE_FLAG, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR,
         ZOMBIE_IMP, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_LADDER, ZOMBIE_NEWSPAPER, ZOMBIE_NORMAL,
         ZOMBIE_PAIL, ZOMBIE_POGO, ZOMBIE_POLEVAULTER, ZOMBIE_REDEYE_GARGANTUAR, ZOMBIE_SNORKEL,
-        ZOMBIE_TRAFFIC_CONE, ZOMBIE_YETI, ZOMBIE_ZAMBONI, ZombieSpawn, has_explorer,
-        snow_skating_map_allowed,
+        ZOMBIE_TRAFFIC_CONE, ZOMBIE_YETI, ZOMBIE_ZAMBONI, ZOMBIE_TOMB_RAISER, ZombieSpawn,
+        has_explorer, has_tomb_raiser, snow_skating_map_allowed,
     },
     stage_mutator::StageMutatorEntry,
 };
@@ -206,7 +206,7 @@ impl ScoreModeConfig {
         match kind {
             ZOMBIE_BUNGEE => stage >= 3,
             ZOMBIE_BALLOON | ZOMBIE_DIGGER | ZOMBIE_REDEYE_GARGANTUAR => stage > 0,
-            ZOMBIE_EXPLORER => stage > 0 || wave >= 4,
+            ZOMBIE_EXPLORER | ZOMBIE_TOMB_RAISER => stage > 0 || wave >= 4,
             ZOMBIE_FOOTBALL => stage > 0 || wave >= self.p1_heavy_waves[0],
             ZOMBIE_GARGANTUAR => stage > 0 || wave >= self.p1_heavy_waves[1],
             _ => true,
@@ -332,7 +332,7 @@ impl ScoreModeConfig {
             ZOMBIE_NORMAL | ZOMBIE_FLAG | ZOMBIE_DUCKY_TUBE => 1,
             ZOMBIE_TRAFFIC_CONE | ZOMBIE_NEWSPAPER => 2,
             ZOMBIE_PAIL | ZOMBIE_DOOR | ZOMBIE_POLEVAULTER | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER => 4,
-            ZOMBIE_DANCER | ZOMBIE_BALLOON | ZOMBIE_EXPLORER => 5,
+            ZOMBIE_DANCER | ZOMBIE_BALLOON | ZOMBIE_EXPLORER | ZOMBIE_TOMB_RAISER => 5,
             ZOMBIE_FOOTBALL
             | ZOMBIE_JACK_IN_THE_BOX
             | ZOMBIE_POGO
@@ -554,6 +554,29 @@ pub fn build_score_candidates(
     stage_index: usize, // 0=P1, 1=P2, 2=P3, 3=P4
     explorer_weight_mult: f64,
 ) -> Vec<(ZombieSpawn, u32)> {
+    build_score_candidates_with_ext(
+        map,
+        map_theme,
+        mutator_id,
+        has_explorer_ext,
+        false,
+        stage_index,
+        explorer_weight_mult,
+        1.5,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_score_candidates_with_ext(
+    map: StageMap,
+    map_theme: MapTheme,
+    mutator_id: Option<&str>,
+    has_explorer_ext: bool,
+    has_tomb_raiser_ext: bool,
+    stage_index: usize, // 0=P1, 1=P2, 2=P3, 3=P4
+    explorer_weight_mult: f64,
+    tomb_raiser_weight_mult: f64,
+) -> Vec<(ZombieSpawn, u32)> {
     let full_pool = mutator_id == Some(FULL_POOL);
     let waterway = mutator_id == Some(WATERWAY_TRACKS);
     let snow = matches!(mutator_id, Some(SNOW_SKATING | "frozen_pool"));
@@ -600,6 +623,14 @@ pub fn build_score_candidates(
             18
         };
         push(ZOMBIE_EXPLORER, NO_SPAWN_ARMOR, explorer_w);
+    }
+    if has_tomb_raiser_ext && !is_mixed_water {
+        let tomb_raiser_w = if map_theme == MapTheme::AncientEgypt {
+            (16.0_f64 * tomb_raiser_weight_mult).round().max(1.0) as u32
+        } else {
+            16
+        };
+        push(ZOMBIE_TOMB_RAISER, NO_SPAWN_ARMOR, tomb_raiser_w);
     }
     if map != StageMap::Roof {
         push(ZOMBIE_DANCER, NO_SPAWN_ARMOR, if stage_index >= 1 { 16 } else { 8 });
@@ -841,13 +872,15 @@ pub fn generate_score_stage_waves(
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
 
-    let raw_candidates = build_score_candidates(
+    let raw_candidates = build_score_candidates_with_ext(
         map,
         map_theme,
         mutator_id,
         has_explorer(extensions),
+        has_tomb_raiser(extensions),
         stage_index,
         game_config.ancient_egypt_explorer_weight_multiplier(),
+        game_config.ancient_egypt_tomb_raiser_weight_multiplier(),
     );
     let stage_candidates: Vec<(ZombieSpawn, u32, u32)> = raw_candidates
         .into_iter()
@@ -1001,19 +1034,50 @@ pub fn generate_rush_temp_zombies(
     cfg: &ScoreModeConfig,
     game_config: &GameConfig,
 ) -> Vec<ZombieSpawn> {
+    generate_rush_temp_zombies_with_ext(
+        seed,
+        seq,
+        wave,
+        stage_index,
+        map,
+        map_theme,
+        mutator_id,
+        has_explorer_ext,
+        false,
+        cfg,
+        game_config,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_rush_temp_zombies_with_ext(
+    seed: u64,
+    seq: u64,
+    wave: u32,
+    stage_index: usize,
+    map: StageMap,
+    map_theme: MapTheme,
+    mutator_id: Option<&str>,
+    has_explorer_ext: bool,
+    has_tomb_raiser_ext: bool,
+    cfg: &ScoreModeConfig,
+    game_config: &GameConfig,
+) -> Vec<ZombieSpawn> {
     let mut state = splitmix64_seed(seed ^ 0x5255_5348_5741_5645, seq);
     let fallback_1 = if mutator_id == Some(FULL_POOL) {
         ZombieSpawn { kind: ZOMBIE_DUCKY_TUBE, armor: NO_SPAWN_ARMOR }
     } else {
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
-    let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates(
+    let candidates: Vec<(ZombieSpawn, u32, u32)> = build_score_candidates_with_ext(
         map,
         map_theme,
         mutator_id,
         has_explorer_ext,
+        has_tomb_raiser_ext,
         stage_index,
         game_config.ancient_egypt_explorer_weight_multiplier(),
+        game_config.ancient_egypt_tomb_raiser_weight_multiplier(),
     )
         .into_iter()
         .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(Some(game_config), sp.kind, sp.armor)))

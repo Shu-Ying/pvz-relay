@@ -35,8 +35,10 @@ pub const ZOMBIE_REDEYE_GARGANTUAR: u32 = 32;
 pub const ZOMBIE_EXPLORER: u32 = 33;
 pub const ZOMBIE_PUPPETEER: u32 = 34;
 pub const ZOMBIE_PUPPET: u32 = 35;
+pub const ZOMBIE_TOMB_RAISER: u32 = 36;
 pub(crate) const EXPLORER_SLOT: usize = 6;
 pub(crate) const PUPPETEER_SLOT: usize = 7;
+pub(crate) const TOMB_RAISER_SLOT: usize = 10;
 pub(crate) const MAP_THEME_SLOT_BASE: usize = 32;
 pub(crate) const MAP_THEME_SLOT_END: usize = 64;
 #[allow(dead_code)]
@@ -58,6 +60,10 @@ pub(crate) fn has_explorer(extensions: &[u64]) -> bool {
 
 pub(crate) fn has_puppeteer(extensions: &[u64]) -> bool {
     has_extension_slot(extensions, PUPPETEER_SLOT)
+}
+
+pub(crate) fn has_tomb_raiser(extensions: &[u64]) -> bool {
+    has_extension_slot(extensions, TOMB_RAISER_SLOT)
 }
 
 pub const MAX_DIFFICULTY: u8 = 3;
@@ -309,6 +315,7 @@ pub struct ZombieSpawn {
 
 pub const ZOMBIE_REGISTRY: &[ZombieConfig] = &[
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_EXPLORER, cost: 5, weight: 1400, min_wave: 4, row_type: RowConstraint::LandOnly, is_elite: true, requires_ice_trail: false },
+    ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_TOMB_RAISER, cost: 5, weight: 1300, min_wave: 4, row_type: RowConstraint::LandOnly, is_elite: false, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_FLAG, cost: 1, weight: 0, min_wave: 10, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_NORMAL, cost: 1, weight: 4000, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
     ZombieConfig { armor: NO_SPAWN_ARMOR, id: ZOMBIE_TRAFFIC_CONE, cost: 2, weight: 3500, min_wave: 1, row_type: RowConstraint::Any, is_elite: false, requires_ice_trail: false },
@@ -341,7 +348,7 @@ pub fn zombie_config(id: u32) -> Option<&'static ZombieConfig> {
 pub fn is_breachable_zombie(kind: u32) -> bool {
     matches!(
         kind,
-        ZOMBIE_NORMAL..=ZOMBIE_POGO | ZOMBIE_LADDER..=ZOMBIE_IMP | ZOMBIE_REDEYE_GARGANTUAR | ZOMBIE_EXPLORER
+        ZOMBIE_NORMAL..=ZOMBIE_POGO | ZOMBIE_LADDER..=ZOMBIE_IMP | ZOMBIE_REDEYE_GARGANTUAR | ZOMBIE_EXPLORER | ZOMBIE_TOMB_RAISER
     )
 }
 
@@ -356,7 +363,7 @@ pub fn kill_experience(kind: u32) -> Option<u32> {
         // Keep progression independent of the reduced giant spawn costs.
         ZOMBIE_YETI | ZOMBIE_GARGANTUAR => Some(100),
         ZOMBIE_REDEYE_GARGANTUAR => Some(150),
-        ZOMBIE_EXPLORER => Some(50),
+        ZOMBIE_EXPLORER | ZOMBIE_TOMB_RAISER => Some(50),
         ZOMBIE_DUCKY_TUBE => Some(10),
         0..=ZOMBIE_REDEYE_GARGANTUAR => {
             if let Some(cfg) = zombie_config(kind) {
@@ -385,6 +392,8 @@ pub(crate) fn configured_kill_xp(config: &GameConfig, kind: u32, armor: u32) -> 
     let xp = kill_experience_with_armor(kind, armor)?;
     Some(if kind == ZOMBIE_EXPLORER {
         config.int(&["waves", "zombies", "33", "killXp"], xp as i32, 1, 100_000) as u32
+    } else if kind == ZOMBIE_TOMB_RAISER {
+        config.int(&["waves", "zombies", "36", "killXp"], xp as i32, 1, 100_000) as u32
     } else {
         xp
     })
@@ -820,6 +829,7 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
     let added = mixed_zombies.iter().filter(|id| mixed_water && !pool.contains(id));
     let base = pool.iter().chain(added).filter_map(|&id| zombie_config(id)).filter(|z| {
         (z.id != ZOMBIE_EXPLORER || !mixed_water) &&
+        (z.id != ZOMBIE_TOMB_RAISER || !mixed_water) &&
         (z.row_type != RowConstraint::WaterOnly || stage.map.is_six_row() || mixed_water) &&
             (z.id != ZOMBIE_DIGGER || waterway_tracks || waterways.is_none_or(|cells| cells.iter().any(|row| row[0] == 0)))
     }).map(|&z| {
@@ -828,7 +838,13 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
             cost: config.int(&["waves", "zombies", &key, "cost"], z.cost as i32, 1, 10_000) as u32,
             weight: config.int(&["waves", "zombies", &key, "weight"], z.weight as i32, 0, 1_000_000) as u32,
             min_wave: config.int(&["waves", "zombies", &key, "minWave"], z.min_wave as i32, 1, 100) as u32,
-            is_elite: if z.id == ZOMBIE_EXPLORER { config.boolean(&["waves", "zombies", "33", "elite"], true) } else { z.is_elite },
+            is_elite: if z.id == ZOMBIE_EXPLORER {
+                config.boolean(&["waves", "zombies", "33", "elite"], true)
+            } else if z.id == ZOMBIE_TOMB_RAISER {
+                config.boolean(&["waves", "zombies", "36", "elite"], false)
+            } else {
+                z.is_elite
+            },
             ..z
         }
     });
@@ -881,6 +897,7 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
         } else {
             match z.id {
                 ZOMBIE_EXPLORER => config.float(&["waves", "zombies", "33", "decay"], 0.0, 0.0, 1.0),
+                ZOMBIE_TOMB_RAISER => config.float(&["waves", "zombies", "36", "decay"], 0.0, 0.0, 1.0),
                 ZOMBIE_NORMAL => 0.80,
                 ZOMBIE_TRAFFIC_CONE => 0.70,
                 ZOMBIE_NEWSPAPER => 0.65,
@@ -907,6 +924,8 @@ fn stage_candidates(stage: &StageConfig, pool: &[u32], difficulty: DifficultyCon
         }
         let theme_mult = if stage.map_theme == MapTheme::AncientEgypt && z.id == ZOMBIE_EXPLORER {
             config.ancient_egypt_explorer_weight_multiplier()
+        } else if stage.map_theme == MapTheme::AncientEgypt && z.id == ZOMBIE_TOMB_RAISER {
+            config.ancient_egypt_tomb_raiser_weight_multiplier()
         } else {
             1.0
         };
@@ -1119,14 +1138,21 @@ pub(crate) fn generate_room_waves(
     let mut selected = custom_pool.unwrap_or_else(|| {
         let mut pool = stage_cfg.zombie_pool.to_vec();
         pool.push(ZOMBIE_EXPLORER);
+        pool.push(ZOMBIE_TOMB_RAISER);
         pool
     });
-    let allow_stage1_explorer = stage_cfg.map_theme == MapTheme::AncientEgypt;
-    if allow_stage1_explorer && stage_key == "1" && has_explorer(extensions) && !selected.contains(&ZOMBIE_EXPLORER) {
+    let allow_stage1_egypt_ext = stage_cfg.map_theme == MapTheme::AncientEgypt;
+    if allow_stage1_egypt_ext && stage_key == "1" && has_explorer(extensions) && !selected.contains(&ZOMBIE_EXPLORER) {
         selected.push(ZOMBIE_EXPLORER);
     }
-    if (!allow_stage1_explorer && stage_key == "1") || !has_explorer(extensions) {
+    if (!allow_stage1_egypt_ext && stage_key == "1") || !has_explorer(extensions) {
         selected.retain(|&id| id != ZOMBIE_EXPLORER);
+    }
+    if allow_stage1_egypt_ext && stage_key == "1" && has_tomb_raiser(extensions) && !selected.contains(&ZOMBIE_TOMB_RAISER) {
+        selected.push(ZOMBIE_TOMB_RAISER);
+    }
+    if (!allow_stage1_egypt_ext && stage_key == "1") || !has_tomb_raiser(extensions) {
+        selected.retain(|&id| id != ZOMBIE_TOMB_RAISER);
     }
     let base_pool = selected.as_slice();
     if lightning_night && stage_cfg.map != StageMap::Roof && !base_pool.contains(&ZOMBIE_DIGGER) {
@@ -1931,5 +1957,31 @@ mod progression_tests {
         let dark_mismatch = StageConfig { map: StageMap::Day, map_theme: MapTheme::DarkAges, ..FAST_STAGES[0] };
         assert_eq!(dark_mismatch.resolve_effective(None, false).map_theme, MapTheme::Classic);
         assert_eq!(effective_map_meta(&dark_mismatch, None, false).id, "day");
+    }
+
+    #[test]
+    fn tomb_raiser_slot_gating_egypt_weight_and_water_exclusion() {
+        let config = GameConfig::empty();
+        assert_eq!(configured_kill_xp(&config, ZOMBIE_TOMB_RAISER, 0), Some(50));
+        assert!(is_breachable_zombie(ZOMBIE_TOMB_RAISER));
+        let disabled = [0u64; 11];
+        let mut enabled = [0u64; 11];
+        enabled[TOMB_RAISER_SLOT] = 0xDEAD_BEEF;
+        assert!(!has_tomb_raiser(&disabled));
+        assert!(has_tomb_raiser(&enabled));
+
+        let mut egypt_stage = FAST_STAGES[0];
+        egypt_stage.map = StageMap::Day;
+        egypt_stage.map_theme = MapTheme::AncientEgypt;
+        let classic_stage = FAST_STAGES[1];
+        let pool = [ZOMBIE_NORMAL, ZOMBIE_TOMB_RAISER];
+        let w_classic = stage_candidates(&classic_stage, &pool, Difficulty::Normal.config(), 0.2, &config, false)
+            .into_iter().find(|(z, _)| z.id == ZOMBIE_TOMB_RAISER).unwrap().1;
+        let w_egypt = stage_candidates(&egypt_stage, &pool, Difficulty::Normal.config(), 0.2, &config, false)
+            .into_iter().find(|(z, _)| z.id == ZOMBIE_TOMB_RAISER).unwrap().1;
+        assert!(w_egypt > w_classic, "Egypt theme should boost Tomb Raiser weight: {w_egypt} vs {w_classic}");
+        // Mixed-water (waterway_tracks) must exclude Tomb Raiser
+        assert!(stage_candidates(&classic_stage, &pool, Difficulty::Normal.config(), 0.2, &config, true)
+            .into_iter().all(|(z, _)| z.id != ZOMBIE_TOMB_RAISER));
     }
 }
