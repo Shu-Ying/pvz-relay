@@ -5,7 +5,7 @@ mod queries;
 #[cfg(test)]
 mod tests;
 pub(crate) use model::MatchStatsEvent;
-pub(crate) use queries::{Endpoint, ModeFilter, Query};
+pub(crate) use queries::{CategoryFilter, Endpoint, ModeFilter, Query};
 use std::{
     collections::HashMap,
     path::Path,
@@ -31,12 +31,14 @@ type Key = (Endpoint, Option<u8>, bool, ModeFilter, String);
 enum Cached {
     Raw(Arc<str>),
     Hexes(Arc<serde_json::Value>),
+    Levels(Arc<serde_json::Value>),
 }
 impl Cached {
-    fn materialize(&self, min_offers: u32) -> Arc<str> {
+    fn materialize(&self, q: &Query) -> Arc<str> {
         match self {
             Self::Raw(body) => body.clone(),
-            Self::Hexes(base) => queries::filter_hexes(base, min_offers),
+            Self::Hexes(base) => queries::filter_hexes(base, q.min),
+            Self::Levels(base) => queries::filter_levels(base, q.category),
         }
     }
 }
@@ -142,22 +144,25 @@ impl Service {
 
                     let key = (q.endpoint, q.days, q.current, q.mode, hash);
                     if let Some(entry) = worker_cache.get(&key) {
-                        let _ = reply.send(entry.materialize(q.min));
+                        let _ = reply.send(entry.materialize(&q));
                         continue;
                     }
-                    let db_query = if q.endpoint == Endpoint::Hexes {
-                        Query { min: 0, ..q }
-                    } else {
-                        q
+                    let db_query = match q.endpoint {
+                        Endpoint::Hexes => Query { min: 0, ..q },
+                        Endpoint::Levels => Query {
+                            category: CategoryFilter::All,
+                            ..q
+                        },
+                        _ => q,
                     };
                     match queries::run(&mut reader, db_query, &key.4, unix()) {
                         Ok(value) => {
-                            let entry = if q.endpoint == Endpoint::Hexes {
-                                Cached::Hexes(Arc::new(value))
-                            } else {
-                                Cached::Raw(value.to_string().into())
+                            let entry = match q.endpoint {
+                                Endpoint::Hexes => Cached::Hexes(Arc::new(value)),
+                                Endpoint::Levels => Cached::Levels(Arc::new(value)),
+                                _ => Cached::Raw(value.to_string().into()),
                             };
-                            let body = entry.materialize(q.min);
+                            let body = entry.materialize(&q);
                             worker_cache.insert(key, entry);
                             let _ = reply.send(body);
                         }
@@ -178,7 +183,7 @@ impl Service {
     pub async fn query(&self, q: Query, hash: String) -> Option<Arc<str>> {
         let key = (q.endpoint, q.days, q.current, q.mode, hash.clone());
         if let Some(entry) = self.cache.get(&key) {
-            return Some(entry.materialize(q.min));
+            return Some(entry.materialize(&q));
         }
         let (tx, rx) = oneshot::channel();
         self.read.try_send((q, hash, tx)).ok()?;

@@ -1,5 +1,5 @@
 use super::Rooms;
-use crate::stats::{Endpoint, ModeFilter, Query};
+use crate::stats::{CategoryFilter, Endpoint, ModeFilter, Query};
 use ring::{
     digest::{SHA256, digest},
     hmac,
@@ -109,6 +109,7 @@ fn parse(target: &str) -> Result<Query, &'static str> {
         current: true,
         min: 10,
         mode: ModeFilter::Race,
+        category: CategoryFilter::All,
     };
     let mut seen = 0;
     for pair in raw.split('&').filter(|p| !p.is_empty()) {
@@ -142,11 +143,22 @@ fn parse(target: &str) -> Result<Query, &'static str> {
             "mode" if endpoint != Endpoint::Meta => {
                 q.mode = match v {
                     "race" => ModeFilter::Race,
+                    "relay" => ModeFilter::Relay,
+                    "coop" => ModeFilter::Coop,
                     "score" => ModeFilter::Score,
                     "all" => ModeFilter::All,
                     _ => return Err(BAD),
                 };
                 8
+            }
+            "category" if endpoint == Endpoint::Levels => {
+                q.category = match v {
+                    "all" => CategoryFilter::All,
+                    "classic" => CategoryFilter::Classic,
+                    "expansion" => CategoryFilter::Expansion,
+                    _ => return Err(BAD),
+                };
+                16
             }
             _ => return Err(BAD),
         };
@@ -223,10 +235,16 @@ mod tests {
             "overview?days=7&days=7",
             "hexes?min_offers=0",
             "meta?match_id=x",
+            "levels?category=bad",
+            "levels?category=classic&category=expansion",
+            "overview?category=classic",
+            "hexes?category=expansion",
+            "meta?category=all",
+            "levels?mode=invalid",
             "download",
             "matches",
         ] {
-            assert!(parse(&format!("/api/stats/{p}")).is_err());
+            assert!(parse(&format!("/api/stats/{p}")).is_err(), "expected error for {p}");
         }
         assert_eq!(
             parse("/api/stats/hexes?days=all&config=all&min_offers=2").unwrap(),
@@ -235,7 +253,8 @@ mod tests {
                 days: None,
                 current: false,
                 min: 2,
-                mode: ModeFilter::Race
+                mode: ModeFilter::Race,
+                category: CategoryFilter::All,
             }
         );
         assert_eq!(
@@ -243,8 +262,26 @@ mod tests {
             ModeFilter::Score
         );
         assert_eq!(
+            parse("/api/stats/overview?mode=relay").unwrap().mode,
+            ModeFilter::Relay
+        );
+        assert_eq!(
+            parse("/api/stats/overview?mode=coop").unwrap().mode,
+            ModeFilter::Coop
+        );
+        assert_eq!(
             parse("/api/stats/levels?mode=all").unwrap().mode,
             ModeFilter::All
+        );
+        let q_cls = parse("/api/stats/levels?mode=relay&category=classic").unwrap();
+        assert_eq!(q_cls.mode, ModeFilter::Relay);
+        assert_eq!(q_cls.category, CategoryFilter::Classic);
+        let q_exp = parse("/api/stats/levels?mode=coop&category=expansion").unwrap();
+        assert_eq!(q_exp.mode, ModeFilter::Coop);
+        assert_eq!(q_exp.category, CategoryFilter::Expansion);
+        assert_eq!(
+            parse("/api/stats/levels?category=all").unwrap().category,
+            CategoryFilter::All
         );
     }
 }

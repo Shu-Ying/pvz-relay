@@ -13,6 +13,8 @@ pub enum Endpoint {
 pub enum ModeFilter {
     #[default]
     Race,
+    Relay,
+    Coop,
     Score,
     All,
 }
@@ -21,6 +23,8 @@ impl ModeFilter {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Race => "race",
+            Self::Relay => "relay",
+            Self::Coop => "coop",
             Self::Score => "score",
             Self::All => "all",
         }
@@ -31,6 +35,24 @@ impl ModeFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CategoryFilter {
+    #[default]
+    All,
+    Classic,
+    Expansion,
+}
+
+impl CategoryFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Classic => "classic",
+            Self::Expansion => "expansion",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Query {
     pub endpoint: Endpoint,
@@ -38,6 +60,7 @@ pub struct Query {
     pub current: bool,
     pub min: u32,
     pub mode: ModeFilter,
+    pub category: CategoryFilter,
 }
 
 fn rate(n: i64, d: i64) -> f64 {
@@ -92,7 +115,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                         count(*) FILTER (WHERE player_count=3), count(*) FILTER (WHERE player_count=4)
                    FROM matches
                   WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
-                    AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike'))"
+                    AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike') OR (?3='relay' AND mode='relay_roguelike') OR (?3='coop' AND mode='coop_roguelike'))"
             )?;
             let mut rows = stmt.query(args)?;
             let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
@@ -109,7 +132,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
             let mut stmt = tx.prepare(
                 "SELECT killer_zombie, count(*) FROM matches
                   WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
-                    AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike'))
+                    AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike') OR (?3='relay' AND mode='relay_roguelike') OR (?3='coop' AND mode='coop_roguelike'))
                     AND result='lose' AND killer_zombie IS NOT NULL
                   GROUP BY killer_zombie ORDER BY 2 DESC,1 LIMIT 10",
             )?;
@@ -143,7 +166,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                     count(DISTINCT match_id) FILTER (WHERE NOT offered AND result='win')
                  FROM events JOIN matches USING(match_id)
                  WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
-                   AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike'))
+                   AND (?3='all' OR (?3='score' AND mode='score_roguelike') OR (?3='race' AND mode!='score_roguelike') OR (?3='relay' AND mode='relay_roguelike') OR (?3='coop' AND mode='coop_roguelike'))
                  GROUP BY hex_id,tier ORDER BY 3 DESC,1,2",
             )?;
             let mut rows = stmt.query(args)?;
@@ -236,7 +259,7 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
                 "WITH stages AS (
                     SELECT m.mode,s.* FROM matches m JOIN match_stages s USING(match_id)
                     WHERE ended_at>=?1 AND (?2 IS NULL OR config_hash=?2)
-                      AND (?3='all' OR (?3='score' AND m.mode='score_roguelike') OR (?3='race' AND m.mode!='score_roguelike'))
+                      AND (?3='all' OR (?3='score' AND m.mode='score_roguelike') OR (?3='race' AND m.mode!='score_roguelike') OR (?3='relay' AND m.mode='relay_roguelike') OR (?3='coop' AND m.mode='coop_roguelike'))
                  ), failures AS (
                     SELECT mode, level_id, end_wave,
                            row_number() OVER(PARTITION BY mode,level_id ORDER BY count(*) DESC,end_wave) AS rank
@@ -253,25 +276,35 @@ pub fn run(c: &mut Connection, q: Query, hash: &str, now: i64) -> Result<Value> 
             let items = stmt
                 .query_map(args, |r| {
                     let id: String = r.get(1)?;
-                    let name = match id.as_str() {
-                        "day" => "白天",
-                        "night" => "黑夜",
-                        "pool" => "白天泳池",
-                        "night_pool" => "黑夜泳池",
-                        "roof" => "屋顶",
-                        "boss" => "僵王挑战",
-                        "waterway_tracks" => "移花接水",
-                        other => other,
-                    };
+                    let meta = crate::stage::map_meta_by_id(&id);
+                    let name = names::level(&id);
+                    let short_name = meta.map_or(id.as_str(), |m| m.short_name);
+                    let category = meta.map_or("classic", |m| m.category.as_str());
                     let n = r.get(2)?;
                     Ok(json!({
-                        "mode": r.get::<_,String>(0)?, "level_id": id, "name": name, "matches": n,
-                        "win_rate": rate(r.get(3)?,n),
-                        "avg_win_duration_sec": r.get::<_,Option<i64>>(4)?,
-                        "top_fail_wave": r.get::<_,Option<i64>>(5)?
+                        "mode": r.get::<_, String>(0)?,
+                        "level_id": id,
+                        "name": name,
+                        "short_name": short_name,
+                        "category": category,
+                        "matches": n,
+                        "win_rate": rate(r.get(3)?, n),
+                        "avg_win_duration_sec": r.get::<_, Option<i64>>(4)?,
+                        "top_fail_wave": r.get::<_, Option<i64>>(5)?
                     }))
                 })?
                 .collect::<Result<Vec<_>>>()?;
+            let items = match q.category {
+                CategoryFilter::All => items,
+                CategoryFilter::Classic | CategoryFilter::Expansion => {
+                    let want = q.category.as_str();
+                    items
+                        .into_iter()
+                        .filter(|item| item.get("category").and_then(Value::as_str) == Some(want))
+                        .collect()
+                }
+            };
+            v["category"] = json!(q.category.as_str());
             v["items"] = json!(items);
         }
     }
@@ -290,5 +323,17 @@ pub fn filter_hexes(base: &Value, min_offers: u32) -> std::sync::Arc<str> {
     out["min_offers"] = json!(min_offers);
     out["filtered_count"] = json!(filtered);
     out["filtered_low_sample_count"] = json!(filtered);
+    out.to_string().into()
+}
+
+pub fn filter_levels(base: &Value, category: CategoryFilter) -> std::sync::Arc<str> {
+    let mut out = base.clone();
+    if category != CategoryFilter::All {
+        let want = category.as_str();
+        if let Some(items) = out.get_mut("items").and_then(Value::as_array_mut) {
+            items.retain(|item| item.get("category").and_then(Value::as_str) == Some(want));
+        }
+    }
+    out["category"] = json!(category.as_str());
     out.to_string().into()
 }

@@ -198,6 +198,45 @@ pub struct DifficultyConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapCategory {
+    Classic,
+    Expansion,
+}
+
+impl MapCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Expansion => "expansion",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapMeta {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub short_name: &'static str,
+    pub category: MapCategory,
+}
+
+pub const MAP_METAS: &[MapMeta] = &[
+    MapMeta { id: "day", name: "白天", short_name: "昼", category: MapCategory::Classic },
+    MapMeta { id: "night", name: "黑夜", short_name: "夜", category: MapCategory::Classic },
+    MapMeta { id: "pool", name: "白天泳池", short_name: "泳", category: MapCategory::Classic },
+    MapMeta { id: "night_pool", name: "黑夜泳池", short_name: "雾", category: MapCategory::Classic },
+    MapMeta { id: "roof", name: "屋顶", short_name: "顶", category: MapCategory::Classic },
+    MapMeta { id: "boss", name: "僵王挑战", short_name: "僵王", category: MapCategory::Classic },
+    MapMeta { id: "waterway_tracks", name: "移花接水", short_name: "水道", category: MapCategory::Classic },
+    MapMeta { id: "ancient_egypt", name: "神秘埃及", short_name: "埃及", category: MapCategory::Expansion },
+    MapMeta { id: "dark_ages", name: "黑暗时代", short_name: "黑暗", category: MapCategory::Expansion },
+];
+
+pub fn map_meta_by_id(id: &str) -> Option<&'static MapMeta> {
+    MAP_METAS.iter().find(|meta| meta.id == id)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageMap {
     Day = 0,
     Night = 1,
@@ -216,6 +255,16 @@ impl StageMap {
 
     pub fn is_six_row(self) -> bool {
         self.rows() == 6
+    }
+
+    pub const fn meta(self) -> &'static MapMeta {
+        match self {
+            Self::Day => &MAP_METAS[0],
+            Self::Night => &MAP_METAS[1],
+            Self::Pool => &MAP_METAS[2],
+            Self::Fog => &MAP_METAS[3],
+            Self::Roof => &MAP_METAS[4],
+        }
     }
 }
 
@@ -388,6 +437,40 @@ impl MapTheme {
             Self::DarkAges => Some(StageMap::Night),
         }
     }
+
+    pub const fn meta(self) -> Option<&'static MapMeta> {
+        match self {
+            Self::Classic => None,
+            Self::AncientEgypt => Some(&MAP_METAS[7]),
+            Self::DarkAges => Some(&MAP_METAS[8]),
+        }
+    }
+}
+
+pub fn resolve_effective_map_theme(
+    mut map: StageMap,
+    mut map_theme: MapTheme,
+    mutator_id: Option<&str>,
+    is_boss: bool,
+) -> (StageMap, MapTheme) {
+    if is_boss {
+        map = StageMap::Roof;
+        map_theme = MapTheme::Classic;
+    } else if mutator_id == Some(FULL_POOL) {
+        map = StageMap::Pool;
+        map_theme = MapTheme::Classic;
+    } else if mutator_id == Some(COLUMN_LIKE_YOU_SEE_EM) {
+        map = StageMap::Roof;
+        map_theme = MapTheme::Classic;
+    } else if mutator_id == Some(WATERWAY_TRACKS)
+        || (mutator_id == Some(LIGHTNING_NIGHT) && map_theme == MapTheme::AncientEgypt)
+    {
+        map_theme = MapTheme::Classic;
+    }
+    if map_theme.base_map().is_some_and(|base| base != map) {
+        map_theme = MapTheme::Classic;
+    }
+    (map, map_theme)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -414,6 +497,29 @@ const fn classic_stage(map: StageMap, flags: u32, base: f32, step: f32, zombie_p
 impl StageConfig {
     pub fn total_waves(&self) -> u32 {
         self.flags * 10
+    }
+
+    pub fn resolve_effective(&self, mutator_id: Option<&str>, is_boss: bool) -> StageConfig {
+        let (map, map_theme) =
+            resolve_effective_map_theme(self.map, self.map_theme, mutator_id, is_boss);
+        StageConfig { map, map_theme, ..*self }
+    }
+}
+
+pub fn effective_map_meta(
+    stage: &StageConfig,
+    mutator_id: Option<&str>,
+    is_boss: bool,
+) -> &'static MapMeta {
+    let effective = stage.resolve_effective(mutator_id, is_boss);
+    if is_boss {
+        &MAP_METAS[5]
+    } else if mutator_id == Some(WATERWAY_TRACKS) {
+        &MAP_METAS[6]
+    } else if let Some(meta) = effective.map_theme.meta() {
+        meta
+    } else {
+        effective.map.meta()
     }
 }
 
@@ -1753,5 +1859,77 @@ mod progression_tests {
                 "Stage 2 custom zombiePool excluding Explorer must not be overridden on AncientEgypt"
             );
         }
+    }
+
+    #[test]
+    fn map_meta_ids_unique_and_exhaustive() {
+        let mut seen = std::collections::BTreeSet::new();
+        assert_eq!(MAP_METAS.len(), 9);
+        for meta in MAP_METAS {
+            assert!(!meta.id.is_empty());
+            assert!(!meta.name.is_empty());
+            assert!(!meta.short_name.is_empty());
+            assert!(seen.insert(meta.id), "duplicate MapMeta id {}", meta.id);
+            assert_eq!(map_meta_by_id(meta.id), Some(meta));
+        }
+        assert_eq!(map_meta_by_id("unknown_map"), None);
+
+        for (map, expected_id) in [
+            (StageMap::Day, "day"),
+            (StageMap::Night, "night"),
+            (StageMap::Pool, "pool"),
+            (StageMap::Fog, "night_pool"),
+            (StageMap::Roof, "roof"),
+        ] {
+            let meta = map.meta();
+            assert_eq!(meta.id, expected_id);
+            assert_eq!(meta.category, MapCategory::Classic);
+        }
+        assert_eq!(MapTheme::Classic.meta(), None);
+        let egypt = MapTheme::AncientEgypt.meta().unwrap();
+        assert_eq!((egypt.id, egypt.name, egypt.short_name, egypt.category), ("ancient_egypt", "神秘埃及", "埃及", MapCategory::Expansion));
+        let dark = MapTheme::DarkAges.meta().unwrap();
+        assert_eq!((dark.id, dark.name, dark.short_name, dark.category), ("dark_ages", "黑暗时代", "黑暗", MapCategory::Expansion));
+    }
+
+    #[test]
+    fn resolve_effective_and_effective_map_meta_fallbacks() {
+        let mut egypt_day = FAST_STAGES[0];
+        egypt_day.map = StageMap::Day;
+        egypt_day.map_theme = MapTheme::AncientEgypt;
+
+        // Normal AncientEgypt on Day (and with non-conflicting mutator)
+        assert_eq!(effective_map_meta(&egypt_day, None, false).id, "ancient_egypt");
+        assert_eq!(effective_map_meta(&egypt_day, Some("portal"), false).id, "ancient_egypt");
+
+        // 6 fallback/override classes
+        let boss_eff = egypt_day.resolve_effective(None, true);
+        assert_eq!((boss_eff.map, boss_eff.map_theme), (StageMap::Roof, MapTheme::Classic));
+        assert_eq!(effective_map_meta(&egypt_day, None, true).id, "boss");
+
+        let pool_eff = egypt_day.resolve_effective(Some(FULL_POOL), false);
+        assert_eq!((pool_eff.map, pool_eff.map_theme), (StageMap::Pool, MapTheme::Classic));
+        assert_eq!(effective_map_meta(&egypt_day, Some(FULL_POOL), false).id, "pool");
+
+        let col_eff = egypt_day.resolve_effective(Some(COLUMN_LIKE_YOU_SEE_EM), false);
+        assert_eq!((col_eff.map, col_eff.map_theme), (StageMap::Roof, MapTheme::Classic));
+        assert_eq!(effective_map_meta(&egypt_day, Some(COLUMN_LIKE_YOU_SEE_EM), false).id, "roof");
+
+        let ww_eff = egypt_day.resolve_effective(Some(WATERWAY_TRACKS), false);
+        assert_eq!((ww_eff.map, ww_eff.map_theme), (StageMap::Day, MapTheme::Classic));
+        assert_eq!(effective_map_meta(&egypt_day, Some(WATERWAY_TRACKS), false).id, "waterway_tracks");
+
+        let ln_eff = egypt_day.resolve_effective(Some(LIGHTNING_NIGHT), false);
+        assert_eq!((ln_eff.map, ln_eff.map_theme), (StageMap::Day, MapTheme::Classic));
+        assert_eq!(effective_map_meta(&egypt_day, Some(LIGHTNING_NIGHT), false).id, "day");
+
+        // Base map mismatch guard
+        let mismatched = StageConfig { map: StageMap::Night, map_theme: MapTheme::AncientEgypt, ..FAST_STAGES[1] };
+        assert_eq!(mismatched.resolve_effective(None, false).map_theme, MapTheme::Classic);
+        assert_eq!(effective_map_meta(&mismatched, None, false).id, "night");
+
+        let dark_mismatch = StageConfig { map: StageMap::Day, map_theme: MapTheme::DarkAges, ..FAST_STAGES[0] };
+        assert_eq!(dark_mismatch.resolve_effective(None, false).map_theme, MapTheme::Classic);
+        assert_eq!(effective_map_meta(&dark_mismatch, None, false).id, "day");
     }
 }

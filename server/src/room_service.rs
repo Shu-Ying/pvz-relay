@@ -496,26 +496,8 @@ impl RunState {
     }
 
     fn current_stage(&self) -> StageConfig {
-        let mut stage = self.stages[self.stage_index];
-        let mutator = self.mutators.active_mutator_id();
-        if self.boss.is_some() {
-            stage.map = StageMap::Roof;
-            stage.map_theme = crate::stage::MapTheme::Classic;
-        } else if mutator == Some(FULL_POOL) {
-            stage.map = StageMap::Pool;
-            stage.map_theme = crate::stage::MapTheme::Classic;
-        } else if mutator == Some(COLUMN_LIKE_YOU_SEE_EM) {
-            stage.map = StageMap::Roof;
-            stage.map_theme = crate::stage::MapTheme::Classic;
-        } else if mutator == Some(crate::stage::WATERWAY_TRACKS) {
-            stage.map_theme = crate::stage::MapTheme::Classic;
-        } else if mutator == Some(LIGHTNING_NIGHT) && stage.map_theme == crate::stage::MapTheme::AncientEgypt {
-            stage.map_theme = crate::stage::MapTheme::Classic;
-        }
-        if stage.map_theme.base_map().is_some_and(|base| base != stage.map) {
-            stage.map_theme = crate::stage::MapTheme::Classic;
-        }
-        stage
+        self.stages[self.stage_index]
+            .resolve_effective(self.mutators.active_mutator_id(), self.boss.is_some())
     }
 }
 
@@ -2864,19 +2846,13 @@ impl RoomState {
         let _ = yeti_event;
         #[cfg(feature = "online-server")]
         if let (Some(stats), Some(run)) = (&mut self.stats, &self.run) {
-            let level = if run.boss.is_some() {
-                "boss"
-            } else if run.mutators.active_mutator_id() == Some(crate::stage::WATERWAY_TRACKS) {
-                "waterway_tracks"
-            } else {
-                match stage_cfg.map {
-                    StageMap::Day => "day",
-                    StageMap::Night => "night",
-                    StageMap::Pool => "pool",
-                    StageMap::Fog => "night_pool",
-                    StageMap::Roof => "roof",
-                }
-            };
+            let current = run.current_stage();
+            let level = crate::stage::effective_map_meta(
+                &current,
+                run.mutators.active_mutator_id(),
+                run.boss.is_some(),
+            )
+            .id;
             stats.stage(now, level);
         }
         let rows = stage_cfg.map.rows();
