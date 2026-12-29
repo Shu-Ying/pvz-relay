@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline processor for the 4 weather/water VFX textures in assets/vfx/.
 
-Reads source images strictly read-only from --source-dir (default $PVZ_ART_SOURCE_DIR or D:\\AI\\PVZ),
+Reads source images strictly read-only from --source-dir or $PVZ_ART_SOURCE_DIR,
 checks/removes bottom-right watermarks and chromatic speckles, converts white-bg
 sheets into cleanly feathered, white-halo-free RGBA8 PNGs sized for GpuAtlasPool
 (<= 512) or exact POT GL_REPEAT (1024x256 for aurora), and emits an optional
@@ -645,10 +645,12 @@ def build_preview(out_path: Path, snow: Image.Image, lily: Image.Image, rain: Im
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Preprocess 4 weather/water VFX assets into assets/vfx/.")
-    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("PVZ_ART_SOURCE_DIR") or r"D:\AI\PVZ"))
+    parser.add_argument("--source-dir", type=Path, default=os.environ.get("PVZ_ART_SOURCE_DIR") or None)
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parents[2] / "assets" / "vfx")
     parser.add_argument("--preview", type=Path, default=None)
     args = parser.parse_args()
+    if args.source_dir is None:
+        parser.error("provide --source-dir or set PVZ_ART_SOURCE_DIR to the source image directory")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     snow = process_snowflakes(args.source_dir / "vfx_snowflakes_sheet_3x3.png", args.output_dir / "vfx_snowflakes_sheet_3x3.png")
