@@ -134,6 +134,55 @@ impl Default for SnapdragonConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeteorShowerConfig {
+    pub enabled: bool,
+    pub weight: i32,
+    pub attack_speed_bonus_percent: i32,
+    pub barrage_every_n_attacks: i32,
+    pub extra_lob_per_attack_speed_percent: i32,
+    pub barrage_damage_percent: i32,
+    pub barrage_control_and_element_percent: i32,
+    pub barrage_stagger_ticks: i32,
+    pub barrage_min_stagger_ticks: i32,
+    pub meteor_base_chance_percent: i32,
+    pub meteor_base_chance_step_per_50_speed_percent: i32,
+    pub meteor_miss_bonus_percent: i32,
+    pub meteor_drop_count: i32,
+    pub meteor_damage_percent: i32,
+    pub meteor_control_and_element_percent: i32,
+    pub high_load_merge_pool_ratio: f64,
+    pub high_load_direct_settle_pool_ratio: f64,
+    pub high_load_merge_max_projectiles: i32,
+    pub high_load_direct_settle_max_projectiles: i32,
+}
+
+impl Default for MeteorShowerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            weight: 1,
+            attack_speed_bonus_percent: 50,
+            barrage_every_n_attacks: 3,
+            extra_lob_per_attack_speed_percent: 50,
+            barrage_damage_percent: 75,
+            barrage_control_and_element_percent: 50,
+            barrage_stagger_ticks: 8,
+            barrage_min_stagger_ticks: 3,
+            meteor_base_chance_percent: 20,
+            meteor_base_chance_step_per_50_speed_percent: 5,
+            meteor_miss_bonus_percent: 20,
+            meteor_drop_count: 2,
+            meteor_damage_percent: 30,
+            meteor_control_and_element_percent: 50,
+            high_load_merge_pool_ratio: 0.55,
+            high_load_direct_settle_pool_ratio: 0.75,
+            high_load_merge_max_projectiles: 200,
+            high_load_direct_settle_max_projectiles: 400,
+        }
+    }
+}
+
 #[test]
 fn seat_modifiers_are_indexed_by_distance_and_fall_back_per_field() {
     let config = GameConfig::parse(br#"{"seatModifiers":[{},{},{"bonus_sun":150,"seed_cd_reduction":2}]}"#).unwrap();
@@ -941,6 +990,138 @@ impl GameConfig {
         }
     }
 
+    pub fn meteor_shower(&self) -> MeteorShowerConfig {
+        let d = MeteorShowerConfig::default();
+        let read_bool = |key: &str, default: bool| -> bool {
+            self.value(&["perks", "family-lobber-meteor-rain", key])
+                .and_then(Value::as_bool)
+                .or_else(|| self.value(&["meteorShower", key]).and_then(Value::as_bool))
+                .unwrap_or(default)
+        };
+        let read_int = |key: &str, default: i32, min: i32, max: i32| -> i32 {
+            let fallback = self.int(&["meteorShower", key], default, min, max);
+            self.int(&["perks", "family-lobber-meteor-rain", key], fallback, min, max)
+        };
+        let read_num_at = |path: &[&str], default: f64, min: f64, max: f64| -> f64 {
+            self.value(path)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (min..=max).contains(v))
+                .unwrap_or(default)
+        };
+        let read_num = |key: &str, default: f64, min: f64, max: f64| -> f64 {
+            let fallback = read_num_at(&["meteorShower", key], default, min, max);
+            read_num_at(&["perks", "family-lobber-meteor-rain", key], fallback, min, max)
+        };
+        let barrage_stagger_ticks = read_int("barrageStaggerTicks", d.barrage_stagger_ticks, 1, 100);
+        let barrage_min_stagger_ticks = read_int(
+            "barrageMinStaggerTicks",
+            d.barrage_min_stagger_ticks,
+            1,
+            100,
+        )
+        .min(barrage_stagger_ticks);
+        let legacy_meteor_damage = self.int(
+            &["perks", "family-lobber-meteor-rain", "damagePercent"],
+            self.int(&["meteorShower", "meteorDamagePercent"], d.meteor_damage_percent, 1, 500),
+            1,
+            500,
+        );
+        let meteor_damage_percent = self.int(
+            &["perks", "family-lobber-meteor-rain", "meteorDamagePercent"],
+            legacy_meteor_damage,
+            1,
+            500,
+        );
+        let high_load_merge_pool_ratio =
+            read_num("highLoadMergePoolRatio", d.high_load_merge_pool_ratio, 0.05, 1.0);
+        let high_load_direct_settle_pool_ratio = read_num(
+            "highLoadDirectSettlePoolRatio",
+            d.high_load_direct_settle_pool_ratio,
+            0.05,
+            1.0,
+        )
+        .max(high_load_merge_pool_ratio);
+        let high_load_merge_max_projectiles = read_int(
+            "highLoadMergeMaxProjectiles",
+            d.high_load_merge_max_projectiles,
+            1,
+            4096,
+        );
+        let high_load_direct_settle_max_projectiles = read_int(
+            "highLoadDirectSettleMaxProjectiles",
+            d.high_load_direct_settle_max_projectiles,
+            1,
+            4096,
+        )
+        .max(high_load_merge_max_projectiles);
+        MeteorShowerConfig {
+            enabled: read_bool("enabled", d.enabled),
+            weight: read_int("weight", d.weight, 0, 10_000),
+            attack_speed_bonus_percent: read_int(
+                "attackSpeedBonusPercent",
+                d.attack_speed_bonus_percent,
+                0,
+                1_000,
+            ),
+            barrage_every_n_attacks: read_int(
+                "barrageEveryNAttacks",
+                d.barrage_every_n_attacks,
+                1,
+                100,
+            ),
+            extra_lob_per_attack_speed_percent: read_int(
+                "extraLobPerAttackSpeedPercent",
+                d.extra_lob_per_attack_speed_percent,
+                1,
+                1_000,
+            ),
+            barrage_damage_percent: read_int(
+                "barrageDamagePercent",
+                d.barrage_damage_percent,
+                1,
+                500,
+            ),
+            barrage_control_and_element_percent: read_int(
+                "barrageControlAndElementPercent",
+                d.barrage_control_and_element_percent,
+                0,
+                100,
+            ),
+            barrage_stagger_ticks,
+            barrage_min_stagger_ticks,
+            meteor_base_chance_percent: read_int(
+                "meteorBaseChancePercent",
+                d.meteor_base_chance_percent,
+                0,
+                100,
+            ),
+            meteor_base_chance_step_per_50_speed_percent: read_int(
+                "meteorBaseChanceStepPer50SpeedPercent",
+                d.meteor_base_chance_step_per_50_speed_percent,
+                0,
+                100,
+            ),
+            meteor_miss_bonus_percent: read_int(
+                "meteorMissBonusPercent",
+                d.meteor_miss_bonus_percent,
+                0,
+                100,
+            ),
+            meteor_drop_count: read_int("meteorDropCount", d.meteor_drop_count, 0, 10),
+            meteor_damage_percent,
+            meteor_control_and_element_percent: read_int(
+                "meteorControlAndElementPercent",
+                d.meteor_control_and_element_percent,
+                0,
+                100,
+            ),
+            high_load_merge_pool_ratio,
+            high_load_direct_settle_pool_ratio,
+            high_load_merge_max_projectiles,
+            high_load_direct_settle_max_projectiles,
+        }
+    }
+
     fn clamped_number(&self, path: &[&str], default: f64, min: f64, max: f64) -> f64 {
         self.value(path)
             .and_then(Value::as_f64)
@@ -1341,7 +1522,6 @@ fn family_pea_barrage_config_matches_expected_values() {
         assert_eq!(barrage["secondHitPercent"], 60);
         assert_eq!(barrage["laterHitPercent"], 40);
         assert_eq!(barrage["shockwaveElementRatio"], 0.5);
-        assert_eq!(config.values["perks"]["family-lobber-meteor-rain"]["critRatePercent"], 25);
         assert_eq!(config.values["perks"]["family-mushroom-spore-burst"]["critRatePercent"], 25);
     }
 }
@@ -1671,4 +1851,181 @@ fn map_mechanics_parses_defaults_and_rejects_invalid_values() {
     assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "minCol": 7, "maxCol": 5 } } } }"#).is_err());
     assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "race": { "fast": { "hp": 0 } } } } } }"#).is_err());
     assert!(GameConfig::parse(br#"{ "map_mechanics": { "ancient_egypt": { "gravestones": { "score": { "p1": { "waveChancePercent": 101 } } } } } }"#).is_err());
+}
+
+#[test]
+fn meteor_shower_config_matches_shipped_and_example() {
+    let shipped_bytes = include_bytes!("../game_config.json");
+    let example_bytes = include_bytes!("../game_config.example.json");
+    assert_eq!(shipped_bytes.as_slice(), example_bytes.as_slice());
+
+    let shipped = GameConfig::parse(shipped_bytes).unwrap();
+    let example = GameConfig::parse(example_bytes).unwrap();
+    for config in [&shipped, &example] {
+        let node = &config.values["perks"]["family-lobber-meteor-rain"];
+        assert!(node.get("critRatePercent").is_none());
+        assert_eq!(node["enabled"], true);
+        assert_eq!(node["weight"], 1);
+        assert_eq!(node["attackSpeedBonusPercent"], 50);
+        assert_eq!(node["barrageEveryNAttacks"], 3);
+        assert_eq!(node["extraLobPerAttackSpeedPercent"], 50);
+        assert_eq!(node["barrageDamagePercent"], 75);
+        assert_eq!(node["barrageControlAndElementPercent"], 50);
+        assert_eq!(node["barrageStaggerTicks"], 8);
+        assert_eq!(node["barrageMinStaggerTicks"], 3);
+        assert_eq!(node["meteorBaseChancePercent"], 20);
+        assert_eq!(node["meteorBaseChanceStepPer50SpeedPercent"], 5);
+        assert_eq!(node["meteorMissBonusPercent"], 20);
+        assert_eq!(node["meteorDropCount"], 2);
+        assert_eq!(node["meteorDamagePercent"], 30);
+        assert_eq!(node["meteorControlAndElementPercent"], 50);
+        assert_eq!(node["highLoadMergePoolRatio"], 0.55);
+        assert_eq!(node["highLoadDirectSettlePoolRatio"], 0.75);
+        assert_eq!(node["highLoadMergeMaxProjectiles"], 200);
+        assert_eq!(node["highLoadDirectSettleMaxProjectiles"], 400);
+        assert_eq!(config.meteor_shower(), MeteorShowerConfig::default());
+    }
+}
+
+#[test]
+fn meteor_shower_config_defaults_legacy_and_alias_compat() {
+    let empty = GameConfig::parse(b"{}").unwrap();
+    assert_eq!(empty.meteor_shower(), MeteorShowerConfig::default());
+
+    let legacy = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"enabled":true,"weight":2,"damagePercent":35,"critRatePercent":25}}}"#,
+    )
+    .unwrap();
+    let legacy_cfg = legacy.meteor_shower();
+    assert!(legacy_cfg.enabled);
+    assert_eq!(legacy_cfg.weight, 2);
+    assert_eq!(legacy_cfg.meteor_damage_percent, 35);
+    assert_eq!(legacy_cfg.attack_speed_bonus_percent, 50);
+    assert_eq!(legacy_cfg.barrage_damage_percent, 75);
+
+    let alias = GameConfig::parse(
+        br#"{"meteorShower":{"enabled":false,"weight":3,"attackSpeedBonusPercent":60,"barrageEveryNAttacks":4,"extraLobPerAttackSpeedPercent":40,"barrageDamagePercent":80,"barrageControlAndElementPercent":45,"barrageStaggerTicks":6,"barrageMinStaggerTicks":10,"meteorBaseChancePercent":25,"meteorBaseChanceStepPer50SpeedPercent":10,"meteorMissBonusPercent":15,"meteorDropCount":3,"meteorDamagePercent":40,"meteorControlAndElementPercent":60,"highLoadMergePoolRatio":0.65,"highLoadDirectSettlePoolRatio":0.40}}"#,
+    )
+    .unwrap();
+    let alias_cfg = alias.meteor_shower();
+    assert!(!alias_cfg.enabled);
+    assert_eq!(alias_cfg.weight, 3);
+    assert_eq!(alias_cfg.attack_speed_bonus_percent, 60);
+    assert_eq!(alias_cfg.barrage_every_n_attacks, 4);
+    assert_eq!(alias_cfg.extra_lob_per_attack_speed_percent, 40);
+    assert_eq!(alias_cfg.barrage_damage_percent, 80);
+    assert_eq!(alias_cfg.barrage_control_and_element_percent, 45);
+    assert_eq!(alias_cfg.barrage_stagger_ticks, 6);
+    assert_eq!(alias_cfg.barrage_min_stagger_ticks, 6);
+    assert_eq!(alias_cfg.meteor_base_chance_percent, 25);
+    assert_eq!(alias_cfg.meteor_base_chance_step_per_50_speed_percent, 10);
+    assert_eq!(alias_cfg.meteor_miss_bonus_percent, 15);
+    assert_eq!(alias_cfg.meteor_drop_count, 3);
+    assert_eq!(alias_cfg.meteor_damage_percent, 40);
+    assert_eq!(alias_cfg.meteor_control_and_element_percent, 60);
+    assert!((alias_cfg.high_load_merge_pool_ratio - 0.65).abs() < 1e-9);
+    assert!((alias_cfg.high_load_direct_settle_pool_ratio - 0.65).abs() < 1e-9);
+    assert_eq!(alias_cfg.high_load_merge_max_projectiles, 200);
+    assert_eq!(alias_cfg.high_load_direct_settle_max_projectiles, 400);
+}
+
+#[test]
+fn meteor_shower_config_out_of_range_fallback_and_max_projectiles() {
+    // 1. Out-of-range primary without alias falls back to default (0.55), not clamp.
+    let oob_no_alias = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergePoolRatio":2.0}}}"#,
+    )
+    .unwrap();
+    let c1 = oob_no_alias.meteor_shower();
+    assert!((c1.high_load_merge_pool_ratio - 0.55).abs() < 1e-9);
+    assert!((c1.high_load_direct_settle_pool_ratio - 0.75).abs() < 1e-9);
+
+    // 2. Out-of-range primary with valid alias falls back to alias (0.60).
+    let oob_with_alias = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergePoolRatio":2.0}},"meteorShower":{"highLoadMergePoolRatio":0.60}}"#,
+    )
+    .unwrap();
+    let c2 = oob_with_alias.meteor_shower();
+    assert!((c2.high_load_merge_pool_ratio - 0.60).abs() < 1e-9);
+    assert!((c2.high_load_direct_settle_pool_ratio - 0.75).abs() < 1e-9);
+
+    // 3. Valid merge (0.65) + out-of-range directSettle (0.01) => directSettle falls back to default 0.75.
+    let oob_direct = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergePoolRatio":0.65,"highLoadDirectSettlePoolRatio":0.01}}}"#,
+    )
+    .unwrap();
+    let c3 = oob_direct.meteor_shower();
+    assert!((c3.high_load_merge_pool_ratio - 0.65).abs() < 1e-9);
+    assert!((c3.high_load_direct_settle_pool_ratio - 0.75).abs() < 1e-9);
+
+    // 4. Both valid but inverted (0.80 / 0.60) => directSettle raised to max(0.60, 0.80) = 0.80.
+    let inverted = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergePoolRatio":0.80,"highLoadDirectSettlePoolRatio":0.60}}}"#,
+    )
+    .unwrap();
+    let c4 = inverted.meteor_shower();
+    assert!((c4.high_load_merge_pool_ratio - 0.80).abs() < 1e-9);
+    assert!((c4.high_load_direct_settle_pool_ratio - 0.80).abs() < 1e-9);
+
+    // 5. Absolute projectile caps: defaults, out-of-range fallback, alias fallback, and inversion guard.
+    let cap_oob = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergeMaxProjectiles":0,"highLoadDirectSettleMaxProjectiles":5000}}}"#,
+    )
+    .unwrap();
+    assert_eq!(cap_oob.meteor_shower().high_load_merge_max_projectiles, 200);
+    assert_eq!(cap_oob.meteor_shower().high_load_direct_settle_max_projectiles, 400);
+
+    let cap_alias = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergeMaxProjectiles":9999}},"meteorShower":{"highLoadMergeMaxProjectiles":180,"highLoadDirectSettleMaxProjectiles":360}}"#,
+    )
+    .unwrap();
+    assert_eq!(cap_alias.meteor_shower().high_load_merge_max_projectiles, 180);
+    assert_eq!(cap_alias.meteor_shower().high_load_direct_settle_max_projectiles, 360);
+
+    let cap_inverted = GameConfig::parse(
+        br#"{"perks":{"family-lobber-meteor-rain":{"highLoadMergeMaxProjectiles":300,"highLoadDirectSettleMaxProjectiles":150}}}"#,
+    )
+    .unwrap();
+    assert_eq!(cap_inverted.meteor_shower().high_load_merge_max_projectiles, 300);
+    assert_eq!(cap_inverted.meteor_shower().high_load_direct_settle_max_projectiles, 300);
+
+    // 6. FFI parity check against pvz_game_config_number.
+    #[cfg(feature = "online-client")]
+    {
+        let read_ffi = |cfg: &GameConfig, key: &str, default: f64, min: f64, max: f64, kind: u8| -> f64 {
+            let alias_path = format!("meteorShower.{key}");
+            let primary_path = format!("perks.family-lobber-meteor-rain.{key}");
+            unsafe {
+                let alias_val = client_api::pvz_game_config_number(
+                    cfg as *const GameConfig,
+                    alias_path.as_ptr(),
+                    alias_path.len(),
+                    default,
+                    min,
+                    max,
+                    kind,
+                );
+                client_api::pvz_game_config_number(
+                    cfg as *const GameConfig,
+                    primary_path.as_ptr(),
+                    primary_path.len(),
+                    alias_val,
+                    min,
+                    max,
+                    kind,
+                )
+            }
+        };
+        for cfg in [&oob_no_alias, &oob_with_alias, &oob_direct, &inverted, &cap_oob, &cap_alias, &cap_inverted] {
+            let m = cfg.meteor_shower();
+            let ffi_merge = read_ffi(cfg, "highLoadMergePoolRatio", 0.55, 0.05, 1.0, 1);
+            let ffi_direct = read_ffi(cfg, "highLoadDirectSettlePoolRatio", 0.75, 0.05, 1.0, 1).max(ffi_merge);
+            let ffi_cap_merge = read_ffi(cfg, "highLoadMergeMaxProjectiles", 200.0, 1.0, 4096.0, 0) as i32;
+            let ffi_cap_direct = (read_ffi(cfg, "highLoadDirectSettleMaxProjectiles", 400.0, 1.0, 4096.0, 0) as i32).max(ffi_cap_merge);
+            assert!((m.high_load_merge_pool_ratio - ffi_merge).abs() < 1e-9);
+            assert!((m.high_load_direct_settle_pool_ratio - ffi_direct).abs() < 1e-9);
+            assert_eq!(m.high_load_merge_max_projectiles, ffi_cap_merge);
+            assert_eq!(m.high_load_direct_settle_max_projectiles, ffi_cap_direct);
+        }
+    }
 }
