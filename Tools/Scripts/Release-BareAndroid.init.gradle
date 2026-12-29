@@ -1,3 +1,38 @@
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+// Prefer Google's Maven Central mirror over repo.maven.apache.org in GitHub Actions to avoid
+// HTTP 429 rate limits on shared runner IPs, while keeping Maven Central behind it as fallback.
+gradle.settingsEvaluated { settings ->
+    [
+        [label: 'pluginManagement', repos: settings.pluginManagement.repositories, includePluginPortal: true],
+        [label: 'dependencyResolutionManagement', repos: settings.dependencyResolutionManagement.repositories, includePluginPortal: false]
+    ].each { target ->
+        def repos = target.repos
+        def hasMavenCentral = repos.any {
+            it instanceof MavenArtifactRepository &&
+                it.url.toString().startsWith('https://repo.maven.apache.org/maven2')
+        }
+        def hasMirror = repos.any {
+            it instanceof MavenArtifactRepository &&
+                it.url.toString().startsWith('https://maven-central.storage-download.googleapis.com/maven2')
+        }
+        if (!hasMavenCentral || hasMirror) {
+            return
+        }
+        repos.clear()
+        repos.google()
+        repos.maven {
+            name = 'GoogleMavenCentralMirror'
+            url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+        }
+        repos.mavenCentral()
+        if (target.includePluginPortal) {
+            repos.gradlePluginPortal()
+        }
+        println "[pvz-ci] Prepended Google Maven Central mirror for ${target.label}"
+    }
+}
+
 // The release APK receives assets/pvz-game-resources.zip in CNB after this build.
 gradle.beforeProject { project ->
     project.pluginManager.withPlugin('com.android.application') {

@@ -343,17 +343,28 @@ jobs:
           keytool -genkeypair -keystore "$PVZP_KEYSTORE_FILE" -storetype PKCS12 \
             -storepass "$PVZP_KEYSTORE_PASSWORD" -keypass "$PVZP_KEY_PASSWORD" \
             -alias "$PVZP_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=PVZ CI Bare APK'
+          gradle_log="$RUNNER_TEMP/android-gradle.log"
           for attempt in 1 2; do
-            if (cd client/android && bash ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache \
+            set +e
+            (cd client/android && bash ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache \
               --max-workers=2 -I ../../Tools/Scripts/Release-BareAndroid.init.gradle \
               '-PcmakeArgs=-DCMAKE_JOB_POOLS=pvz=2,-DCMAKE_JOB_POOL_COMPILE=pvz,-DCMAKE_JOB_POOL_LINK=pvz' \
-              -PusePrebuiltLibs=false); then
+              -PusePrebuiltLibs=false) 2>&1 | tee "$gradle_log"
+            gradle_status=${PIPESTATUS[0]}
+            set -e
+            if [[ "$gradle_status" -eq 0 ]]; then
               break
             fi
-            if [[ "$attempt" -eq 2 ]] || ! find client/android/app/.cxx -name 'vcpkg-manifest-install.log' -type f 2>/dev/null | grep -q .; then
-              exit 1
+            retry_reason=""
+            if find client/android/app/.cxx -name 'vcpkg-manifest-install.log' -type f 2>/dev/null | grep -q .; then
+              retry_reason="vcpkg install"
+            elif grep -Eq 'status code (429|502|503|504)|Too Many Requests|Read timed out|Connection reset' "$gradle_log"; then
+              retry_reason="transient dependency download error"
             fi
-            echo "Android Gradle build failed during vcpkg install (attempt $attempt); retrying in 15s..." >&2
+            if [[ "$attempt" -eq 2 || -z "$retry_reason" ]]; then
+              exit "$gradle_status"
+            fi
+            echo "Android Gradle build failed during ${retry_reason} (attempt $attempt); retrying in 15s..." >&2
             sleep 15
           done
           mkdir dist
