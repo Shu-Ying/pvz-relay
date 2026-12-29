@@ -9,6 +9,7 @@ import argparse
 import csv
 import json
 import mmap
+import os
 import re
 import shutil
 import subprocess
@@ -20,7 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-VGMSTREAM = Path(r"D:\pvz2_work\win-x64\thirdapp\vgmstream\vgmstream-cli.exe")
+VGMSTREAM = Path(
+    os.environ.get("PVZ_VGMSTREAM_CLI")
+    or shutil.which("vgmstream-cli")
+    or r"D:\pvz2_work\win-x64\thirdapp\vgmstream\vgmstream-cli.exe"
+)
 REPO = Path(__file__).resolve().parents[2]
 CONTAINERS = {
     "sound_playlist_container": "playlist",

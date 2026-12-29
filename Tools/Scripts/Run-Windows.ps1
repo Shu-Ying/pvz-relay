@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$SteamGameDir = 'G:\SteamLibrary\steamapps\common\Plants Vs Zombies',
+    [string]$SteamGameDir,
     [string]$ResourceDir,
     [string]$ClientExe,
     [switch]$Upstream,
@@ -9,9 +9,62 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Resolve-PvzSteamGameDir {
+    param([string]$ExplicitDir)
+    if ($ExplicitDir) { return $ExplicitDir }
+    if ($env:PVZ_STEAM_GAME_DIR -and (Test-Path -LiteralPath $env:PVZ_STEAM_GAME_DIR -PathType Container)) {
+        return $env:PVZ_STEAM_GAME_DIR
+    }
+    $steamRoots = [Collections.Generic.List[string]]::new()
+    foreach ($regInfo in @(
+        @{ Path = 'HKCU:\Software\Valve\Steam'; Prop = 'SteamPath' },
+        @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam'; Prop = 'InstallPath' },
+        @{ Path = 'HKLM:\SOFTWARE\Valve\Steam'; Prop = 'InstallPath' }
+    )) {
+        if (Test-Path -LiteralPath $regInfo.Path) {
+            $val = (Get-ItemProperty -LiteralPath $regInfo.Path -Name $regInfo.Prop -ErrorAction SilentlyContinue).($regInfo.Prop)
+            if ($val -and (Test-Path -LiteralPath $val -PathType Container)) {
+                $steamRoots.Add($val)
+            }
+        }
+    }
+    $libraryRoots = [Collections.Generic.List[string]]::new()
+    foreach ($sr in ($steamRoots | Select-Object -Unique)) {
+        $libraryRoots.Add($sr)
+        $vdf = Join-Path $sr 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf -PathType Leaf) {
+            $vdfText = Get-Content -LiteralPath $vdf -Raw -Encoding UTF8
+            foreach ($m in [regex]::Matches($vdfText, '"path"\s+"([^"]+)"')) {
+                $libPath = $m.Groups[1].Value.Replace('\\', '\')
+                if ($libPath) { $libraryRoots.Add($libPath) }
+            }
+        }
+    }
+    foreach ($lib in ($libraryRoots | Select-Object -Unique)) {
+        $cand = Join-Path $lib 'steamapps\common\Plants Vs Zombies'
+        if (Test-Path -LiteralPath (Join-Path $cand 'main.pak') -PathType Leaf) {
+            return $cand
+        }
+    }
+    foreach ($drive in ([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+        foreach ($rel in @(
+            'SteamLibrary\steamapps\common\Plants Vs Zombies',
+            'Program Files (x86)\Steam\steamapps\common\Plants Vs Zombies',
+            'Steam\steamapps\common\Plants Vs Zombies'
+        )) {
+            $cand = Join-Path $drive.RootDirectory.FullName $rel
+            if (Test-Path -LiteralPath (Join-Path $cand 'main.pak') -PathType Leaf) {
+                return $cand
+            }
+        }
+    }
+    throw 'Could not locate Plants Vs Zombies Steam installation. Pass -SteamGameDir, -ResourceDir, or set PVZ_STEAM_GAME_DIR.'
+}
+
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $runtime = Join-Path $root 'local\windows'
-$resources = if ($ResourceDir) { (Resolve-Path -LiteralPath $ResourceDir).Path } else { $SteamGameDir }
+$resources = if ($ResourceDir) { (Resolve-Path -LiteralPath $ResourceDir).Path } else { Resolve-PvzSteamGameDir -ExplicitDir $SteamGameDir }
 $pak = Join-Path $resources 'main.pak'
 $properties = Join-Path $resources 'properties'
 

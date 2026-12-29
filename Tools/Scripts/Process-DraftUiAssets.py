@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline processor for the 12 hand-painted Plant/Hex Draft UI assets.
 
-Reads source PNGs strictly read-only from --source-dir (default D:\\AI\\PVZ),
+Reads source PNGs strictly read-only from --source-dir (default $PVZ_ART_SOURCE_DIR or D:\\AI\\PVZ),
 trims outer transparent padding while preserving a 2px anti-aliasing feather margin,
 exports 2x physical-resolution RGBA8 PNGs into assets/ui/ (and a 64x64 POT
 luminance-to-alpha fx_star_sparkle.png), and prints measured normalized sub-region
@@ -11,6 +11,7 @@ anchors for C++ layout alignment.
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from PIL import Image
 
@@ -168,7 +169,7 @@ def measure_bright_plaque(img: Image.Image, x_frac: tuple[float, float], y_frac:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Process 12 hand-painted draft UI PNGs into assets/ui/.")
-    parser.add_argument("--source-dir", type=Path, default=Path(r"D:\AI\PVZ"))
+    parser.add_argument("--source-dir", type=Path, default=Path(os.environ.get("PVZ_ART_SOURCE_DIR") or r"D:\AI\PVZ"))
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parents[2] / "assets" / "ui")
     args = parser.parse_args()
 

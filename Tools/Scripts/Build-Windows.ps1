@@ -7,10 +7,12 @@ param(
     [int]$ParallelJobs = 0,
     [switch]$ClientOnly,
     [switch]$UsePreparedResources,
-    [switch]$ForceVcpkgInstall
+    [switch]$ForceVcpkgInstall,
+    [switch]$NoSccache
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Vcpkg-CacheHelper.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $releaseVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
 if (-not $UsePreparedResources) { & (Join-Path $PSScriptRoot 'Update-ChineseAssets.ps1') }
@@ -53,75 +55,112 @@ if (-not $vs) {
 }
 
 $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-$vcpkg = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } else { Join-Path $vs 'VC\vcpkg' }
-$toolchain = Join-Path $vcpkg 'scripts\buildsystems\vcpkg.cmake'
-if (-not (Test-Path -LiteralPath $toolchain -PathType Leaf)) {
+$vcpkgInfo = Resolve-PvzVcpkgRoot -RepoRoot $root -VsInstallPath $vs
+if (-not $vcpkgInfo) {
     throw 'Install the Visual Studio vcpkg component or set VCPKG_ROOT.'
 }
+$vcpkg = $vcpkgInfo.Path
+$toolchain = $vcpkgInfo.Toolchain
 if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt') -PathType Leaf)) {
     throw "PvZ-Portable source is missing from $source"
 }
 
 $triplet = 'x64-windows-static'
-$vcpkgInstalledDir = Join-Path $build 'vcpkg_installed'
-$vcpkgManifestInfo = Join-Path $vcpkgInstalledDir 'vcpkg\manifest-info.json'
-$vcpkgTripletDir = Join-Path $vcpkgInstalledDir $triplet
-$manifestInstall = 'ON'
-if (-not $ForceVcpkgInstall -and (Test-Path -LiteralPath $vcpkgManifestInfo -PathType Leaf) -and (Test-Path -LiteralPath $vcpkgTripletDir -PathType Container)) {
-    $vcpkgManifestTime = (Get-Item -LiteralPath (Join-Path $source 'vcpkg.json')).LastWriteTimeUtc
-    $vcpkgConfigPath = Join-Path $source 'vcpkg-configuration.json'
-    if (Test-Path -LiteralPath $vcpkgConfigPath -PathType Leaf) {
-        $vcpkgConfigTime = (Get-Item -LiteralPath $vcpkgConfigPath).LastWriteTimeUtc
-        if ($vcpkgConfigTime -gt $vcpkgManifestTime) { $vcpkgManifestTime = $vcpkgConfigTime }
+$msvcToolchainId = Get-PvzMsvcToolchainId -VsInstallPath $vs
+$sharedVcpkg = Resolve-PvzSharedVcpkgInstalled -ClientDir $source -Triplet $triplet -ToolchainId $msvcToolchainId -ForceVcpkgInstall:$ForceVcpkgInstall
+$cmakeExtraVcpkgArgs = @()
+if ($sharedVcpkg.Hit) {
+    $manifestInstall = 'OFF'
+    $vcpkgInstalledDir = $sharedVcpkg.SharedDir
+    $cmakeExtraVcpkgArgs = @("-DVCPKG_INSTALLED_DIR=$($vcpkgInstalledDir.Replace('\', '/'))")
+    Write-Host "[pvz-build] Using shared read-only vcpkg_installed: $vcpkgInstalledDir ($triplet, sha256=$($sharedVcpkg.Fingerprint.Substring(0, 12)))"
+} else {
+    if ($sharedVcpkg.SharedDir) {
+        Write-Host "[pvz-build] Shared vcpkg_installed ($($sharedVcpkg.SharedDir)) missed for $triplet ($($sharedVcpkg.Reason)); falling back to local build/windows/vcpkg_installed. Run Tools/Scripts/Setup-BuildCache.ps1 -RefreshSharedInstalled to refresh."
     }
-    $installedTime = (Get-Item -LiteralPath $vcpkgManifestInfo).LastWriteTimeUtc
-    if ($installedTime -ge $vcpkgManifestTime) {
-        $manifestInstall = 'OFF'
-        Write-Host "Using existing vcpkg dependencies in $vcpkgInstalledDir (pass -ForceVcpkgInstall to reinstall)."
+    $vcpkgInstalledDir = Join-Path $build 'vcpkg_installed'
+    $vcpkgManifestInfo = Join-Path $vcpkgInstalledDir 'vcpkg\manifest-info.json'
+    $vcpkgTripletDir = Join-Path $vcpkgInstalledDir $triplet
+    $manifestInstall = 'ON'
+    if (-not $ForceVcpkgInstall -and (Test-Path -LiteralPath $vcpkgManifestInfo -PathType Leaf) -and (Test-Path -LiteralPath $vcpkgTripletDir -PathType Container)) {
+        $vcpkgManifestTime = (Get-Item -LiteralPath (Join-Path $source 'vcpkg.json')).LastWriteTimeUtc
+        $vcpkgConfigPath = Join-Path $source 'vcpkg-configuration.json'
+        if (Test-Path -LiteralPath $vcpkgConfigPath -PathType Leaf) {
+            $vcpkgConfigTime = (Get-Item -LiteralPath $vcpkgConfigPath).LastWriteTimeUtc
+            if ($vcpkgConfigTime -gt $vcpkgManifestTime) { $vcpkgManifestTime = $vcpkgConfigTime }
+        }
+        $installedTime = (Get-Item -LiteralPath $vcpkgManifestInfo).LastWriteTimeUtc
+        if ($installedTime -ge $vcpkgManifestTime) {
+            $manifestInstall = 'OFF'
+            Write-Host "Using existing vcpkg dependencies in $vcpkgInstalledDir (pass -ForceVcpkgInstall to reinstall)."
+        }
+    }
+    if ($manifestInstall -eq 'ON' -and -not $vcpkgInfo.HasGit) {
+        throw "vcpkg checkout '$vcpkg' has no .git directory, which is required for builtin registry installation. Set VCPKG_ROOT/ANDROID_VCPKG_ROOT to a standalone vcpkg Git checkout or run Tools/Scripts/Setup-BuildCache.ps1."
     }
 }
 
-Write-Host "Using $generator ($vs)"
-& $cmake -S $source -B $build -G $generator -A x64 `
-    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DVCPKG_TARGET_TRIPLET=$triplet" '-DCONSOLE=OFF' `
-    "-DVCPKG_MANIFEST_INSTALL:BOOL=$manifestInstall" `
-    '-DPVZ_RELAY_RELEASE_VERSION:STRING='
-if ($LASTEXITCODE -ne 0) {
-    throw "CMake configure failed with exit code $LASTEXITCODE"
-}
-if ($UsePreparedResources) {
-    $expectedVersion = '#define PVZP_VERSION "{0}"' -f $releaseVersion
-    if ((Get-Content -LiteralPath (Join-Path $build 'ProjectVersion.h')) -cnotcontains $expectedVersion) {
-        throw "Windows client version does not match $releaseVersion."
+# MSVC Release enables /GL (LTCG) and uses the Visual Studio MSBuild generator, both of
+# which are incompatible with CMAKE_*_COMPILER_LAUNCHER / sccache. Enable sccache for Rust only.
+$sccacheExe = Find-PvzSccache -NoSccache:$NoSccache
+$previousRustcWrapper = $env:RUSTC_WRAPPER
+$previousWinRustFlagsForBuild = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+try {
+    if ($sccacheExe) {
+        $env:RUSTC_WRAPPER = $sccacheExe
+        if ($root -notmatch '\s') {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = Add-PvzRustFlags `
+                -Existing $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS `
+                -Additions @("--remap-path-prefix=$root=.")
+        }
+        Write-Host "[pvz-build] Rust sccache enabled: $sccacheExe"
     }
-}
 
-$buildOptions = @()
-if ($OutputDirectory) {
-    $buildOptions = @('--', "/p:OutDir=$outputDir\")
-}
-$parallel = @('--parallel')
-if ($ParallelJobs -gt 0) { $parallel += $ParallelJobs }
-& $cmake --build $build --config $Configuration @parallel @buildOptions
-if ($LASTEXITCODE -ne 0) {
-    throw "CMake build failed with exit code $LASTEXITCODE"
-}
+    Write-Host "Using $generator ($vs)"
+    & $cmake -S $source -B $build -G $generator -A x64 `
+        "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DVCPKG_TARGET_TRIPLET=$triplet" '-DCONSOLE=OFF' `
+        "-DVCPKG_MANIFEST_INSTALL:BOOL=$manifestInstall" @cmakeExtraVcpkgArgs `
+        '-DPVZ_RELAY_RELEASE_VERSION:STRING='
+    if ($LASTEXITCODE -ne 0) {
+        throw "CMake configure failed with exit code $LASTEXITCODE"
+    }
+    if ($UsePreparedResources) {
+        $expectedVersion = '#define PVZP_VERSION "{0}"' -f $releaseVersion
+        if ((Get-Content -LiteralPath (Join-Path $build 'ProjectVersion.h')) -cnotcontains $expectedVersion) {
+            throw "Windows client version does not match $releaseVersion."
+        }
+    }
 
-$cargo = (Get-Command cargo -ErrorAction Stop).Source
-$manifest = Join-Path $root 'server\Cargo.toml'
-$relayTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'server\target' }
-$windowsTarget = 'x86_64-pc-windows-msvc'
-$prototypeArgs = @()
-$prototypeDir = Join-Path $relayTarget 'release'
-if ($UsePreparedResources) {
-    $prototypeArgs = @('--target', $windowsTarget)
-    $prototypeDir = Join-Path $relayTarget "$windowsTarget\release"
+    $buildOptions = @()
+    if ($OutputDirectory) {
+        $buildOptions = @('--', "/p:OutDir=$outputDir\")
+    }
+    $parallel = @('--parallel')
+    if ($ParallelJobs -gt 0) { $parallel += $ParallelJobs }
+    & $cmake --build $build --config $Configuration @parallel @buildOptions
+    if ($LASTEXITCODE -ne 0) {
+        throw "CMake build failed with exit code $LASTEXITCODE"
+    }
+
+    $cargo = (Get-Command cargo -ErrorAction Stop).Source
+    $manifest = Join-Path $root 'server\Cargo.toml'
+    $relayTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'server\target' }
+    $windowsTarget = 'x86_64-pc-windows-msvc'
+    $prototypeArgs = @()
+    $prototypeDir = Join-Path $relayTarget 'release'
+    if ($UsePreparedResources) {
+        $prototypeArgs = @('--target', $windowsTarget)
+        $prototypeDir = Join-Path $relayTarget "$windowsTarget\release"
+    }
+    & $cargo build --locked --release --bin pvz-relay-prototype --manifest-path $manifest --target-dir $relayTarget @prototypeArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Rust LAN room service build failed with exit code $LASTEXITCODE"
+    }
+    Copy-Item -LiteralPath (Join-Path $prototypeDir 'pvz-relay-prototype.exe') -Destination $outputDir -Force
+} finally {
+    $env:RUSTC_WRAPPER = $previousRustcWrapper
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousWinRustFlagsForBuild
 }
-& $cargo build --locked --release --bin pvz-relay-prototype --manifest-path $manifest --target-dir $relayTarget @prototypeArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "Rust LAN room service build failed with exit code $LASTEXITCODE"
-}
-Copy-Item -LiteralPath (Join-Path $prototypeDir 'pvz-relay-prototype.exe') -Destination $outputDir -Force
 $modImages = Join-Path $outputDir 'mod_assets\images'
 New-Item -ItemType Directory -Path $modImages -Force | Out-Null
 $modSrcDir = Join-Path $root 'assets\mod_assets\images'
@@ -234,8 +273,14 @@ if ($Configuration -eq 'Release' -and !$ClientOnly) {
     Copy-Item -LiteralPath (Join-Path $root 'deploy\chat-words.txt') -Destination $outputDir -Force
     $previousRustFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
     $previousReleaseVersion = $env:PVZ_RELAY_RELEASE_VERSION
+    $previousServerRustcWrapper = $env:RUSTC_WRAPPER
     try {
-        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+        $serverFlags = @('-C target-feature=+crt-static')
+        if ($sccacheExe) {
+            $env:RUSTC_WRAPPER = $sccacheExe
+            if ($root -notmatch '\s') { $serverFlags += "--remap-path-prefix=$root=." }
+        }
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = Add-PvzRustFlags -Existing $previousRustFlags -Additions $serverFlags
         $env:PVZ_RELAY_RELEASE_VERSION = $releaseVersion
         & $cargo build --locked --release --features online-server --bin pvz-relay-server `
             --manifest-path $manifest --target $windowsTarget --target-dir $relayTarget
@@ -245,6 +290,7 @@ if ($Configuration -eq 'Release' -and !$ClientOnly) {
     } finally {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousRustFlags
         $env:PVZ_RELAY_RELEASE_VERSION = $previousReleaseVersion
+        $env:RUSTC_WRAPPER = $previousServerRustcWrapper
     }
     Copy-Item -LiteralPath (Join-Path $relayTarget "$windowsTarget\release\pvz-relay-server.exe") -Destination $outputDir -Force
 }

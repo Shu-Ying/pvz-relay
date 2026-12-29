@@ -248,7 +248,13 @@ if ($runnerBuild) {
     $licenses = New-Item -ItemType Directory -Path (Join-Path $release 'LICENSES')
     Copy-Item -LiteralPath (Join-Path $root 'client/src/SexyAppFramework/LICENSE') `
         -Destination (Join-Path $licenses.FullName 'SexyAppFramework.txt')
-    foreach ($package in (Get-ChildItem (Join-Path $windowsBuild 'vcpkg_installed/x64-windows-static/share') -Directory)) {
+    $windowsVcpkgInstalled = Join-Path $windowsBuild 'vcpkg_installed'
+    $windowsCache = Join-Path $windowsBuild 'CMakeCache.txt'
+    if (Test-Path -LiteralPath $windowsCache -PathType Leaf) {
+        $vcpkgHit = Select-String -LiteralPath $windowsCache -Pattern '^VCPKG_INSTALLED_DIR:PATH=(.+)$' | Select-Object -First 1
+        if ($vcpkgHit) { $windowsVcpkgInstalled = $vcpkgHit.Matches[0].Groups[1].Value }
+    }
+    foreach ($package in (Get-ChildItem (Join-Path $windowsVcpkgInstalled 'x64-windows-static/share') -Directory)) {
         $copyright = Join-Path $package.FullName 'copyright'
         if (Test-Path -LiteralPath $copyright -PathType Leaf) {
             Copy-Item -LiteralPath $copyright -Destination (Join-Path $licenses.FullName "$($package.Name).txt")
