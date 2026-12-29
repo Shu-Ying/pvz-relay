@@ -969,6 +969,7 @@ impl RoomState {
                 selected: Some(0),
             });
         }
+        let is_score = self.settings.game_mode == GameMode::Score;
         run.results.enhanced = Some(cp.results_enhanced);
         for v in &cp.results_rows {
             run.results.rows.insert(
@@ -976,7 +977,7 @@ impl RoomState {
                 results::ResultRow {
                     name: v.name.clone(),
                     opted_in: v.opted_in,
-                    damage: v.damage,
+                    damage: if is_score { v.damage } else { 0 },
                     sun: v.sun,
                     cards: v.cards,
                     ..Default::default()

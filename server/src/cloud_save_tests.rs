@@ -214,7 +214,7 @@ fn compare(r: &RoomState, restored: &RoomState) {
         assert_eq!(m.claimed_level, 6);
         assert_eq!(m.plant_picks, 0);
     }
-    assert_eq!(a.results.rows[&1].damage, b.results.rows[&1].damage);
+    assert_eq!(b.results.rows[&1].damage, 0);
     assert_eq!(a.yeti_event, b.yeti_event);
     assert_eq!(a.yeti_spawned, b.yeti_spawned);
     assert_eq!(a.mutators.remaining_weights, b.mutators.remaining_weights);
@@ -1045,4 +1045,74 @@ fn weather_resume_and_legacy_pool_migration() {
         assert_eq!(run.mutators.active_mutator_id(), None);
         assert!(!run.mutators.remaining_weights.keys().any(|k| crate::weather::retired(k)));
     }
+}
+
+#[test]
+fn race_cloud_save_resume_into_boss_stage_zeroes_prior_damage_and_counts_only_boss() {
+    use crate::boss_zomboss::BossAction;
+
+    let now = Instant::now();
+    let mut cp = sample().checkpoint;
+    cp.stage_index = cp.total_regular_stages - 1;
+    cp.yeti_event = None;
+    cp.results_enhanced = true;
+    for row in &mut cp.results_rows {
+        row.damage = 12_345 + (row.seat_index as u64) * 1_000;
+        row.sun = 160;
+        row.cards = 2;
+    }
+
+    let mut r = restore(&cp, now);
+    r.start_resumed_run(now).unwrap();
+
+    // Pre-boss historical damage from the checkpoint must be zeroed in Race mode, while support totals survive.
+    {
+        let run = r.run.as_ref().unwrap();
+        assert!(run.boss.is_some());
+        for seat in [1, 3, 4] {
+            assert_eq!(run.results.rows[&seat].damage, 0);
+            assert_eq!(run.results.rows[&seat].sun, 160);
+            assert_eq!(run.results.rows[&seat].cards, 2);
+        }
+    }
+
+    // Enter combat on the resumed final boss stage.
+    for id in [1, 3, 4] {
+        assert_eq!(cmd(&mut r, id, "LOAD 1", now), "OK\n");
+    }
+    for id in [1, 3, 4] {
+        assert_eq!(cmd(&mut r, id, "PICK 1", now), "OK\n");
+    }
+    assert!(r.phase == super::Phase::Playing);
+
+    let max_hp = {
+        let boss = r.run.as_mut().unwrap().boss.as_mut().unwrap();
+        boss.max_hp = 9_000;
+        boss.hp = 9_000;
+        boss.phase = 3;
+        boss.config.max_damage_percent_per_bend = 100;
+        boss.action = BossAction::HeadDown;
+        boss.action_seq = 1;
+        boss.head_down_action_seq = Some(1);
+        boss.head_down_damage = 0;
+        boss.max_hp
+    };
+
+    // Normal zombie DAMAGE must be ignored; only BOSS_DMG effective HP counts.
+    assert_eq!(cmd(&mut r, 1, "M 1 DAMAGE 1 50000", now), "OK\n");
+    assert_eq!(cmd(&mut r, 1, "M 1 BOSS_DMG 1 4000 1", now), "OK\n");
+    assert_eq!(cmd(&mut r, 3, "M 1 BOSS_DMG 1 3000 1", now), "OK\n");
+    assert_eq!(cmd(&mut r, 4, "M 1 BOSS_DMG 1 5000 1", now), "OK\n");
+    assert!(r.run.as_ref().unwrap().boss.as_ref().unwrap().is_dead());
+
+    for id in [1, 3, 4] {
+        assert_eq!(cmd(&mut r, id, "M 1 CLEAR 0 1 99999", now), "OK\n");
+    }
+    let snap = cmd(&mut r, 1, "SYNC RESULTS", now);
+    assert!(snap.contains("RESULTS V 10000\n"), "{snap}");
+    assert!(snap.contains("RESULTROW 1 "), "{snap}");
+    assert!(snap.contains(" 4000 160 2\n"), "{snap}");
+    assert!(snap.contains(" 3000 160 2\n"), "{snap}");
+    assert!(snap.contains(" 2000 160 2\n"), "{snap}");
+    assert_eq!(4000 + 3000 + 2000, max_hp);
 }

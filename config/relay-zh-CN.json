@@ -121,6 +121,7 @@
   "RELAY_RESULT_BREACH_ZOMBIE": "失败，闯入房子的僵尸：{}",
   "RELAY_RESULT_PLAYER": "玩家",
   "RELAY_RESULT_DAMAGE": "造成伤害",
+  "RELAY_RESULT_BOSS_DAMAGE": "对僵王伤害",
   "RELAY_RESULT_SUN_SUPPORT": "支援阳光",
   "RELAY_RESULT_CARD_SUPPORT": "支援卡送达次数",
   "RELAY_RESULT_AUTO_RETURN": "{} 秒后自动返回房间",

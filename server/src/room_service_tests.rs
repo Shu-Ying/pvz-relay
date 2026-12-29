@@ -615,6 +615,7 @@ fn final_results_include_atomic_clear_and_confirmed_support_once() {
     assert!(!command(&mut room, 1, "SYNC", now).contains("RESULTCAP "));
     assert!(command(&mut room, 1, "SYNC RESULTS", now).contains("RESULTCAP 0 0\n"));
     start(&mut room, now, &[2]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
     room.run.as_mut().unwrap().stages.truncate(1);
 
     assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 10", now), "OK\n");
@@ -658,6 +659,7 @@ fn defeat_waits_for_online_final_reports_and_keeps_a_single_deadline() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
     for seat in [1, 2] {
         command(&mut room, seat, "SYNC RESULTS", now);
     }
@@ -719,6 +721,7 @@ fn defeat_animation_survives_a_legacy_member_and_reconnect_before_sync() {
     let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
     command(&mut room, 1, "SYNC", now);
     command(&mut room, 2, "SYNC RESULTS ANIM", now);
     room.disconnect(2, now);
@@ -843,7 +846,7 @@ fn stage_clear_keeps_run_totals_and_credits_fire_to_departed_player() {
     let snapshot = command(&mut room, 1, "SYNC RESULTS", next);
     assert!(snapshot.contains("RESULTS V 10000\n"));
     assert!(snapshot.contains(
-        "RESULTROW 1 486f7374 14 0 0\nRESULTROW 2 4775657374 20 0 0\nRESULTROW 3 4775657374 2 0 0\n"
+        "RESULTROW 1 486f7374 0 0 0\nRESULTROW 2 4775657374 0 0 0\nRESULTROW 3 4775657374 0 0 0\n"
     ));
 }
 
@@ -2222,6 +2225,7 @@ fn room_service_derived_pyro_uses_the_charmed_or_poison_origin() {
     room.stage_mutator_registry.clear();
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
     room.run.as_mut().unwrap().stages.truncate(1);
 
     let charm = "M 1 BREACH 1 28 1 500 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 CHARM 1 1 2 0 500 0 0";
@@ -2257,6 +2261,7 @@ fn room_service_pyro_damage_counts_without_a_kill_and_replays_independently_of_b
     room.stage_mutator_registry.clear();
     join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
     start(&mut room, now, &[2]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
     room.run.as_mut().unwrap().stages.truncate(1);
     let breach = "M 1 BREACH 1 0 1 90 0 0 0 0 0 0 ELEMENT 2 1 10000 100 0 0 100000 8 1 1000 0 0 0 0 REACTIONS 0 300 120 0 0 0 0 140 200 40 8 1";
     assert_eq!(command(&mut room, 1, breach, now), "BREACHED 1\n");
@@ -6183,4 +6188,373 @@ fn stats_stage_records_ancient_egypt_and_fallbacks() {
             "mutator {mutator} should fall back to {expected_level}"
         );
     }
+}
+
+#[test]
+fn race_finish_damage_only_counts_effective_boss_hp_and_resets_next_run() {
+    use crate::boss_zomboss::BossAction;
+
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.stage_mutator_registry.clear();
+    join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+    for conn in [1, 2] {
+        command(&mut room, conn, "SYNC RESULTS", now);
+    }
+    start(&mut room, now, &[2]);
+    room.run.as_mut().unwrap().stages.truncate(2);
+
+    // Stage 1 (regular): local damage, cross-seat element damage, and confirmed support.
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 15000", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 DAMAGE 1 22000", now), "OK\n");
+    room.member_mut(1).has_glacial_epoch = true;
+    assert_eq!(command(&mut room, 1, "M 1 ICECAST 5 20 40 1", now), "ICECASTED 5\n");
+    assert_eq!(command(&mut room, 2, "M 1 ICEDAMAGE 1 1 5 900", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 GIFT 1 2", now), "GIFTED 1\n");
+    for seat in [1, 2] {
+        assert_eq!(command(&mut room, seat, "M 1 CARDREADY", now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 GIFTCARD 2 2 0 -1 50", now), "GIFTED 2\n");
+    let _ = command(&mut room, 2, "SYNC RESULTS", now);
+    for id in [1, 2] {
+        assert_eq!(command(&mut room, 2, &format!("M 1 ACKS 1 {id}"), now), "OK\n");
+    }
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 18000", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 CLEAR 0 1 25000", now), "OK\n");
+
+    // Advance to Stage 2 (final Zomboss stage).
+    let next = now + Duration::from_secs(5);
+    assert!(command(&mut room, 1, "SYNC RESULTS", next).contains("ROOM L 2 "));
+    for conn in [1, 2] {
+        assert_eq!(command(&mut room, conn, "LOAD 2", next), "OK\n");
+    }
+    for conn in [1, 2] {
+        let seat = room.connection_seat(conn).unwrap();
+        let tiers: Vec<_> = room.member(seat).augments.iter().map(|slot| slot.tier).collect();
+        for (index, tier) in tiers.into_iter().enumerate() {
+            assert_eq!(command(&mut room, conn, &format!("AUGMENT 2 {} {tier} 1 0 3 -", index + 1), next), "OK\n");
+        }
+        assert_eq!(command(&mut room, conn, "PICK 2", next), "OK\n");
+    }
+
+    // Background spawner mob damage reported via DAMAGE must NOT enter Race RESULTROW.
+    assert_eq!(command(&mut room, 1, "M 2 DAMAGE 1 99999", next), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 2 DAMAGE 1 88888", next), "OK\n");
+
+    let (max_hp, cap) = {
+        let boss = room.run.as_ref().unwrap().boss.as_ref().unwrap();
+        let cap = ((u64::from(boss.max_hp) * u64::from(boss.config.max_damage_percent_per_bend)) / 100).max(1) as u32;
+        (boss.max_hp, cap)
+    };
+
+    // Bend 1 (P1 -> P2): seat 1 deals cap/2, seat 2 overflows the 20% bend cap; duplicate seq & stale action_seq ignored.
+    {
+        let boss = room.run.as_mut().unwrap().boss.as_mut().unwrap();
+        boss.action = BossAction::HeadDown;
+        boss.action_seq = 1;
+        boss.head_down_action_seq = Some(1);
+        boss.head_down_damage = 0;
+    }
+    let seat1_b1 = cap / 2;
+    let seat2_b1_expected = cap - seat1_b1;
+    assert_eq!(command(&mut room, 1, &format!("M 2 BOSS_DMG 1 {seat1_b1} 1"), next), "OK\n");
+    // Duplicate seq 1 must not double count.
+    assert_eq!(command(&mut room, 1, &format!("M 2 BOSS_DMG 1 {seat1_b1} 1"), next), "OK\n");
+    // Overflow beyond 20% bend cap must clamp to seat2_b1_expected.
+    assert_eq!(command(&mut room, 2, &format!("M 2 BOSS_DMG 1 {} 1", cap + 50000), next), "OK\n");
+    // Stale action_seq after bend ended must contribute 0.
+    assert_eq!(command(&mut room, 1, "M 2 BOSS_DMG 2 9000 1", next), "OK\n");
+
+    let mut expected_seat1 = u64::from(seat1_b1);
+    let mut expected_seat2 = u64::from(seat2_b1_expected);
+    let mut seq1 = 3u64;
+    let mut seq2 = 2u64;
+    let mut action_seq = 2u64;
+
+    // Drain remaining HP across bends until lethal killing blow (with huge overflow on final hit).
+    while !room.run.as_ref().unwrap().boss.as_ref().unwrap().is_dead() {
+        let hp_before = room.run.as_ref().unwrap().boss.as_ref().unwrap().hp;
+        {
+            let boss = room.run.as_mut().unwrap().boss.as_mut().unwrap();
+            boss.action = BossAction::HeadDown;
+            boss.action_seq = action_seq;
+            boss.head_down_action_seq = Some(action_seq);
+            boss.head_down_damage = 0;
+        }
+        if action_seq % 2 == 0 {
+            // Alternate seats; send excessive amount to exercise phase-floor and lethal-HP clamping.
+            assert_eq!(command(&mut room, 1, &format!("M 2 BOSS_DMG {seq1} {} {action_seq}", cap + 99999), next), "OK\n");
+            let hp_after = room.run.as_ref().unwrap().boss.as_ref().unwrap().hp;
+            expected_seat1 += u64::from(hp_before - hp_after);
+            seq1 += 1;
+        } else {
+            assert_eq!(command(&mut room, 2, &format!("M 2 BOSS_DMG {seq2} {} {action_seq}", cap + 99999), next), "OK\n");
+            let hp_after = room.run.as_ref().unwrap().boss.as_ref().unwrap().hp;
+            expected_seat2 += u64::from(hp_before - hp_after);
+            seq2 += 1;
+        }
+        action_seq += 1;
+    }
+    assert_eq!(expected_seat1 + expected_seat2, u64::from(max_hp));
+
+    // Late hit after boss death contributes 0.
+    assert_eq!(command(&mut room, 2, &format!("M 2 BOSS_DMG {seq2} 50000 {action_seq}"), next), "OK\n");
+
+    assert_eq!(command(&mut room, 1, "M 2 CLEAR 0 1 123456", next), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 2 CLEAR 0 1 654321", next), "OK\n");
+    let snapshot = command(&mut room, 1, "SYNC RESULTS", next);
+    assert!(snapshot.contains("RESULTS V 10000\n"), "{snapshot}");
+    assert!(
+        snapshot.contains(&format!(
+            "RESULTROW 1 486f7374 {expected_seat1} 80 1\nRESULTROW 2 4775657374 {expected_seat2} 0 0\n"
+        )),
+        "{snapshot}"
+    );
+
+    // Returning to waiting and starting a new run resets boss damage to 0.
+    for conn in [1, 2] {
+        assert_eq!(command(&mut room, conn, "PING", next + Duration::from_secs(5)), "PONG\n");
+    }
+    let reset_at = next + Duration::from_secs(10);
+    assert!(command(&mut room, 1, "SYNC RESULTS", reset_at).contains("ROOM W 0 "));
+    assert_eq!(command(&mut room, 2, "READY 1", reset_at), "OK\n");
+    assert_eq!(command(&mut room, 1, "START", reset_at), "OK\n");
+    let rows = &room.run.as_ref().unwrap().results.rows;
+    assert_eq!(rows[&1].damage, 0);
+    assert_eq!(rows[&2].damage, 0);
+}
+
+#[test]
+fn race_boss_damage_coop_merges_into_primary_seat_without_extra_row() {
+    use crate::boss_zomboss::{BossAction, BossState};
+    use crate::stage::Difficulty;
+
+    let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+    room.stage_mutator_registry.clear();
+    join(&mut room, 2, "partner-key", "partner-id", "-", now).unwrap();
+    for player in [1, 2] {
+        assert_eq!(command(&mut room, player, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    assert_eq!(command(&mut room, 1, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "COOP_REPLY 1 1", now), "OK\n");
+    join(&mut room, 3, "solo-key", "solo-id", "-", now).unwrap();
+    for conn in [1, 3] {
+        command(&mut room, conn, "SYNC RESULTS", now);
+    }
+    start(&mut room, now, &[3]);
+    room.run.as_mut().unwrap().stages.truncate(1);
+
+    let mut boss = BossState::new(&room.game_config, Difficulty::Fast, 2);
+    boss.max_hp = 10_000;
+    boss.hp = 10_000;
+    boss.phase = 3;
+    boss.action = BossAction::HeadDown;
+    boss.action_seq = 1;
+    boss.head_down_action_seq = Some(1);
+    boss.config.max_damage_percent_per_bend = 100;
+    room.run.as_mut().unwrap().boss = Some(boss);
+
+    // Seat 1's board sends combined 1P + 2P hits via seat 1's connection.
+    assert_eq!(command(&mut room, 1, "M 1 BOSS_DMG 1 3500 1", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 BOSS_DMG 2 2500 1", now), "OK\n");
+    // Seat 2 deals finishing blow with overflow.
+    assert_eq!(command(&mut room, 3, "M 1 BOSS_DMG 1 9000 1", now), "OK\n");
+    assert!(room.run.as_ref().unwrap().boss.as_ref().unwrap().is_dead());
+
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 77777", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "M 1 CLEAR 0 1 88888", now), "OK\n");
+
+    for viewer in [1, 2, 3] {
+        let sync_cmd = if viewer == 2 { "SYNC" } else { "SYNC RESULTS" };
+        let snap = command(&mut room, viewer, sync_cmd, now);
+        let rows: Vec<_> = snap.lines().filter(|l| l.starts_with("RESULTROW ")).collect();
+        assert_eq!(rows.len(), 2, "coop partner must not create a 3rd row: {snap}");
+        assert_eq!(rows[0], "RESULTROW 1 486f7374 6000 0 0");
+        assert_eq!(rows[1], "RESULTROW 2 4775657374 4000 0 0");
+    }
+}
+
+#[test]
+fn race_defeat_before_boss_is_zero_and_during_boss_preserves_effective_damage() {
+    use crate::boss_zomboss::{BossAction, BossState};
+    use crate::stage::Difficulty;
+
+    // Case A: Defeat before reaching boss stage -> all seats show 0 damage.
+    {
+        let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+        room.stage_mutator_registry.clear();
+        join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+        for conn in [1, 2] {
+            command(&mut room, conn, "SYNC RESULTS", now);
+        }
+        start(&mut room, now, &[2]);
+        assert!(room.run.as_ref().unwrap().boss.is_none());
+        assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 12000", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "M 1 DAMAGE 1 9500", now), "OK\n");
+        assert_eq!(
+            command(&mut room, 2, "M 1 BREACH 1 4 0 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
+            "BREACHED 1\n"
+        );
+        assert_eq!(command(&mut room, 1, "M 1 DAMAGEDONE 1 15000", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "M 1 DAMAGEDONE 1 11000", now), "OK\n");
+        for conn in [1, 2] {
+            assert_eq!(command(&mut room, conn, "PING", now + Duration::from_secs(6)), "PONG\n");
+        }
+        let end = now + Duration::from_secs(11);
+        let snap = command(&mut room, 1, "SYNC RESULTS", end);
+        assert!(snap.contains("RESULTS D 10000\n"), "{snap}");
+        assert!(snap.contains("RESULTROW 1 486f7374 0 0 0\n"), "{snap}");
+        assert!(snap.contains("RESULTROW 2 4775657374 0 0 0\n"), "{snap}");
+    }
+
+    // Case B: Defeat during boss stage -> preserves exact effective damage dealt before wipe.
+    {
+        let (mut room, now) = room(&["2", "0", "27015", "-", "-"]);
+        room.stage_mutator_registry.clear();
+        join(&mut room, 2, "guest-key", "guest-id", "-", now).unwrap();
+        for conn in [1, 2] {
+            command(&mut room, conn, "SYNC RESULTS", now);
+        }
+        start(&mut room, now, &[2]);
+        let mut boss = BossState::new(&room.game_config, Difficulty::Normal, 2);
+        boss.action = BossAction::HeadDown;
+        boss.action_seq = 1;
+        boss.head_down_action_seq = Some(1);
+        boss.head_down_damage = 0;
+        let max_hp = boss.max_hp;
+        room.run.as_mut().unwrap().boss = Some(boss);
+
+        assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 50000", now), "OK\n");
+        assert_eq!(command(&mut room, 1, "M 1 BOSS_DMG 1 3500 1", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "M 1 BOSS_DMG 1 1200 1", now), "OK\n");
+        let hp_after_hits = room.run.as_ref().unwrap().boss.as_ref().unwrap().hp;
+        assert_eq!(max_hp - hp_after_hits, 4700);
+
+        // Breach defeat on last seat.
+        assert_eq!(
+            command(&mut room, 2, "M 1 BREACH 1 4 0 38 12 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0", now),
+            "BREACHED 1\n"
+        );
+        // Late BOSS_DMG after defeat must be ignored.
+        assert_eq!(command(&mut room, 1, "M 1 BOSS_DMG 2 9000 1", now), "OK\n");
+        assert_eq!(command(&mut room, 1, "M 1 DAMAGEDONE 1 80000", now), "OK\n");
+        assert_eq!(command(&mut room, 2, "M 1 DAMAGEDONE 1 60000", now), "OK\n");
+
+        for conn in [1, 2] {
+            assert_eq!(command(&mut room, conn, "PING", now + Duration::from_secs(6)), "PONG\n");
+        }
+        let end = now + Duration::from_secs(11);
+        let snap = command(&mut room, 1, "SYNC RESULTS", end);
+        assert!(snap.contains("RESULTS D 10000\n"), "{snap}");
+        assert!(snap.contains("RESULTROW 1 486f7374 3500 0 0\n"), "{snap}");
+        assert!(snap.contains("RESULTROW 2 4775657374 1200 0 0\n"), "{snap}");
+    }
+}
+
+#[test]
+fn race_sparse_seat_kick_vote_eviction_preserves_boss_damage_without_shifting() {
+    use crate::boss_zomboss::BossAction;
+
+    let (mut room, now) = room(&["4", "0", "27015", "-", "-"]);
+    room.stage_mutator_registry.clear();
+    for (conn, key, id) in [(2, "k2", "i2"), (3, "k3", "i3"), (4, "k4", "i4")] {
+        join(&mut room, conn, key, id, "-", now).unwrap();
+    }
+    for conn in 1..=4 {
+        command(&mut room, conn, "SYNC RESULTS", now);
+    }
+    start(&mut room, now, &[2, 3, 4]);
+    room.run.as_mut().unwrap().stages.truncate(2);
+
+    // Stage 1: Seat 2 reports regular damage then disconnects and is vote-evicted before boss stage.
+    assert_eq!(command(&mut room, 2, "M 1 DAMAGE 1 5000", now), "OK\n");
+    room.disconnect(2, now);
+    room.evict_offline_seat(2, now);
+    for conn in [1, 3, 4] {
+        assert_eq!(command(&mut room, conn, "M 1 CLEAR 0 1 1000", now), "OK\n");
+    }
+
+    // Advance to Stage 2 (boss stage) with sparse seats {1, 3, 4}.
+    let next = now + Duration::from_secs(5);
+    assert!(command(&mut room, 1, "SYNC RESULTS", next).contains("ROOM L 2 "));
+    for conn in [1, 3, 4] {
+        assert_eq!(command(&mut room, conn, "LOAD 2", next), "OK\n");
+    }
+    for conn in [1, 3, 4] {
+        let seat = room.connection_seat(conn).unwrap();
+        let tiers: Vec<_> = room.member(seat).augments.iter().map(|slot| slot.tier).collect();
+        for (index, tier) in tiers.into_iter().enumerate() {
+            assert_eq!(command(&mut room, conn, &format!("AUGMENT 2 {} {tier} 1 0 3 -", index + 1), next), "OK\n");
+        }
+        assert_eq!(command(&mut room, conn, "PICK 2", next), "OK\n");
+    }
+
+    let max_hp = {
+        let boss = room.run.as_mut().unwrap().boss.as_mut().unwrap();
+        boss.max_hp = 12_000;
+        boss.hp = 12_000;
+        boss.phase = 3;
+        boss.config.max_damage_percent_per_bend = 100;
+        boss.action = BossAction::HeadDown;
+        boss.action_seq = 1;
+        boss.head_down_action_seq = Some(1);
+        boss.head_down_damage = 0;
+        boss.max_hp
+    };
+
+    // Seat 3 deals 4000 effective boss damage, then disconnects and is evicted mid-boss-fight.
+    assert_eq!(command(&mut room, 3, "M 2 BOSS_DMG 1 4000 1", next), "OK\n");
+    room.disconnect(3, next);
+    room.evict_offline_seat(3, next);
+
+    // Seats 1 and 4 finish the boss (with overflow on seat 4's killing blow).
+    assert_eq!(command(&mut room, 1, "M 2 BOSS_DMG 1 5000 1", next), "OK\n");
+    assert_eq!(command(&mut room, 4, "M 2 BOSS_DMG 1 9999 1", next), "OK\n");
+    assert!(room.run.as_ref().unwrap().boss.as_ref().unwrap().is_dead());
+    assert_eq!(command(&mut room, 1, "M 2 CLEAR 0 1 99999", next), "OK\n");
+    assert_eq!(command(&mut room, 4, "M 2 CLEAR 0 1 99999", next), "OK\n");
+
+    let snap = command(&mut room, 1, "SYNC RESULTS", next);
+    assert!(snap.contains("RESULTS V 10000\n"), "{snap}");
+    assert!(snap.contains("RESULTROW 1 486f7374 5000 0 0\n"), "{snap}");
+    assert!(snap.contains("RESULTROW 2 4775657374 0 0 0\n"), "{snap}");
+    assert!(snap.contains("RESULTROW 3 4775657374 4000 0 0\n"), "{snap}");
+    assert!(snap.contains("RESULTROW 4 4775657374 3000 0 0\n"), "{snap}");
+    assert_eq!(5000 + 0 + 4000 + 3000, max_hp);
+}
+
+#[test]
+fn score_mode_finish_damage_regression_preserves_local_and_remote_totals() {
+    let (mut room, now) = room(&["3", "1", "27015", "-", "-"]);
+    room.stage_mutator_registry.clear();
+    join(&mut room, 2, "guest-two-key", "guest-two-id", "-", now).unwrap();
+    join(&mut room, 3, "guest-three-key", "guest-three-id", "-", now).unwrap();
+    for conn in 1..=3 {
+        command(&mut room, conn, "SYNC RESULTS", now);
+    }
+    start(&mut room, now, &[2, 3]);
+    room.settings.game_mode = crate::stage::GameMode::Score;
+    room.run.as_mut().unwrap().stages.truncate(1);
+
+    assert_eq!(command(&mut room, 1, "M 1 DAMAGE 1 7", now), "OK\n");
+    assert_eq!(command(&mut room, 2, "M 1 DAMAGE 1 8", now), "OK\n");
+    room.member_mut(2).has_glacial_epoch = true;
+    assert_eq!(command(&mut room, 2, "M 1 ICECAST 9 20 40 1", now), "ICECASTED 9\n");
+    assert_eq!(
+        command(&mut room, 2, "M 1 BREACH 1 4 2 38 12 0 0 0 0 0 ELEMENT 2 1 10000 250 0 0 90000 20 2 360 0 0 0 0", now),
+        "BREACHED 1\n"
+    );
+    assert_eq!(command(&mut room, 2, "LEAVE", now), "LEFT\n");
+    assert!(command(&mut room, 3, "SYNC RESULTS", now).contains("ZOMBIE 2 1 "));
+    assert_eq!(command(&mut room, 1, "M 1 ICEDAMAGE 1 2 9 6", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "M 1 ACKZ 2 1", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "M 1 BURNDAMAGE 1 2 1 20 2 6", now), "OK\n");
+    assert_eq!(command(&mut room, 1, "M 1 CLEAR 0 1 14", now), "OK\n");
+    assert_eq!(command(&mut room, 3, "M 1 CLEAR 1 1 2", now), "OK\n");
+
+    let snap = command(&mut room, 1, "SYNC RESULTS", now);
+    assert!(snap.contains("RESULTS V 10000\n"), "{snap}");
+    assert!(
+        snap.contains("RESULTROW 1 486f7374 14 0 0\nRESULTROW 2 4775657374 20 0 0\nRESULTROW 3 4775657374 2 0 0\n"),
+        "{snap}"
+    );
 }
