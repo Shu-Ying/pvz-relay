@@ -256,7 +256,16 @@ def stage_wave(source: Path, folder: Path, name: str) -> None:
     print(f"{name}: {frames} frames, {rate} Hz")
 
 
-def stage_explorer(source: Path, folder: Path) -> None:
+def validate_card_png(src: Path) -> None:
+    with Image.open(src) as card:
+        if card.format != "PNG" or "A" not in card.getbands():
+            raise ValueError(f"Expected RGBA PNG for card art: {src}")
+        if any(d <= 0 or d > 4096 or d % 2 for d in card.size):
+            raise ValueError(f"Invalid 2x card dimensions: {src} {card.size}")
+        card.verify()
+
+
+def stage_explorer(source: Path, folder: Path, card_png: Path | None = None) -> None:
     folder.mkdir(parents=True)
     for name, actions in (
         ("ZombieExplorer", {"anim_idle", "anim_walk", "anim_eat", "anim_death"}),
@@ -288,6 +297,10 @@ def stage_explorer(source: Path, folder: Path) -> None:
         (folder / path.name).write_bytes(b"".join(ET.tostring(t) for t in root))
         print(f"{name}: {len(tracks)} tracks, {len(images)} textures")
     stage_wave(source / "sounds_selected/burn_plant.wav", folder / "sounds", "burn_plant.wav")
+    if card_png is not None:
+        validate_card_png(card_png)
+        shutil.copyfile(card_png, folder / "explorer_card_2x.png")
+        print(f"explorer: staged card portrait {card_png.name}")
 
 
 def stage_puppeteer(source: Path, folder: Path) -> None:
@@ -360,7 +373,7 @@ def stage_puppeteer(source: Path, folder: Path) -> None:
     print(f"puppeteer: staged {len(all_images)} PNGs + 2 reanims")
 
 
-def stage_tomb_raiser(source: Path, folder: Path) -> None:
+def stage_tomb_raiser(source: Path, folder: Path, card_png: Path | None = None) -> None:
     folder.mkdir(parents=True)
     refined = source / "out_refined"
     specs = (
@@ -402,6 +415,10 @@ def stage_tomb_raiser(source: Path, folder: Path) -> None:
                 raise ValueError(f"Invalid 2x dimensions: {src} {part.size}")
             part.verify()
         shutil.copyfile(src, folder / src.name)
+    if card_png is not None:
+        validate_card_png(card_png)
+        shutil.copyfile(card_png, folder / "tomb_raiser_card_2x.png")
+        print(f"tomb_raiser: staged card portrait {card_png.name}")
     print(f"tomb_raiser: staged {len(all_images)} PNGs + 2 reanims")
 
 
@@ -410,10 +427,16 @@ def incremental_pack(
     explorer: Path | None,
     puppeteer: Path | None,
     tomb_raiser: Path | None,
+    explorer_card: Path | None,
+    tomb_raiser_card: Path | None,
     out_path: Path,
     runtime_dirs: list[Path],
 ) -> None:
-    replace_unit = "explorer" if explorer else ("puppeteer" if puppeteer else "tomb_raiser")
+    replace_unit = (
+        "explorer"
+        if explorer
+        else ("puppeteer" if puppeteer else ("tomb_raiser" if tomb_raiser else ""))
+    )
     with tempfile.TemporaryDirectory(dir=out_path.parent if out_path.parent.exists() else None) as tmp_str:
         tmp = Path(tmp_str)
         staging = tmp / "staging"
@@ -421,11 +444,26 @@ def incremental_pack(
         if base_pak:
             retain_zombie_assets(base_pak.resolve(), staging, replace_unit)
         if explorer:
-            stage_explorer(explorer.resolve(), staging / "ext_zombies/explorer")
+            stage_explorer(explorer.resolve(), staging / "ext_zombies/explorer", explorer_card.resolve() if explorer_card else None)
         elif puppeteer:
             stage_puppeteer(puppeteer.resolve(), staging / "ext_zombies/puppeteer")
+        elif tomb_raiser:
+            stage_tomb_raiser(tomb_raiser.resolve(), staging / "ext_zombies/tomb_raiser", tomb_raiser_card.resolve() if tomb_raiser_card else None)
         else:
-            stage_tomb_raiser(tomb_raiser.resolve(), staging / "ext_zombies/tomb_raiser")
+            if explorer_card:
+                src = explorer_card.resolve()
+                validate_card_png(src)
+                dest = staging / "ext_zombies/explorer/explorer_card_2x.png"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dest)
+                print(f"explorer: updated card portrait {src.name}")
+            if tomb_raiser_card:
+                src = tomb_raiser_card.resolve()
+                validate_card_png(src)
+                dest = staging / "ext_zombies/tomb_raiser/tomb_raiser_card_2x.png"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dest)
+                print(f"tomb_raiser: updated card portrait {src.name}")
 
         payloads: dict[str, bytes] = {}
         for path in sorted(p for p in staging.rglob("*") if p.is_file()):
@@ -460,6 +498,8 @@ def main() -> None:
     parser.add_argument("--explorer", type=Path, help="Explorer conversion root containing out_v3 and slices_2x")
     parser.add_argument("--puppeteer", type=Path, help="Puppeteer offline asset root containing Puppeteer.reanim, Puppet.reanim, and 33 PNGs")
     parser.add_argument("--tomb-raiser", type=Path, help="Tomb Raiser offline asset root containing out_refined/ with reanims and slices_2x")
+    parser.add_argument("--explorer-card", type=Path, help="Optional 2x RGBA PNG card portrait for Explorer Zombie")
+    parser.add_argument("--tomb-raiser-card", type=Path, help="Optional 2x RGBA PNG card portrait for Tomb Raiser Zombie")
     parser.add_argument("-o", "--out", type=Path, help="Output ext_zombies.pak path (incremental mode)")
     parser.add_argument(
         "--runtime-dir",
@@ -494,9 +534,19 @@ def main() -> None:
     if not args.out:
         parser.error("Incremental mode requires -o/--out")
     selected = sum(bool(x) for x in (args.explorer, args.puppeteer, args.tomb_raiser))
-    if selected != 1:
-        parser.error("Incremental mode requires exactly one of --explorer, --puppeteer, or --tomb-raiser")
-    incremental_pack(args.base_pak, args.explorer, args.puppeteer, args.tomb_raiser, args.out.resolve(), args.runtime_dir)
+    has_cards = bool(args.explorer_card or args.tomb_raiser_card)
+    if selected > 1 or (selected == 0 and not (args.base_pak and has_cards)):
+        parser.error("Incremental mode requires one of --explorer/--puppeteer/--tomb-raiser, or --base-pak with --explorer-card/--tomb-raiser-card")
+    incremental_pack(
+        args.base_pak,
+        args.explorer,
+        args.puppeteer,
+        args.tomb_raiser,
+        args.explorer_card,
+        args.tomb_raiser_card,
+        args.out.resolve(),
+        args.runtime_dir,
+    )
 
 
 if __name__ == "__main__":

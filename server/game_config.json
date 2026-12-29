@@ -80,7 +80,8 @@
     },
     "tomb_raiser": {
       "speed_multiplier": 0.88,
-      "trigger_interval_tiles": 1,
+      "trigger_interval_tiles": 2,
+      "target_row_span": 1,
       "min_target_col": 1,
       "max_active_tombs_per_row": 4,
       "max_active_tombs_on_board": 18,
@@ -212,7 +213,7 @@
     "31": 270,
     "32": 7500,
     "33": 450,
-    "36": 500
+    "36": 450
   },
   "armor": {
     "helm": {

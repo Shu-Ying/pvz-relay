@@ -744,7 +744,8 @@ impl GameConfig {
             static EXPLORER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(450));
             static TOMB_RAISER: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
                 "speed_multiplier": 0.88,
-                "trigger_interval_tiles": 1,
+                "trigger_interval_tiles": 2,
+                "target_row_span": 1,
                 "min_target_col": 1,
                 "max_active_tombs_per_row": 4,
                 "max_active_tombs_on_board": 18,
@@ -754,7 +755,7 @@ impl GameConfig {
                 "umbrella_can_block_bone": true,
                 "nearest_target_mode": false
             }));
-            static TOMB_RAISER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(500));
+            static TOMB_RAISER_HEALTH: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from(450));
             static UMBRELLA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
                 "basketball_damage": 5,
                 "bungee_damage": 20, "gargantuar_throw_damage": 20, "torch_damage": 10, "tomb_bone_damage": 10
@@ -2301,4 +2302,27 @@ fn zombie_cc_immunity_defaults_match_shipped_and_fallback_matches_ffi() {
         assert_ffi_matches(&boundary, "boundary");
         assert_ffi_matches(&out_of_range, "out_of_range");
     }
+}
+
+#[test]
+fn tomb_raiser_config_defaults_and_bounds() {
+    let raw_shipped = include_bytes!("../game_config.json");
+    let raw_example = include_bytes!("../game_config.example.json");
+    assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
+
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(raw_shipped).unwrap();
+    for cfg in [&empty, &shipped] {
+        assert_eq!(cfg.int(&["zombie_health", "36"], -1, 1, 100_000), 450);
+        assert_eq!(cfg.int(&["zombie_mechanics", "tomb_raiser", "trigger_interval_tiles"], -1, 1, 9), 2);
+        assert_eq!(cfg.int(&["zombie_mechanics", "tomb_raiser", "target_row_span"], -1, 0, 5), 1);
+        assert_eq!(cfg.int(&["zombie_mechanics", "tomb_raiser", "tomb_health"], -1, 1, 100_000), 350);
+    }
+
+    let out_of_range = GameConfig::parse(
+        br#"{ "zombie_mechanics": { "tomb_raiser": { "trigger_interval_tiles": 0, "target_row_span": 9 } } }"#,
+    )
+    .unwrap();
+    assert_eq!(out_of_range.int(&["zombie_mechanics", "tomb_raiser", "trigger_interval_tiles"], 2, 1, 9), 2);
+    assert_eq!(out_of_range.int(&["zombie_mechanics", "tomb_raiser", "target_row_span"], 1, 0, 5), 1);
 }
