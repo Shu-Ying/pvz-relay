@@ -783,6 +783,7 @@ impl GameConfig {
                 "purifySuppressesCorrosiveDeathrattle": true,
                 "smiteDamageBase": 400,
                 "smiteSunRefundRace": 50,
+                "draft_weight": 100,
                 "stars": {
                   "thresholds": [
                     80,
@@ -1841,6 +1842,7 @@ fn solar_sage_defaults_and_progress() {
         assert_eq!(cfg.int(&["solar_sage", "maxLifetimeSunCap"], -1, 0, 999), 175);
         assert_eq!(cfg.int(&["solar_sage", "stars", "star3PlantfoodMaxTargets"], -1, 0, 9), 3);
         assert_eq!(cfg.int(&["solar_sage", "sunCost"], -1, 0, 9999), 75);
+        assert_eq!(cfg.int(&["solar_sage", "draft_weight"], -1, 0, 10000), 100);
         assert_eq!(cfg.value(&["solar_sage", "scoreModeDirectSunEnabled"]), Some(&Value::Bool(false)));
         for (rank, n) in [80, 320, 1200].into_iter().enumerate() {
             assert_eq!(cfg.int(&["solar_sage", "stars", "thresholds", &rank.to_string()], -1, 1, 100000), n);
@@ -2318,6 +2320,7 @@ fn tomb_raiser_config_defaults_and_bounds() {
         assert_eq!(cfg.int(&["zombie_mechanics", "tomb_raiser", "target_row_span"], -1, 0, 5), 1);
         assert_eq!(cfg.int(&["zombie_mechanics", "tomb_raiser", "tomb_health"], -1, 1, 100_000), 350);
     }
+    assert_eq!(shipped.values["score_mode"]["zombieValueCosts"]["36"], 5);
 
     let out_of_range = GameConfig::parse(
         br#"{ "zombie_mechanics": { "tomb_raiser": { "trigger_interval_tiles": 0, "target_row_span": 9 } } }"#,

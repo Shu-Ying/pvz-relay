@@ -993,6 +993,7 @@ pub fn generate_score_stage_waves(
 }
 
 /// Deterministic P4 Endless batch generator (identical algorithm in C++).
+#[allow(clippy::too_many_arguments)]
 pub fn generate_endless_batch(
     seed: u64,
     batch_seq: u32,
@@ -1000,6 +1001,7 @@ pub fn generate_endless_batch(
     map_theme: MapTheme,
     mutator_id: Option<&str>,
     has_explorer_ext: bool,
+    has_tomb_raiser_ext: bool,
     cfg: &ScoreModeConfig,
     game_config: Option<&GameConfig>,
 ) -> Vec<ZombieSpawn> {
@@ -1011,8 +1013,9 @@ pub fn generate_endless_batch(
         ZombieSpawn { kind: ZOMBIE_NORMAL, armor: NO_SPAWN_ARMOR }
     };
     let explorer_mult = game_config.map_or(1.5, GameConfig::ancient_egypt_explorer_weight_multiplier);
+    let tomb_raiser_mult = game_config.map_or(1.5, GameConfig::ancient_egypt_tomb_raiser_weight_multiplier);
     let candidates: Vec<(ZombieSpawn, u32, u32)> =
-        build_score_candidates(map, map_theme, mutator_id, has_explorer_ext, 3, explorer_mult)
+        build_score_candidates_with_ext(map, map_theme, mutator_id, has_explorer_ext, has_tomb_raiser_ext, 3, explorer_mult, tomb_raiser_mult)
             .into_iter()
             .map(|(sp, w)| (sp, w, cfg.zombie_value_cost(game_config, sp.kind, sp.armor)))
             .filter(|&(_, _, c)| c >= 1)
@@ -1565,11 +1568,22 @@ mod tests {
         assert_eq!(second, 0xc5b2_f4f5_9a35_af22);
 
         let cfg = ScoreModeConfig::default();
-        let b1 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, MapTheme::Classic, None, true, &cfg, None);
-        let b2 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, MapTheme::Classic, None, true, &cfg, None);
+        let b1 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, MapTheme::Classic, None, true, false, &cfg, None);
+        let b2 = generate_endless_batch(0x0123_4567_89ab_cdef, 1, StageMap::Day, MapTheme::Classic, None, true, false, &cfg, None);
         assert_eq!(b1, b2);
         let sum: u32 = b1.iter().map(|&sp| cfg.zombie_value_cost(None, sp.kind, sp.armor)).sum();
         assert_eq!(sum, 22);
+
+        let mut saw_tomb_raiser = false;
+        for seq in 1..=32 {
+            let batch_on = generate_endless_batch(0x0123_4567_89ab_cdef, seq, StageMap::Day, MapTheme::AncientEgypt, None, false, true, &cfg, None);
+            if batch_on.iter().any(|sp| sp.kind == ZOMBIE_TOMB_RAISER) {
+                saw_tomb_raiser = true;
+            }
+            let batch_off = generate_endless_batch(0x0123_4567_89ab_cdef, seq, StageMap::Day, MapTheme::AncientEgypt, None, false, false, &cfg, None);
+            assert!(batch_off.iter().all(|sp| sp.kind != ZOMBIE_TOMB_RAISER));
+        }
+        assert!(saw_tomb_raiser, "P4 endless batch should spawn Tomb Raiser when slot 10 is enabled");
     }
 
     #[test]

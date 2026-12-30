@@ -61,7 +61,6 @@
       "shock_damage": 40,
       "slow_ticks": 300,
       "slow_interval_percent": 35,
-      "burn_ticks": 300,
       "burn_damage_per_second": 10,
       "poison_ticks": 400,
       "poison_damage_per_second": 8,
@@ -313,6 +312,7 @@
     "purifySuppressesCorrosiveDeathrattle": true,
     "smiteDamageBase": 400,
     "smiteSunRefundRace": 50,
+    "draft_weight": 100,
     "stars": {
       "thresholds": [
         80,
@@ -2890,7 +2890,6 @@
     "openingSun": 800,
     "transitionBaseSupplySun": 400,
     "minTransitionSupplySun": 100,
-    "initialSeedSlots": 8,
     "stageSeedSlots": [8, 9, 10, 10],
     "stagePlantPicks": [5, 2, 2, 2],
     "stageHexPicks": [3, 1, 1, 1],
@@ -2978,7 +2977,8 @@
       "23": 10,
       "24": 0,
       "32": 15,
-      "33": 5
+      "33": 5,
+      "36": 5
     }
   },
   "sunflower_trophy_bonus": {

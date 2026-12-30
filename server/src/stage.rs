@@ -1110,14 +1110,6 @@ pub(crate) fn generate_room_waves(
     if giant_toss_arena {
         return generate_configured_stage_waves(stage_cfg, GIANT_TOSS_POOL, diff, progress, flag_multiplier, true, rng, config, seat);
     }
-    if snow_skating {
-        let mut pool = stage_cfg.zombie_pool.to_vec();
-        pool.retain(|id| !matches!(*id, ZOMBIE_DUCKY_TUBE | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER));
-        if !pool.contains(&ZOMBIE_BOBSLED) {
-            pool.push(ZOMBIE_BOBSLED);
-        }
-        return generate_stage_waves_with_snow(stage_cfg, &pool, diff, progress, flag_multiplier, false, rng, config, true, false, seat);
-    }
     let custom_pool = config.value(&["waves", "stages", key, stage_key, "zombiePool"])
         .and_then(serde_json::Value::as_array)
         .filter(|entries| entries.len() <= ZOMBIE_REGISTRY.len())
@@ -1141,7 +1133,7 @@ pub(crate) fn generate_room_waves(
         pool.push(ZOMBIE_TOMB_RAISER);
         pool
     });
-    let allow_stage1_egypt_ext = stage_cfg.map_theme == MapTheme::AncientEgypt;
+    let allow_stage1_egypt_ext = stage_cfg.map_theme == MapTheme::AncientEgypt && !snow_skating;
     if allow_stage1_egypt_ext && stage_key == "1" && has_explorer(extensions) && !selected.contains(&ZOMBIE_EXPLORER) {
         selected.push(ZOMBIE_EXPLORER);
     }
@@ -1151,13 +1143,28 @@ pub(crate) fn generate_room_waves(
     if stage_key == "1" || !has_tomb_raiser(extensions) {
         selected.retain(|&id| id != ZOMBIE_TOMB_RAISER);
     }
-    let base_pool = selected.as_slice();
-    if lightning_night && stage_cfg.map != StageMap::Roof && !base_pool.contains(&ZOMBIE_DIGGER) {
-        let mut expanded = base_pool.to_vec();
-        expanded.push(ZOMBIE_DIGGER);
-        return generate_configured_stage_waves(stage_cfg, &expanded, diff, progress, flag_multiplier, false, rng, config, seat);
+    if snow_skating {
+        selected.retain(|id| !matches!(*id, ZOMBIE_DUCKY_TUBE | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER));
+        if !selected.contains(&ZOMBIE_BOBSLED) {
+            selected.push(ZOMBIE_BOBSLED);
+        }
     }
-    generate_configured_stage_waves(stage_cfg, base_pool, diff, progress, flag_multiplier, false, rng, config, seat)
+    if lightning_night && stage_cfg.map != StageMap::Roof && !selected.contains(&ZOMBIE_DIGGER) {
+        selected.push(ZOMBIE_DIGGER);
+    }
+    generate_stage_waves_with_snow(
+        stage_cfg,
+        &selected,
+        diff,
+        progress,
+        flag_multiplier,
+        false,
+        rng,
+        config,
+        snow_skating,
+        false,
+        seat,
+    )
 }
 
 fn generate_configured_stage_waves(
@@ -2042,5 +2049,102 @@ mod progression_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn race_mode_snow_weather_honors_custom_pool_gates_tomb_raiser_and_filters_water_zombies() {
+        let config = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let mut ext_on = [0u64; 11];
+        ext_on[EXPLORER_SLOT] = 0xDEAD_BEEF;
+        ext_on[TOMB_RAISER_SLOT] = 0xCAFE_BABE;
+        let ext_off = [0u64; 11];
+
+        // 1. Stage 1 in snow weather must strictly forbid both Tomb Raiser (36) and Explorer (33) across all difficulties.
+        for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
+            let s1 = stages_for_difficulty(difficulty)[0];
+            let mut saw_bobsled = false;
+            for seed in 0..32u64 {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let waves = generate_room_waves(
+                    &s1, "1", &ext_on, difficulty, 0.0, false, false, true, false, &mut rng, &config, SeatModifiers::STANDARD,
+                );
+                assert!(
+                    waves.iter().flatten().all(|z| z.kind != ZOMBIE_TOMB_RAISER && z.kind != ZOMBIE_EXPLORER),
+                    "Race {difficulty:?} stage 1 snow must forbid 33 and 36"
+                );
+                if waves.iter().flatten().any(|z| z.kind == ZOMBIE_BOBSLED) {
+                    saw_bobsled = true;
+                }
+            }
+            assert!(saw_bobsled, "Race {difficulty:?} stage 1 snow should spawn Bobsled");
+        }
+
+        // 2. Stage 2+ in snow weather (both 5-row land and 6-row frozen pool) honors game_config.json zombiePool:
+        //    spawns 33, 36, and Bobsled when slots 6+10 are enabled, and NEVER spawns water-only zombies (10/11/14).
+        let cases = [
+            (Difficulty::Fast, 1usize, "2"),   // Night (5-row)
+            (Difficulty::Hard, 1usize, "2"),   // Day (5-row)
+            (Difficulty::Fast, 2usize, "3"),   // Pool (6-row frozen pool)
+            (Difficulty::Normal, 4usize, "5"), // Fog (6-row frozen pool)
+        ];
+        for (difficulty, stage_idx, stage_key) in cases {
+            let st = stages_for_difficulty(difficulty)[stage_idx];
+            let mut saw_explorer = false;
+            let mut saw_tomb_raiser = false;
+            let mut saw_bobsled = false;
+            for seed in 0..64u64 {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let waves = generate_room_waves(
+                    &st, stage_key, &ext_on, difficulty, 0.5, false, false, true, false, &mut rng, &config, SeatModifiers::STANDARD,
+                );
+                for z in waves.iter().flatten() {
+                    assert!(
+                        !matches!(z.kind, ZOMBIE_DUCKY_TUBE | ZOMBIE_SNORKEL | ZOMBIE_DOLPHIN_RIDER),
+                        "Race {difficulty:?} stage {stage_key} snow must filter water-only zombie {}",
+                        z.kind
+                    );
+                    if z.kind == ZOMBIE_EXPLORER { saw_explorer = true; }
+                    if z.kind == ZOMBIE_TOMB_RAISER { saw_tomb_raiser = true; }
+                    if z.kind == ZOMBIE_BOBSLED { saw_bobsled = true; }
+                }
+            }
+            assert!(saw_explorer, "Race {difficulty:?} stage {stage_key} snow should spawn Explorer (33) with slot 6");
+            assert!(saw_tomb_raiser, "Race {difficulty:?} stage {stage_key} snow should spawn Tomb Raiser (36) with slot 10");
+            assert!(saw_bobsled, "Race {difficulty:?} stage {stage_key} snow should spawn Bobsled");
+
+            // 3. Without slots 6 & 10, snow stage 2+ must NEVER spawn 33 or 36.
+            let mut rng = StdRng::seed_from_u64(42);
+            let waves_off = generate_room_waves(
+                &st, stage_key, &ext_off, difficulty, 0.5, false, false, true, false, &mut rng, &config, SeatModifiers::STANDARD,
+            );
+            assert!(
+                waves_off.iter().flatten().all(|z| z.kind != ZOMBIE_EXPLORER && z.kind != ZOMBIE_TOMB_RAISER),
+                "Race {difficulty:?} stage {stage_key} snow must forbid 33/36 without extension slots"
+            );
+        }
+
+        // 4. Custom zombiePool in game_config.json is respected in snow weather instead of falling back to static pools.
+        let custom_cfg = GameConfig::parse(
+            br#"{"waves":{"stages":{"fast":{"2":{"zombiePool":[0,36]}}}}}"#,
+        ).unwrap();
+        let st = FAST_STAGES[1];
+        let mut saw_tr = false;
+        let mut saw_bobsled = false;
+        for seed in 0..32u64 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let waves = generate_room_waves(
+                &st, "2", &ext_on, Difficulty::Fast, 0.0, false, false, true, false, &mut rng, &custom_cfg, SeatModifiers::STANDARD,
+            );
+            for z in waves.iter().flatten() {
+                assert!(
+                    matches!(z.kind, ZOMBIE_NORMAL | ZOMBIE_FLAG | ZOMBIE_TOMB_RAISER | ZOMBIE_BOBSLED),
+                    "Custom snow zombiePool [0,36] must not leak static pool zombie {}",
+                    z.kind
+                );
+                if z.kind == ZOMBIE_TOMB_RAISER { saw_tr = true; }
+                if z.kind == ZOMBIE_BOBSLED { saw_bobsled = true; }
+            }
+        }
+        assert!(saw_tr && saw_bobsled, "Custom snow zombiePool [0,36] should spawn both Tomb Raiser and Bobsled");
     }
 }
