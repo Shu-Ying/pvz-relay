@@ -33,11 +33,11 @@ def ids(value):
 
 BASE = str(setting('PVZ_DEBIAN_BASE_URL', 'http://43.143.70.57:8765')).rstrip('/')
 SECRET = str(setting('PVZ_SHARED_SECRET')).encode()
+VERSION = Path(setting('PVZ_VERSION_JSON_PATH', 'C:/Users/Administrator/Desktop/PVZ/releases/version.json'))
 if VERSION.name.lower() != 'version.json':
     raise RuntimeError('PVZ_VERSION_JSON_PATH must end in version.json')
 if len(SECRET) < 32:
     raise RuntimeError('PVZ_SHARED_SECRET must contain at least 32 bytes')
-VERSION = Path(setting('PVZ_VERSION_JSON_PATH', 'C:/Users/Administrator/Desktop/PVZ/releases/version.json'))
 GROUPS = ids(setting('PVZ_NOTIFY_GROUP_IDS'))
 ADMINS = ids(setting('PVZ_ADMIN_QQ_IDS')) | ids(driver.config.superusers)
 COOLDOWN = int(setting('PVZ_QUERY_COOLDOWN_SEC', 10))

@@ -428,9 +428,7 @@ impl Hub {
                                 && cleared_publishers[usize::from(target)]
                         });
                     if targeting_cleared {
-                        room.detach_participant_sub(viewer_idx, now);
                         if let Some(viewer) = room.participants[viewer_idx].as_mut() {
-                            viewer.v2_cursor.target_seat = None;
                             viewer.v2_cursor.needs_resync = true;
                             viewer.v2_cursor.last_epoch = 0;
                             viewer.v2_cursor.last_sent_seq = 0;
@@ -1821,5 +1819,65 @@ mod tests {
             .collect();
         assert_eq!(seqs, vec![3, 4]);
         hub.unregister_coop_v2_subscriber(1, tok, now + Duration::from_millis(210));
+    }
+
+    #[test]
+    fn transient_publisher_reconnect_preserves_v2_sub_and_resumes_viewer() {
+        let now = Instant::now();
+        let service = Service::new(limits());
+        let hub = Arc::new(Hub::new());
+        let mut players = [None; SEATS];
+        players[0] = Some(10); // seat 1 (publisher)
+        players[1] = Some(20); // seat 2 (viewer)
+        hub.set_attendance(Attendance { match_id: 21, players });
+
+        let bind_session = |member_id, conn_id, at| {
+            let ticket = service.issue(Arc::clone(&hub), member_id, 21, at).unwrap();
+            Hub::bind(service.claim(&ticket, at).unwrap(), conn_id).unwrap()
+        };
+        let pub1 = bind_session(10, 100, now);
+        let viewer = bind_session(20, 200, now);
+        assert!(viewer.watch_with_cursor(1, 1, 0, 0, 1, now));
+        assert_eq!(hub.seat_subscriber_count(0), 1);
+
+        let iframe1 = crate::sync_v2::encode_single_frame_raw(
+            true, 0, 0, 1, 1, 0, 10, &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap();
+        pub1.publish_v2(Bytes::from(iframe1.clone()), now);
+        assert!(matches!(viewer.poll_v2(|_| true), CursorDispatch::Send { .. }));
+
+        // Publisher transiently drops out of attendance, then reconnects with a new connection id.
+        let mut offline_players = players;
+        offline_players[0] = None;
+        hub.set_attendance(Attendance { match_id: 21, players: offline_players });
+        drop(pub1);
+        assert!(!hub.seat_has_anchor(0));
+        assert_eq!(
+            hub.seat_subscriber_count(0),
+            1,
+            "viewer v2_sub must survive transient publisher disconnect"
+        );
+
+        let t_rejoin = now + Duration::from_millis(500);
+        let mut rejoin_players = players;
+        rejoin_players[0] = Some(11);
+        hub.set_attendance(Attendance { match_id: 21, players: rejoin_players });
+        let pub2 = bind_session(11, 101, t_rejoin);
+        let iframe2 = crate::sync_v2::encode_single_frame_raw(
+            true, 0, 0, 2, 1, 0, 20, &crate::sync_v2::SyncFramePayloadV2::default(),
+        )
+        .unwrap();
+        pub2.publish_v2(Bytes::from(iframe2.clone()), t_rejoin);
+        assert!(hub.seat_has_anchor(0));
+        assert!(matches!(
+            viewer.poll_v2(|_| true),
+            CursorDispatch::Send { ref packets, is_full_gop: true, .. }
+                if packets[0].as_ref() == iframe2.as_slice()
+        ));
+
+        // Viewer disconnect still cleans up subscription with zero leak.
+        drop(viewer);
+        assert_eq!(hub.seat_subscriber_count(0), 0);
     }
 }

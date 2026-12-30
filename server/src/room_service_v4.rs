@@ -521,6 +521,15 @@ fn append_stage_sun(reply: &mut String, match_id: u64, member: &super::Member) {
     .expect("string writer");
 }
 
+fn perk_selectable(config: &crate::game_config::GameConfig, id: &str) -> bool {
+    if id == "family-lobber-meteor-rain" {
+        let ms = config.meteor_shower();
+        return ms.enabled && ms.weight > 0;
+    }
+    config.boolean(&["perks", id, "enabled"], true)
+        && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
+}
+
 fn append_personal_corruptions(
     reply: &mut String,
     match_id: u64,
@@ -547,7 +556,15 @@ fn append_personal_corruptions(
         snap.explosive_resist_bp,
     )
     .expect("string writer");
+    let mut emitted_prismatic_mask: u8 = 0;
     for entry in member.personal_corruptions.iter().chain(&hex_cfg.team) {
+        if let Some(bit) = crate::hex_corruption::prismatic_bit(&entry.id) {
+            let flag = 1u8 << bit;
+            if emitted_prismatic_mask & flag != 0 {
+                continue;
+            }
+            emitted_prismatic_mask |= flag;
+        }
         write!(reply, " {}:{}", entry.tier, entry.id).expect("string writer");
     }
     reply.push('\n');
@@ -794,8 +811,7 @@ impl RoomState {
                     || (game_mode == GameMode::Score
                         && crate::score_mode::is_score_exclusive_hex_allowed(&config, id, stage_index)
                         && !held_score_exclusives.iter().any(|held| held == id)))
-                && config.boolean(&["perks", id, "enabled"], true)
-                && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
+                && perk_selectable(&config, id)
         };
         let valid_quality = |id: &str, quality: u8| {
             match id {
@@ -970,12 +986,55 @@ impl RoomState {
                 member.free_reroll_charges = score_cfg.frugal_reroll_charges_per_stage;
             }
             if let Some(entry) = chosen_pollution {
+                let hex_cfg_live = self.corruption_config();
+                let effect = hex_cfg_live.effect(&entry.id, entry.tier);
                 if pact {
-                    let sender = (member.id,member.name.clone());
-                    self.run.as_mut().ok_or("STARTED")?.team_pact_stats.push(entry.clone());
-                    self.announce_pact(sender, &entry);
+                    let sender = (self.member(seat).id, self.member(seat).name.clone());
+                    let current_len = self.run.as_ref().ok_or("STARTED")?.team_pact_stats.len();
+                    let redundant = current_len >= 256
+                        || match effect {
+                            Some(crate::hex_corruption::Effect::MechanismTrait(_)) => self
+                                .run
+                                .as_ref()
+                                .ok_or("STARTED")?
+                                .team_pact_stats
+                                .iter()
+                                .any(|e| e.id == entry.id),
+                            Some(crate::hex_corruption::Effect::StatModifier(stat_idx, _)) => self
+                                .members
+                                .iter()
+                                .flatten()
+                                .all(|m| {
+                                    hex_cfg_live.resolve(&m.personal_corruptions).stats[stat_idx]
+                                        >= hex_cfg_live.caps[stat_idx]
+                                }),
+                            None => false,
+                        };
+                    if !redundant {
+                        self.run.as_mut().ok_or("STARTED")?.team_pact_stats.push(entry.clone());
+                        self.announce_pact(sender, &entry);
+                    }
                 } else {
-                    member.personal_corruptions.push(entry);
+                    let redundant = self.member(seat).personal_corruptions.len() >= 256
+                        || match effect {
+                            Some(crate::hex_corruption::Effect::MechanismTrait(_)) => {
+                                self.member(seat)
+                                    .personal_corruptions
+                                    .iter()
+                                    .any(|e| e.id == entry.id)
+                                    || hex_cfg_live.team.iter().any(|e| e.id == entry.id)
+                            }
+                            Some(crate::hex_corruption::Effect::StatModifier(stat_idx, _)) => {
+                                hex_cfg_live
+                                    .resolve(&self.member(seat).personal_corruptions)
+                                    .stats[stat_idx]
+                                    >= hex_cfg_live.caps[stat_idx]
+                            }
+                            None => false,
+                        };
+                    if !redundant {
+                        self.member_mut(seat).personal_corruptions.push(entry);
+                    }
                 }
             }
         } else {
@@ -1058,8 +1117,7 @@ impl RoomState {
                     || (game_mode == GameMode::Score
                         && crate::score_mode::is_score_exclusive_hex_allowed(&config, id, stage_index)
                         && !held_score_exclusives.iter().any(|held| held == id)))
-                && config.boolean(&["perks", id, "enabled"], true)
-                && config.int(&["perks", id, "weight"], 1, 0, 10_000) > 0
+                && perk_selectable(&config, id)
         };
         let valid_quality = |id: &str, quality: u8| match id {
             "cattail-magic" => quality == 2,

@@ -222,11 +222,17 @@ impl RoomState {
         let observer = self.observers[index].as_mut().expect("attached observer");
         observer.last_traffic = now;
         match parts {
-            ["SYNC"] => {
+            ["SYNC"]
+            | ["SYNC", "RESULTS"]
+            | ["SYNC", "RESULTS", "ANIM"] => {
                 let host = self.host_seat().ok_or("CLOSED")?;
                 return Ok(self.sync(host, connection, false, false, now));
             }
-            ["SYNC", rev] if rev.parse::<u64>().is_ok() => {
+            ["SYNC", rev]
+            | ["SYNC", "RESULTS", rev]
+            | ["SYNC", "RESULTS", "ANIM", rev]
+                if rev.parse::<u64>().is_ok() =>
+            {
                 let host = self.host_seat().ok_or("CLOSED")?;
                 return Ok(self.sync(host, connection, false, false, now));
             }

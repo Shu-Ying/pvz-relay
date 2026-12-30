@@ -79,6 +79,7 @@ if ($sharedVcpkg.Hit) {
         Write-Host "[pvz-build] Shared vcpkg_installed ($($sharedVcpkg.SharedDir)) missed for $triplet ($($sharedVcpkg.Reason)); falling back to local build/windows/vcpkg_installed. Run Tools/Scripts/Setup-BuildCache.ps1 -RefreshSharedInstalled to refresh."
     }
     $vcpkgInstalledDir = Join-Path $build 'vcpkg_installed'
+    $cmakeExtraVcpkgArgs = @("-DVCPKG_INSTALLED_DIR=$($vcpkgInstalledDir.Replace('\', '/'))")
     $vcpkgManifestInfo = Join-Path $vcpkgInstalledDir 'vcpkg\manifest-info.json'
     $vcpkgTripletDir = Join-Path $vcpkgInstalledDir $triplet
     $manifestInstall = 'ON'

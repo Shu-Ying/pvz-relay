@@ -6558,3 +6558,328 @@ fn score_mode_finish_damage_regression_preserves_local_and_remote_totals() {
         "{snap}"
     );
 }
+
+#[test]
+fn observer_and_coop_2p_accept_sync_results_anim_forms() {
+    let (mut state, now) = two_coop_lawns();
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", super::ROOM_HANDSHAKE_VERSION, &room_id, "obs-sync-k", "obs-sync-id", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+
+    // Observer (conn 99) and Coop 2P (conn 2) must accept SYNC RESULTS / ANIM / <rev>.
+    for conn in [99u64, 2u64] {
+        let r1 = command(&mut state, conn, "SYNC RESULTS", now);
+        assert!(!r1.starts_with("ERR "), "conn={conn} SYNC RESULTS failed: {r1}");
+        let r2 = command(&mut state, conn, "SYNC RESULTS ANIM", now);
+        assert!(!r2.starts_with("ERR "), "conn={conn} SYNC RESULTS ANIM failed: {r2}");
+        let rev = r2
+            .lines()
+            .find_map(|l| l.strip_prefix("SYNC_REV "))
+            .and_then(|s| s.parse::<u64>().ok())
+            .expect("expected SYNC_REV");
+        let r3 = command(&mut state, conn, &format!("SYNC RESULTS ANIM {rev}"), now);
+        assert!(r3.starts_with("SYNC_OK "), "conn={conn} expected SYNC_OK, got: {r3}");
+    }
+}
+
+#[test]
+fn concurrent_choosing_prismatic_pact_deduplicates_without_truncating_valid_stats() {
+    let (mut state, now) = room(&["2", "1", "27015", "-", "-"]);
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "LOAD 1", now), "OK\n");
+    assert!(state.phase == super::Phase::Choosing);
+
+    // Seed both seats with a PactLocked prismatic slot for the same affix (concurrent Choosing).
+    for seat in [1usize, 2usize] {
+        let slot = &mut state.member_mut(seat).augments[0];
+        slot.tier = 3;
+        slot.draft.slots[0].frame_state = crate::hex_corruption::HexSlotFrameState::PactLocked;
+        slot.draft.slots[0].pollution_id = Some("nano_repair".into());
+    }
+    assert_eq!(
+        command(&mut state, 1, "AUGMENT 1 1 3 1 0 0 - starfruit-starlight pea-rapid-fire sun-shroom-colony-resonance", now),
+        "OK\n"
+    );
+    assert_eq!(
+        command(&mut state, 1, "AUGMENT 1 1 3 2 0 1 starfruit-starlight starfruit-starlight pea-rapid-fire sun-shroom-colony-resonance", now),
+        "OK\n"
+    );
+    assert_eq!(
+        command(&mut state, 2, "AUGMENT 1 1 3 1 0 0 - starfruit-starlight pea-rapid-fire sun-shroom-colony-resonance", now),
+        "OK\n"
+    );
+    assert_eq!(
+        command(&mut state, 2, "AUGMENT 1 1 3 2 0 1 starfruit-starlight starfruit-starlight pea-rapid-fire sun-shroom-colony-resonance", now),
+        "OK\n"
+    );
+
+    let pacts = &state.run.as_ref().unwrap().team_pact_stats;
+    assert_eq!(
+        pacts.iter().filter(|e| e.id == "nano_repair").count(),
+        1,
+        "concurrent prismatic pact pick must not duplicate entry"
+    );
+    // Add valid personal stat entries + duplicate personal prismatic; wire output must keep stats and dedup prismatic.
+    state.member_mut(1).personal_corruptions.push(crate::hex_corruption::PersonalCorruptionEntry {
+        id: "nano_repair".into(),
+        tier: 3,
+    });
+    state.member_mut(1).personal_corruptions.push(crate::hex_corruption::PersonalCorruptionEntry {
+        id: "corrupt_hp".into(),
+        tier: 1,
+    });
+    let sync = command(&mut state, 1, "SYNC 0", now);
+    let line = sync
+        .lines()
+        .find(|l| l.starts_with("PERSONAL_CORRUPTIONS 1 1 "))
+        .expect("PERSONAL_CORRUPTIONS line");
+    assert_eq!(line.matches("3:nano_repair").count(), 1, "{line}");
+    assert!(line.contains("1:corrupt_hp"), "{line}");
+}
+
+#[test]
+fn promote_host_falls_back_to_offline_1p_and_preserves_online_2p_and_observer() {
+    let (mut state, now) = room(&["3", "0", "27015", "1", "4e", "-", "0"]);
+    state.settings.port = None;
+    join(&mut state, 2, "p2-key", "p2-id", "-", now).unwrap();
+    join(&mut state, 3, "g2-key", "g2-id", "-", now).unwrap();
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", super::ROOM_HANDSHAKE_VERSION, &room_id, "obs-k", "obs-id", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+    for c in [2u64, 3u64] {
+        assert_eq!(command(&mut state, c, "COOP_CAP 1 2", now), "COOP_CAPABLE 1 2\n");
+    }
+    // Pair seat 3 (1P) with conn 2 (2P partner).
+    assert_eq!(command(&mut state, 3, "COOP_INVITE 2 2", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "COOP_REPLY 1 3", now), "OK\n");
+    assert_eq!(command(&mut state, 3, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut state, 3, "LOAD 1", now), "OK\n");
+    for c in [1u64, 3u64] {
+        let s = state.connection_seat(c).unwrap();
+        for slot in &mut state.member_mut(s).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+    }
+    assert!(state.phase == super::Phase::Playing);
+    let partner_seat = state.connection_seat(3).unwrap();
+    state.member_mut(partner_seat).partner.as_mut().unwrap().pending_coin_credit = Some((55, 80));
+
+    // Seat 3 (1P) transiently disconnects; then Host (Seat 1) leaves.
+    state.disconnect(3, now);
+    assert_eq!(command(&mut state, 1, "LEAVE", now), "LEFT\n");
+    // Seat 3 (offline 1P) must be promoted so host_seat() is NOT None!
+    assert_eq!(state.host_seat(), Some(partner_seat));
+    // Online 2P & observer must NOT receive ERR CLOSED!
+    let p2_sync = command(&mut state, 2, "SYNC 0", now);
+    assert!(!p2_sync.starts_with("ERR "), "2P sync failed: {p2_sync}");
+    assert!(p2_sync.contains("COOP_COINS_CREDIT 55 80\n"), "{p2_sync}");
+    let obs_sync = command(&mut state, 99, "SYNC 0", now);
+    assert!(!obs_sync.starts_with("ERR "), "observer sync failed: {obs_sync}");
+
+    // 120s ALL_OFFLINE_ABORT must still trigger if all 1P seats stay offline.
+    for sec in (5..=115).step_by(5) {
+        let t = now + Duration::from_secs(sec);
+        assert_eq!(command(&mut state, 99, "PING", t), "PONG\n");
+        assert!(state.phase == super::Phase::Playing, "should not abort before 120s at {sec}s");
+    }
+    let t_abort = now + Duration::from_secs(122);
+    assert_eq!(command(&mut state, 99, "PING", t_abort), "PONG\n");
+    assert!(state.phase == super::Phase::Waiting, "120s all-offline abort must still run");
+
+    // Reconnect takeover: when offline host exists and another 1P reconnects, online 1P takes host.
+    let (mut state2, t0) = room(&["3", "0", "27015", "1", "4e", "-", "0"]);
+    state2.settings.port = None;
+    join(&mut state2, 2, "k2", "i2", "-", t0).unwrap();
+    join(&mut state2, 3, "k3", "i3", "-", t0).unwrap();
+    start(&mut state2, t0, &[2, 3]);
+    state2.disconnect(2, t0);
+    state2.disconnect(3, t0);
+    assert_eq!(command(&mut state2, 1, "LEAVE", t0), "LEFT\n");
+    assert_eq!(state2.host_seat(), Some(2));
+    state2
+        .admit(30, super::RoomAdmission::Resume { key: "k3", extensions: &[] }, t0 + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(state2.host_seat(), Some(3), "reconnecting online 1P must take over from offline host");
+}
+
+#[test]
+fn score_mode_rush_wave_rejects_paused_and_enforces_capsule_cap() {
+    let (mut state, now) = room(&["2", "0", "27015", "1", "4e", "-", "1"]);
+    join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+    assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "LOAD 1", now), "OK\n");
+    for c in [1u64, 2u64] {
+        let s = state.connection_seat(c).unwrap();
+        for slot in &mut state.member_mut(s).augments {
+            slot.draft.status = 3;
+        }
+        assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+    }
+    assert!(state.phase == super::Phase::Prep);
+    assert_eq!(command(&mut state, 1, "PREP_READY 1", now), "OK\n");
+    assert_eq!(command(&mut state, 2, "PREP_READY 1", now), "OK\n");
+    assert!(state.phase == super::Phase::Playing);
+
+    // Manual pause must reject RUSH_WAVE.
+    assert_eq!(command(&mut state, 1, "M 1 PAUSE 1", now), "OK\n");
+    assert_eq!(command(&mut state, 1, "M 1 RUSH_WAVE 1 1 5000", now), "REJECT 1\n");
+    assert_eq!(command(&mut state, 1, "M 1 PAUSE 0", now), "OK\n");
+
+    // Teammate offline (paused) must reject RUSH_WAVE.
+    state.disconnect(2, now);
+    assert_eq!(command(&mut state, 1, "M 1 RUSH_WAVE 1 1 5000", now), "REJECT 1\n");
+    state
+        .admit(20, super::RoomAdmission::Resume { key: "k2", extensions: &[] }, now)
+        .unwrap();
+
+    // Up to MAX_RUSH_CAPSULES succeed; (MAX_RUSH_CAPSULES + 1)-th is rejected.
+    for seq in 1..=(super::MAX_RUSH_CAPSULES as u64) {
+        let reply = command(&mut state, 1, &format!("M 1 RUSH_WAVE {seq} {seq} 5000"), now);
+        assert!(reply.starts_with(&format!("RUSHED {seq} ")), "seq={seq} got {reply}");
+    }
+    let over = super::MAX_RUSH_CAPSULES as u64 + 1;
+    assert_eq!(
+        command(&mut state, 1, &format!("M 1 RUSH_WAVE {over} {over} 5000"), now),
+        format!("REJECT {over}\n")
+    );
+}
+
+#[test]
+fn score_mode_remote_element_yeti_kills_award_public_score_once() {
+    for (cmd_name, ok_prefix) in [
+        ("BURNKILL", "BURNKILLED"),
+        ("POISONKILL", "POISONKILLED"),
+        ("PYROKILL", "PYROKILLED"),
+    ] {
+        let (mut state, now) = room(&["2", "0", "27015", "1", "4e", "-", "1"]);
+        join(&mut state, 2, "k2", "i2", "-", now).unwrap();
+        assert_eq!(command(&mut state, 2, "READY 1", now), "OK\n");
+        assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+        assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+        assert_eq!(command(&mut state, 2, "LOAD 1", now), "OK\n");
+        for c in [1u64, 2u64] {
+            let s = state.connection_seat(c).unwrap();
+            for slot in &mut state.member_mut(s).augments {
+                slot.draft.status = 3;
+            }
+            assert_eq!(command(&mut state, c, "PICK 1", now), "OK\n");
+        }
+        assert_eq!(command(&mut state, 1, "PREP_READY 1", now), "OK\n");
+        assert_eq!(command(&mut state, 2, "PREP_READY 1", now), "OK\n");
+        assert!(state.phase == super::Phase::Playing);
+
+        state.run.as_mut().unwrap().yeti_event = Some(super::YetiEvent {
+            wave_index: 2,
+            target_seat: 1,
+        });
+        state.run.as_mut().unwrap().yeti_killed_this_stage = false;
+        let base_public = state.run.as_ref().unwrap().team_public_score;
+        let expected_yeti_score =
+            crate::score_mode::ScoreModeConfig::from_game_config(&state.game_config).yeti_kill_score;
+
+        // BURNKILL: breach a charmed Yeti (kind=19) with active fire; POISONKILL/PYROKILL: breach a
+        // poisoned Buckethead (kind=4) that kills child target 77 of kind=19 (Yeti) on Seat 2.
+        let (breach, expect_zombie) = if cmd_name == "BURNKILL" {
+            (
+                "M 1 BREACH 1 19 2 100 0 0 0 0 0 0 ELEMENT 2 1 10000 250 0 0 90000 20 1 360 0 0 0 0 CHARM 1 0 1 0 1350 100 100",
+                "ZOMBIE 1 1 19 ",
+            )
+        } else {
+            (
+                "M 1 BREACH 1 4 2 100 0 0 0 0 0 0 ELEMENT 3 1 10000 250 0 0 90000 20 1 360 0 0 0 0",
+                "ZOMBIE 1 1 4 ",
+            )
+        };
+        assert_eq!(command(&mut state, 1, breach, now), "BREACHED 1\n");
+        assert!(command(&mut state, 2, "SYNC 0", now).contains(expect_zombie));
+
+        let kill_cmd = match cmd_name {
+            "BURNKILL" => "M 1 BURNKILL 1 1 1 20 1 1 0".to_string(),
+            "POISONKILL" => "M 1 POISONKILL 1 1 1 77 19 20 1 1 0".to_string(),
+            "PYROKILL" => "M 1 PYROKILL 1 1 1 20 1 1 0 1 77 19 0".to_string(),
+            _ => unreachable!(),
+        };
+        assert_eq!(command(&mut state, 2, &kill_cmd, now), format!("{ok_prefix} 1\n"));
+        assert_eq!(
+            state.run.as_ref().unwrap().team_public_score,
+            base_public + expected_yeti_score,
+            "{cmd_name} must award yeti_kill_score in Score Mode"
+        );
+        // Replay must not double-count.
+        assert_eq!(command(&mut state, 2, &kill_cmd, now), format!("{ok_prefix} 1\n"));
+        assert_eq!(
+            state.run.as_ref().unwrap().team_public_score,
+            base_public + expected_yeti_score,
+            "{cmd_name} replay must not double-count yeti_kill_score"
+        );
+    }
+}
+
+#[test]
+fn meteor_shower_alias_disabled_or_zero_weight_blocks_augment_and_reroll() {
+    for cfg_json in [
+        r#"{"meteorShower":{"enabled":false}}"#,
+        r#"{"meteorShower":{"enabled":true,"weight":0}}"#,
+    ] {
+        let (mut state, now) = room(&["1", "0", "27015", "-", "-"]);
+        state.game_config = std::sync::Arc::new(
+            crate::game_config::GameConfig::parse(cfg_json.as_bytes()).unwrap(),
+        );
+        assert_eq!(command(&mut state, 1, "START", now), "OK\n");
+        assert_eq!(command(&mut state, 1, "LOAD 1", now), "OK\n");
+        assert!(state.phase == super::Phase::Choosing);
+        let tier = state.member(1).augments[0].tier;
+
+        // Direct AUGMENT containing family-lobber-meteor-rain must be rejected.
+        assert_eq!(
+            command(
+                &mut state,
+                1,
+                &format!("AUGMENT 1 1 {tier} 1 0 0 - family-lobber-meteor-rain pea-rapid-fire reserve"),
+                now
+            ),
+            "ERR INVALID\n"
+        );
+        // Valid initial offer, then AUGMENT_REROLL offering family-lobber-meteor-rain must be rejected.
+        assert_eq!(
+            command(
+                &mut state,
+                1,
+                &format!("AUGMENT 1 1 {tier} 1 0 0 - pea-rapid-fire reserve starfruit-starlight"),
+                now
+            ),
+            "OK\n"
+        );
+        assert_eq!(
+            command(
+                &mut state,
+                1,
+                "AUGMENT_REROLL 1 1 2 0 family-lobber-meteor-rain - -",
+                now
+            ),
+            "ERR INVALID\n"
+        );
+    }
+}

@@ -571,6 +571,9 @@ impl ViewerSyncCursor {
     /// Dispatch up to `max_frames` individual frames in strict causal order (for LAN UDP queues).
     /// Advances `last_sent_seq` ONLY to the last frame actually returned.
     pub fn next_dispatch_frames(&mut self, cache: &SeatSyncCache, max_frames: usize) -> CursorDispatch {
+        if self.target_seat != Some(cache.seat_index) {
+            return CursorDispatch::Idle;
+        }
         let Some(head_seq) = cache.head_seq() else {
             return CursorDispatch::Idle;
         };

@@ -479,6 +479,7 @@ impl SpectateHub {
             }
             member.generation = generation;
             member.target = target;
+            self.enqueue_lan_v2_for_viewer(seat - 1, now);
         }
         let token = self.members[seat - 1].as_ref().unwrap().token;
         let demanded = u8::from(self.demanded(seat - 1, now));
@@ -750,7 +751,8 @@ impl SpectateHub {
         if packet.len() > MAX_DATAGRAM || !matches!(kind, HEARTBEAT | UPLOAD) {
             return None;
         }
-        self.members.iter_mut().position(|slot| {
+        let mut newly_activated_viewer = None;
+        let sender = self.members.iter_mut().enumerate().position(|(idx, slot)| {
             let Some(member) = slot else {
                 return false;
             };
@@ -759,17 +761,26 @@ impl SpectateHub {
                 return false;
             }
             if kind == HEARTBEAT && packet.len() == 1 + TOKEN_BYTES {
+                let was_active = endpoint
+                    .is_some_and(|(_, seen)| now.duration_since(seen) <= ENDPOINT_TIMEOUT);
                 if endpoint.is_none_or(|(previous, seen)| {
                     previous == address || now.duration_since(seen) > ENDPOINT_TIMEOUT
                 }) {
                     *endpoint = Some((address, now));
+                    if !was_active {
+                        newly_activated_viewer = Some(idx);
+                    }
                 }
                 return false;
             }
             endpoint.is_some_and(|(source, seen)| {
                 source == address && now.duration_since(seen) <= ENDPOINT_TIMEOUT
             })
-        })
+        });
+        if let Some(idx) = newly_activated_viewer {
+            self.enqueue_lan_v2_for_viewer(idx, now);
+        }
+        sender
     }
 
     fn receive(&mut self, index: usize, packet: &[u8], now: Instant) {
@@ -860,7 +871,11 @@ impl SpectateHub {
 
     fn handle_lan_v2_control(&mut self, viewer_index: usize, bytes: &[u8], now: Instant) {
         if let Ok(nack) = SyncNackV2::decode(bytes) {
-            if let Some(cache) = self.sync_v2.seat(usize::from(nack.seat_index))
+            let matches_target = self.members[viewer_index]
+                .as_ref()
+                .is_some_and(|v| v.v2_cursor.target_seat == Some(nack.seat_index));
+            if matches_target
+                && let Some(cache) = self.sync_v2.seat(usize::from(nack.seat_index))
                 && let Some(viewer) = self.members[viewer_index].as_mut()
             {
                 viewer.v2_cursor.apply_nack(nack, cache);
@@ -902,9 +917,13 @@ impl SpectateHub {
 
     fn enqueue_lan_v2_for_viewer(&mut self, viewer_index: usize, now: Instant) {
         let Some((target, source_conn, target_idx)) = self.members[viewer_index].as_ref().and_then(|v| {
-            let t = v.target?;
-            let src = self.members.get(t.index)?.as_ref()?;
-            Some((t, src.connection, t.index))
+            let target_idx = usize::from(v.v2_cursor.target_seat?);
+            let src = self.members.get(target_idx)?.as_ref()?;
+            let t = Target {
+                index: target_idx,
+                member: src.member,
+            };
+            Some((t, src.connection, target_idx))
         }) else {
             return;
         };
@@ -1808,4 +1827,87 @@ fn lan_observer_phase_switch_choosing_to_playing_keeps_demand_and_token() {
     assert_eq!(hub.members[super::super::PLAYER_SEATS].as_ref().unwrap().token, obs_token_load);
     assert!(hub.demanded(0, t2));
     assert_eq!(hub.sync_v2.seat(0).unwrap().subscriber_count(), 1);
+}
+
+#[test]
+fn lan_cold_tcp_spectate_paused_seat_enqueues_gop_and_cross_seat_nack_is_ignored() {
+    use super::super::{Phase, ROOM_HANDSHAKE_VERSION};
+    let (mut state, now) = super::super::tests::two_coop_lawns();
+    let room_id = state.id.clone();
+    state
+        .handshake_v4(
+            99,
+            false,
+            "host-secret",
+            &["WATCH", ROOM_HANDSHAKE_VERSION, &room_id, "obs-cold-99", "obs-cold-id", "0", "4f6273", "-", "0"],
+            now,
+        )
+        .unwrap();
+    state.phase = Phase::Playing;
+
+    let mut hub = SpectateHub::new();
+    hub.socket = Some(UdpSocket::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap());
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let obs_sock = UdpSocket::bind((ip, 0)).unwrap();
+    let obs_addr = obs_sock.local_addr().unwrap();
+    let m1 = state.match_id.to_string();
+    let obs_idx = super::super::PLAYER_SEATS;
+
+    // Register publishers for seats 1 (idx 0) & 3 (idx 2) and seed both GOP caches.
+    hub.command(&mut state, 1, ip, &["SPECTATE", "4", &m1, "0", "1"], now).unwrap();
+    hub.command(&mut state, 3, ip, &["SPECTATE", "4", &m1, "0", "1"], now).unwrap();
+    let seat1_iframe = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 0, 1, 1, 0, 10, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    let seat3_iframe = crate::sync_v2::encode_single_frame_raw(
+        true, 0, 2, 1, 1, 0, 10, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    let seat3_pframe = crate::sync_v2::encode_single_frame_raw(
+        false, 0, 2, 1, 2, 1, 20, &crate::sync_v2::SyncFramePayloadV2::default(),
+    )
+    .unwrap();
+    hub.sync_v2.seat_mut(0).unwrap().ingest(wire_bytes_from_vec(seat1_iframe), now);
+    hub.sync_v2.seat_mut(2).unwrap().ingest(wire_bytes_from_vec(seat3_iframe), now);
+    hub.sync_v2.seat_mut(2).unwrap().ingest(wire_bytes_from_vec(seat3_pframe), now);
+
+    // Observer cold-switches via TCP SPECTATE to paused seat 1 BEFORE sending UDP heartbeat,
+    // then activates endpoint via UDP heartbeat -> full GOP must be enqueued immediately!
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m1, "1", "1"], now).unwrap();
+    let obs_token = hub.members[obs_idx].as_ref().unwrap().token;
+    let mut hb = vec![HEARTBEAT];
+    hb.extend(obs_token);
+    hub.lan_sender(&hb, obs_addr, now);
+    assert!(
+        !hub.members[obs_idx].as_ref().unwrap().v2_queue.is_empty(),
+        "first UDP heartbeat after cold TCP SPECTATE must enqueue paused seat GOP"
+    );
+
+    // Drain queue, then cold-switch via TCP SPECTATE to already-paused seat 3 while endpoint is active.
+    hub.members[obs_idx].as_mut().unwrap().v2_queue.clear();
+    let t1 = now + Duration::from_millis(50);
+    hub.command(&mut state, 99, ip, &["SPECTATE", "4", &m1, "3", "2"], t1).unwrap();
+    let q_len_after_switch = hub.members[obs_idx].as_ref().unwrap().v2_queue.len();
+    assert_eq!(q_len_after_switch, 2, "cold TCP SPECTATE to paused seat 3 must immediately enqueue full GOP");
+
+    // Stale cross-seat NACK for seat 0 while watching seat 3 (idx 2) must NOT wipe v2_queue!
+    let stale_nack = SyncNackV2 { seat_index: 0, epoch_id: 1, last_good_seq: 0 }.encode();
+    hub.handle_lan_v2_control(obs_idx, &stale_nack, t1 + Duration::from_millis(5));
+    assert_eq!(
+        hub.members[obs_idx].as_ref().unwrap().v2_queue.len(),
+        q_len_after_switch,
+        "stale cross-seat NACK must not clear current seat's v2_queue"
+    );
+
+    // UDP CursorSub unsubscribe (target_seat = 0) must stop enqueue_lan_v2_for_viewer even if legacy target is stale.
+    let unsub = CursorSubV2 { target_seat: 0, switch_gen: 3, have_epoch: 0, have_seq: 0, flags: 0 }.encode();
+    hub.handle_lan_v2_control(obs_idx, &unsub, t1 + Duration::from_millis(10));
+    assert!(hub.members[obs_idx].as_ref().unwrap().v2_cursor.target_seat.is_none());
+    assert!(hub.members[obs_idx].as_ref().unwrap().v2_queue.is_empty());
+    hub.enqueue_lan_v2_for_viewer(obs_idx, t1 + Duration::from_millis(15));
+    assert!(
+        hub.members[obs_idx].as_ref().unwrap().v2_queue.is_empty(),
+        "unsubscribed v2_cursor must never enqueue from stale legacy target"
+    );
 }

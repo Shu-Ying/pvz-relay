@@ -1148,10 +1148,7 @@ pub(crate) fn generate_room_waves(
     if (!allow_stage1_egypt_ext && stage_key == "1") || !has_explorer(extensions) {
         selected.retain(|&id| id != ZOMBIE_EXPLORER);
     }
-    if allow_stage1_egypt_ext && stage_key == "1" && has_tomb_raiser(extensions) && !selected.contains(&ZOMBIE_TOMB_RAISER) {
-        selected.push(ZOMBIE_TOMB_RAISER);
-    }
-    if (!allow_stage1_egypt_ext && stage_key == "1") || !has_tomb_raiser(extensions) {
+    if stage_key == "1" || !has_tomb_raiser(extensions) {
         selected.retain(|&id| id != ZOMBIE_TOMB_RAISER);
     }
     let base_pool = selected.as_slice();
@@ -1983,5 +1980,67 @@ mod progression_tests {
         // Mixed-water (waterway_tracks) must exclude Tomb Raiser
         assert!(stage_candidates(&classic_stage, &pool, Difficulty::Normal.config(), 0.2, &config, true)
             .into_iter().all(|(z, _)| z.id != ZOMBIE_TOMB_RAISER));
+    }
+
+    #[test]
+    fn race_mode_tomb_raiser_excluded_on_stage1_and_enabled_on_stage2_plus() {
+        let config = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let mut ext_on = [0u64; 11];
+        ext_on[TOMB_RAISER_SLOT] = 0xCAFE_BABE;
+        let ext_off = [0u64; 11];
+
+        for difficulty in [Difficulty::Fast, Difficulty::Normal, Difficulty::Hard, Difficulty::Extreme] {
+            let stages = stages_for_difficulty(difficulty);
+            // Stage 1 (both Classic and AncientEgypt) must NEVER spawn Tomb Raiser (36).
+            for theme in [MapTheme::Classic, MapTheme::AncientEgypt] {
+                let mut s1 = stages[0];
+                s1.map_theme = theme;
+                for seed in 0..32u64 {
+                    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+                    let waves = generate_room_waves(
+                        &s1, "1", &ext_on, difficulty, 0.0, false, false, false, false, &mut rng, &config, SeatModifiers::STANDARD,
+                    );
+                    assert!(
+                        waves.iter().flatten().all(|z| z.kind != ZOMBIE_TOMB_RAISER),
+                        "Race {difficulty:?} stage 1 ({theme:?}) must forbid Tomb Raiser"
+                    );
+                }
+            }
+            // Stage 2..end: config zombiePool includes 36, and waves spawn 36 when slot 10 is enabled
+            // (and never when slot 10 is disabled).
+            let key = difficulty.config_key();
+            for (idx, st) in stages.iter().enumerate().skip(1) {
+                let stage_key = (idx + 1).to_string();
+                let pool_json = config
+                    .value(&["waves", "stages", key, &stage_key, "zombiePool"])
+                    .and_then(serde_json::Value::as_array)
+                    .expect("configured zombiePool");
+                assert!(
+                    pool_json.iter().any(|v| v.as_u64() == Some(u64::from(ZOMBIE_TOMB_RAISER))),
+                    "game_config.json {key} stage {stage_key} must include 36"
+                );
+                let mut seen_on = false;
+                for seed in 0..64u64 {
+                    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+                    let waves_on = generate_room_waves(
+                        st, &stage_key, &ext_on, difficulty, 0.5, false, false, false, false, &mut rng, &config, SeatModifiers::STANDARD,
+                    );
+                    if waves_on.iter().flatten().any(|z| z.kind == ZOMBIE_TOMB_RAISER) {
+                        seen_on = true;
+                        break;
+                    }
+                }
+                assert!(seen_on, "Race {difficulty:?} stage {stage_key} should spawn Tomb Raiser with slot 10");
+
+                let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+                let waves_off = generate_room_waves(
+                    st, &stage_key, &ext_off, difficulty, 0.5, false, false, false, false, &mut rng, &config, SeatModifiers::STANDARD,
+                );
+                assert!(
+                    waves_off.iter().flatten().all(|z| z.kind != ZOMBIE_TOMB_RAISER),
+                    "Race {difficulty:?} stage {stage_key} must forbid Tomb Raiser without slot 10"
+                );
+            }
+        }
     }
 }

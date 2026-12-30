@@ -205,8 +205,8 @@ impl ScoreModeConfig {
     fn allowed_spawn(&self, stage: usize, wave: u32, kind: u32) -> bool {
         match kind {
             ZOMBIE_BUNGEE => stage >= 3,
-            ZOMBIE_BALLOON | ZOMBIE_DIGGER | ZOMBIE_REDEYE_GARGANTUAR => stage > 0,
-            ZOMBIE_EXPLORER | ZOMBIE_TOMB_RAISER => stage > 0 || wave >= 4,
+            ZOMBIE_BALLOON | ZOMBIE_DIGGER | ZOMBIE_REDEYE_GARGANTUAR | ZOMBIE_TOMB_RAISER => stage > 0,
+            ZOMBIE_EXPLORER => stage > 0 || wave >= 4,
             ZOMBIE_FOOTBALL => stage > 0 || wave >= self.p1_heavy_waves[0],
             ZOMBIE_GARGANTUAR => stage > 0 || wave >= self.p1_heavy_waves[1],
             _ => true,
@@ -624,7 +624,7 @@ pub fn build_score_candidates_with_ext(
         };
         push(ZOMBIE_EXPLORER, NO_SPAWN_ARMOR, explorer_w);
     }
-    if has_tomb_raiser_ext && !is_mixed_water {
+    if has_tomb_raiser_ext && !is_mixed_water && stage_index >= 1 {
         let tomb_raiser_w = if map_theme == MapTheme::AncientEgypt {
             (16.0_f64 * tomb_raiser_weight_mult).round().max(1.0) as u32
         } else {
@@ -1612,5 +1612,50 @@ mod tests {
             }
         }
         assert!(seen_wave4_plus, "expected Explorer in Score P1 AncientEgypt wave 4+");
+    }
+
+    #[test]
+    fn score_mode_tomb_raiser_excluded_on_stage1_and_enabled_on_stage2_plus() {
+        let g = GameConfig::parse(include_bytes!("../game_config.json")).unwrap();
+        let cfg = ScoreModeConfig::from_game_config(&g);
+        let mut ext = vec![0u64; 11];
+        ext[crate::stage::TOMB_RAISER_SLOT] = 0x1234_5678;
+
+        // Stage 0 (Stage 1) must NEVER spawn Tomb Raiser (36) in regular waves or rush spawns.
+        for theme in [MapTheme::Classic, MapTheme::AncientEgypt] {
+            for seed in 0..64u64 {
+                let waves = generate_score_stage_waves(
+                    0, StageMap::Day, theme, None, &ext, seed, 1, &cfg, &g,
+                );
+                assert!(
+                    waves.iter().flatten().all(|s| s.kind != ZOMBIE_TOMB_RAISER),
+                    "Score P1 ({theme:?}) must forbid Tomb Raiser"
+                );
+                for wave_num in 1..=8 {
+                    let rush = generate_rush_temp_zombies_with_ext(
+                        seed, 1, wave_num, 0, StageMap::Day, theme, None, false, true, &cfg, &g,
+                    );
+                    assert!(
+                        rush.iter().all(|s| s.kind != ZOMBIE_TOMB_RAISER),
+                        "Score P1 rush ({theme:?}) wave {wave_num} must forbid Tomb Raiser"
+                    );
+                }
+            }
+        }
+
+        // Stage 1+ (Stage 2+) DOES spawn Tomb Raiser (36) when slot 10 is enabled.
+        for stage_idx in 1..=2 {
+            let mut seen = false;
+            for seed in 0..64u64 {
+                let waves = generate_score_stage_waves(
+                    stage_idx, StageMap::Day, MapTheme::Classic, None, &ext, seed, 1, &cfg, &g,
+                );
+                if waves.iter().flatten().any(|s| s.kind == ZOMBIE_TOMB_RAISER) {
+                    seen = true;
+                    break;
+                }
+            }
+            assert!(seen, "Score stage {} should spawn Tomb Raiser with slot 10", stage_idx + 1);
+        }
     }
 }

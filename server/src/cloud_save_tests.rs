@@ -1116,3 +1116,52 @@ fn race_cloud_save_resume_into_boss_stage_zeroes_prior_damage_and_counts_only_bo
     assert!(snap.contains(" 2000 160 2\n"), "{snap}");
     assert_eq!(4000 + 3000 + 2000, max_hp);
 }
+
+#[test]
+fn resumed_loading_eviction_detaches_binding_but_preserves_restore_build() {
+    let now = Instant::now();
+    let cp = sample().checkpoint;
+    let mut r = restore(&cp, now);
+    let mut jobs = bind(&mut r);
+    for id in [3, 4] {
+        assert_eq!(cmd(&mut r, id, "READY 1", now), "OK\n");
+    }
+    assert_eq!(cmd(&mut r, 1, "START", now), "OK\n");
+    assert!(matches!(r.phase, super::Phase::Loading { .. }));
+    let expected_run_id = r.run.as_ref().unwrap().cloud.run_id.clone();
+    assert!(!expected_run_id.is_empty());
+
+    // Seat 4 disconnects during Loading and is vote-kicked by surviving online seats 1 & 3.
+    r.disconnect(4, now);
+    for sec in [5, 10, 15, 20, 25, 30] {
+        let t = now + Duration::from_secs(sec);
+        assert_eq!(cmd(&mut r, 1, "PING", t), "PONG\n");
+        assert_eq!(cmd(&mut r, 3, "PING", t), "PONG\n");
+    }
+    let t_kick = now + Duration::from_secs(30);
+    assert_eq!(cmd(&mut r, 1, "KICK_VOTE_CAST 1 yes", t_kick), "OK\n");
+    assert_eq!(cmd(&mut r, 3, "KICK_VOTE_CAST 1 yes", t_kick), "OK\n");
+    assert!(r.cloud.binding.is_none(), "eviction must detach cloud write binding");
+    assert_eq!(
+        r.run.as_ref().unwrap().cloud.run_id,
+        expected_run_id,
+        "Loading eviction must preserve run_id for restored build delivery"
+    );
+
+    // Surviving seats finish Loading -> enter Choosing and still receive CLOUD_RUN + RESTORE_BUILD.
+    for id in [1, 3] {
+        assert_eq!(cmd(&mut r, id, "LOAD 1", t_kick), "OK\n");
+    }
+    assert!(r.phase == super::Phase::Choosing);
+    let sync1 = cmd(&mut r, 1, "SYNC 0", t_kick);
+    assert!(sync1.contains(&format!("CLOUD_RUN {expected_run_id} {}", cp.stage_index)), "{sync1}");
+    assert!(sync1.contains("RESTORE_BUILD 1 "), "{sync1}");
+
+    // Entering Playing clears detached run_id and never emits any cloud save job.
+    for id in [1, 3] {
+        assert_eq!(cmd(&mut r, id, "PICK 1", t_kick), "OK\n");
+    }
+    assert!(r.phase == super::Phase::Playing);
+    assert!(r.run.as_ref().unwrap().cloud.run_id.is_empty());
+    assert!(jobs.try_recv().is_err());
+}

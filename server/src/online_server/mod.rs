@@ -173,6 +173,8 @@ async fn serve_inner(
     let spectate = settings.spectate.map(|limits| spectate::Service::with_budget(limits, global.clone())).map(Arc::new);
     let settings = Arc::new(settings);
     let mut next_connection = 0_u64;
+    let mut last_accept_error_log: Option<Instant> = None;
+    let mut suppressed_accept_errors = 0_u64;
     let mut pressure = interval(Duration::from_millis(100));
     pressure.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut sweep = interval(Duration::from_millis(250));
@@ -224,7 +226,31 @@ async fn serve_inner(
                 }
             },
             result = listener.accept() => {
-                let (socket, _) = result?;
+                let (socket, _) = match result {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let now = Instant::now();
+                        let should_log = last_accept_error_log
+                            .is_none_or(|prev| now.duration_since(prev) >= Duration::from_secs(5));
+                        if should_log {
+                            if suppressed_accept_errors > 0 {
+                                eprintln!(
+                                    "WARN listener accept error (suppressed {suppressed_accept_errors} in last 5s): {err}"
+                                );
+                            } else {
+                                eprintln!("WARN listener accept error: {err}");
+                            }
+                            last_accept_error_log = Some(now);
+                            suppressed_accept_errors = 0;
+                        } else {
+                            suppressed_accept_errors = suppressed_accept_errors.saturating_add(1);
+                        }
+                        if is_resource_exhausted_accept_error(&err) {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        continue;
+                    }
+                };
                 let Ok(permit) = Arc::clone(&header_slots).try_acquire_owned() else { continue };
                 next_connection += 1;
                 let connection = next_connection;
@@ -239,5 +265,25 @@ async fn serve_inner(
                 });
             }
         }
+    }
+}
+
+fn is_resource_exhausted_accept_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::OutOfMemory {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // ENOMEM (12), ENFILE (23), EMFILE (24), ENOBUFS (55 BSD/macOS, 105 Linux)
+        matches!(err.raw_os_error(), Some(12 | 23 | 24 | 55 | 105))
+    }
+    #[cfg(windows)]
+    {
+        // WSAEMFILE (10024), WSAENOBUFS (10055)
+        matches!(err.raw_os_error(), Some(10024 | 10055))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
     }
 }

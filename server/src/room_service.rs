@@ -63,6 +63,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FINISH_DISPLAY: Duration = Duration::from_secs(5);
 const MAX_NAME_BYTES: usize = 192;
 const MAX_PASSWORD_BYTES: usize = 128;
+const MAX_RUSH_CAPSULES: usize = 16;
 // Active LAN room handshake version ("52"); corresponds to online protocol VERSION = 50.
 pub(crate) const ROOM_HANDSHAKE_VERSION: &str = "52";
 const COLONY_RESONANCE_AUGMENT: &str = "sun-shroom-colony-resonance";
@@ -1261,7 +1262,14 @@ impl RoomState {
         }
         self.begin_pending_battle(now);
         if self.settings.port.is_none() {
-            self.promote_host();
+            if let Some(current_host) = self.host_seat() {
+                if !self.member(current_host).online() && current_host != seat {
+                    self.member_mut(current_host).host = false;
+                    self.member_mut(seat).host = true;
+                }
+            } else {
+                self.promote_host();
+            }
         }
     }
 
@@ -1810,7 +1818,9 @@ impl RoomState {
                     if sequence == 0 || wave == 0 || progress_bp == 0 || progress_bp > 10_000 {
                         return Err("INVALID");
                     }
-                    if self.phase != Phase::Playing {
+                    let all_online = self.members.iter().flatten().all(Member::online);
+                    let paused = !all_online || self.combat.as_ref().is_none_or(Room::is_paused);
+                    if self.phase != Phase::Playing || paused {
                         return Ok(format!("REJECT {sequence}\n"));
                     }
                     let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
@@ -1850,6 +1860,9 @@ impl RoomState {
                     );
                     if sequence > member_last {
                         if sequence != member_last + 1 {
+                            return Ok(format!("REJECT {sequence}\n"));
+                        }
+                        if self.member(seat).rush_capsules.len() >= MAX_RUSH_CAPSULES {
                             return Ok(format!("REJECT {sequence}\n"));
                         }
                         let member = self.member_mut(seat);
@@ -2057,6 +2070,10 @@ impl RoomState {
                         }
                     }
                     if killed_yeti && let Some(run) = &mut self.run && run.yeti_event.is_some() {
+                        if !run.yeti_killed_this_stage && self.settings.game_mode == GameMode::Score {
+                            let score_cfg = crate::score_mode::ScoreModeConfig::from_game_config(&self.game_config);
+                            run.team_public_score = run.team_public_score.saturating_add(score_cfg.yeti_kill_score);
+                        }
                         run.yeti_killed_this_stage = true;
                     }
                     return Ok(format!("{response} {request}\n"));
@@ -3218,6 +3235,14 @@ impl RoomState {
                 .all(|member| member.online() && member.picked)
         {
             if self.settings.game_mode == GameMode::Score {
+                #[cfg(feature = "online-server")]
+                if self.cloud.binding.is_none()
+                    && self.cloud.pending_resume.is_none()
+                    && let Some(run) = &mut self.run
+                {
+                    run.cloud.run_id.clear();
+                    run.cloud.restored = false;
+                }
                 for member in self.members.iter_mut().flatten() {
                     member.prep_ready = false;
                 }
@@ -3225,6 +3250,11 @@ impl RoomState {
                 return;
             }
             if let Some(run) = &mut self.run {
+                #[cfg(feature = "online-server")]
+                if self.cloud.binding.is_none() && self.cloud.pending_resume.is_none() {
+                    run.cloud.run_id.clear();
+                    run.cloud.restored = false;
+                }
                 run.stage_participants = self.members.iter().flatten().count().max(1);
                 run.last_lightning_tick = Some(now);
                 if let Some(puppeteer) = &mut run.puppeteer {
@@ -3377,7 +3407,9 @@ impl RoomState {
 
     fn promote_host(&mut self) {
         if self.host_seat().is_none()
-            && let Some(seat) = self.seat_matching(Member::online)
+            && let Some(seat) = self
+                .seat_matching(Member::online)
+                .or_else(|| self.seat_matching(|_| true))
         {
             self.member_mut(seat).host = true;
         }
@@ -3580,15 +3612,17 @@ impl RoomState {
             && self.phase == Phase::Playing
             && let Some(member) = self.members.get(s - 1).and_then(Option::as_ref)
         {
-            let total_bp = crate::score_mode::total_multiplier_bp(&member.rush_capsules);
+            let visible_caps =
+                &member.rush_capsules[..member.rush_capsules.len().min(MAX_RUSH_CAPSULES)];
+            let total_bp = crate::score_mode::total_multiplier_bp(visible_caps);
             let _ = write!(
                 reply,
                 "RUSH_STATE {} {} {}",
                 self.match_id,
                 total_bp,
-                member.rush_capsules.len()
+                visible_caps.len()
             );
-            for c in &member.rush_capsules {
+            for c in visible_caps {
                 let _ = write!(reply, " {}:{}", c.mult_bp, c.remaining_ms);
             }
             reply.push('\n');
@@ -4284,7 +4318,11 @@ impl RoomState {
         #[cfg(feature = "online-server")]
         {
             if self.cloud.detach_on_eviction() {
-                if let Some(run) = &mut self.run {
+                let keep_restored_id = self.run.as_ref().is_some_and(|r| r.cloud.restored)
+                    && matches!(self.phase, Phase::Loading { .. } | Phase::Choosing);
+                if !keep_restored_id
+                    && let Some(run) = &mut self.run
+                {
                     run.cloud.run_id.clear();
                 }
                 self.announce_system("cloud_detached".into());
@@ -4607,13 +4645,19 @@ impl RoomState {
                     self.require_waiting()?;
                     self.split_coop_seat(seat)?;
                 }
-                ["SYNC"] => {
+                ["SYNC"]
+                | ["SYNC", "RESULTS"]
+                | ["SYNC", "RESULTS", "ANIM"] => {
                     if !self.member(seat).partner.as_ref().unwrap().coop_capable {
                         return Err("VERSION");
                     }
                     return Ok(self.sync(seat, connection, false, false, now));
                 }
-                ["SYNC", rev] if rev.parse::<u64>().is_ok() => {
+                ["SYNC", rev]
+                | ["SYNC", "RESULTS", rev]
+                | ["SYNC", "RESULTS", "ANIM", rev]
+                    if rev.parse::<u64>().is_ok() =>
+                {
                     if !self.member(seat).partner.as_ref().unwrap().coop_capable {
                         return Err("VERSION");
                     }
