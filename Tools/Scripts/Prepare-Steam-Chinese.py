@@ -60,7 +60,7 @@ def write_strings(text, properties):
     )
     return sorted({
         char for char in text + "".join(overrides.values()) + extra_glyphs
-        if (ord(char) > 255 or char == "\N{MIDDLE DOT}") and not char.isspace()
+        if (ord(char) > 255 or char in ("\N{MIDDLE DOT}", "\N{MULTIPLICATION SIGN}")) and not char.isspace()
     })
 
 
