@@ -866,6 +866,7 @@
   "RELAY_MODE_RACE": "竞速模式",
   "RELAY_MODE_SCORE": "计分模式",
   "RELAY_MODE_SCORE_DIFF_LOCKED": "计分固定",
+  "RELAY_MODE_SCORE_CLOUD_DISABLED": "计分模式暂不支持云存档",
   "RELAY_MODE_LABEL": "模式",
   "RELAY_MODE_SHORT_RACE": "竞速",
   "RELAY_MODE_SHORT_SCORE": "计分",
