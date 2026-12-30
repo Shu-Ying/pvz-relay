@@ -52,7 +52,7 @@ pub fn perk(id: &str) -> Option<(&'static str, &'static str)> {
         "grave-buster-bone-conversion" => ("grave-buster-bone-conversion", "骸骨转化"),
         "hypno-shroom-genetic-mutation" => ("hypno-shroom-genetic-mutation", "基因突变"),
         "ice-shroom-absolute-zero" => ("ice-shroom-absolute-zero", "绝对零度"),
-        "ice-shroom-glacial-epoch" => ("ice-shroom-glacial-epoch", "冰川纪原"),
+        "ice-shroom-glacial-epoch" => ("ice-shroom-glacial-epoch", "冰川纪元"),
         "lily-pad-water-supply" => ("lily-pad-water-supply", "水上补给"),
         "threepeater-lightweight" => ("threepeater-lightweight", "轻量化改造"),
         "tangle-kelp-cheap-weed" => ("tangle-kelp-cheap-weed", "廉价水草"),
