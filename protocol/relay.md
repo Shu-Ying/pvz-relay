@@ -58,7 +58,7 @@
 | `M match_id MOWERS rows` | 当前守底玩家累计上报本地已触发的小车槽位。`rows` 为 7-bit 十进制位掩码（有效范围 `0..=127`，`bit 7` 保留为 `0`），按陆/水分离映射：5 行图第 1 至 5 行对应 `bit 0..=4`（`1, 2, 4, 8, 16`）；6 行图第 1、2、5、6 行（陆路）对应 `bit 0, 1, 3, 4`，第 3、4 行（水路）对应 `bit 5, 6`（`32, 64`）。服务端合并本趟记录，重复上报可安全处理。 |
 | `M match_id MOWER_EXIT rows` | 玩家累计上报本关从右侧驶出的小车槽位，使用同一掩码。战斗中，服务端仅把当前由该座位持有的小车推进到前一参战座位，跳过空位。已到首位的小车结束接力。重复上报可安全处理。 |
 | `M match_id KILL sequence kind [armor_xp]` | 上报本地植物或被迷惑僵尸的击杀。受理和重复确认均返回 `KILLED sequence`，经验只记入发送者的本趟进度。局域网和托管房间共用此命令。 |
-| `TESTHEX match_id flags` | 仅在名为 `Hex Test` 的局域网房间配卡阶段登记测试端的跨草坪海克斯。位值 1、2、4 分别代表菌落共鸣、绝对零度、冰川纪原。确认配卡前可设置，确认后只接受相同值的重发。 |
+| `TESTHEX match_id flags` | 仅在名为 `Hex Test` 的局域网房间配卡阶段登记测试端的跨草坪海克斯。位值 1、2、4 分别代表菌落共鸣、绝对零度、冰川纪元。确认配卡前可设置，确认后只接受相同值的重发。 |
 | `M match_id BURNKILL request from breach_id plant owner experience star` | 接收方用实际接力回执上报燃烧或中毒造成的击杀。`plant` 和 `owner` 必须与该回执中活动元素的触发来源一致，经验和星级进度分别以 `0` 或 `1` 声明。受理和重放返回 `BURNKILLED request`，回执不匹配时返回 `REJECT request`。 |
 | `ACKBC match_id from breach_id` | 确认已记录 `BURN_CREDIT`。只清除当前房间成员自己的待确认项，可重复确认。 |
 | `M match_id POISONKILL request parent_from parent_breach_id child_zombie_id child_kind plant owner experience star [armor_xp]` | 接收方上报由接力僵尸扩散的毒造成的击杀。父回执必须投递给该接收方，并记录同一植物和座位触发的活动毒。子目标 ID 为本关上报端的非零僵尸实例编号。经验按 `child_kind` 与子目标的初始防具加成结算。每个父回执最多记录 64 个子目标。经验和星级进度可分别上报，每个子目标各结算一次。受理和重放返回 `POISONKILLED request`，回执不匹配时返回 `REJECT request`。 |
@@ -239,7 +239,7 @@ V4 战斗 `SYNC` 可附带 `REFUND id amount`。客户端待同一 `id` 的 `GIF
 
 获得「菌落共鸣」的客户端可发送 `M match_id COLONYSUN id`。客户端为此请求预留从 `id` 起、数量等于房间容量的连续 ID。服务为每位其他在局成员投递一笔 `SUN source delivery_id 15`，仅剩发送方时给发送方投递。投递 ID 为 `id + 接收方座位号 - 1`。服务回复 `GIFTED id` 或 `REJECT id`，重放已受理的请求沿用原投递。掉落由接收端用 `ACKS` 确认。这个奖励不扣阳光，不触发普通赠礼冷却，也不产生退款。
 
-获得「冰川纪原」的客户端可发送 `M match_id ICECAST id damage_bonus flat_damage aftershock`。服务根据施放者持有的海克斯确定是否使用「绝对零度」，并向其他在局成员投递 `ICEFIELDS source id damage_bonus flat_damage aftershock absolute_zero`。接收端在草坪开始施法后发送 `M match_id ACKICE source id`，并按施放者座位和请求 ID 去重。服务回复 `ICECASTED id` 或 `REJECT id`，同一请求重发沿用原投递。
+获得「冰川纪元」的客户端可发送 `M match_id ICECAST id damage_bonus flat_damage aftershock`。服务根据施放者持有的海克斯确定是否使用「绝对零度」，并向其他在局成员投递 `ICEFIELDS source id damage_bonus flat_damage aftershock absolute_zero`。接收端在草坪开始施法后发送 `M match_id ACKICE source id`，并按施放者座位和请求 ID 去重。服务回复 `ICECASTED id` 或 `REJECT id`，同一请求重发沿用原投递。
 
 ## V3 固定座位调试
 
