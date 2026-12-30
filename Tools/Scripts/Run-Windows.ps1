@@ -185,6 +185,7 @@ if ($Upstream) {
         'hex_card_amplified.png',
         'hex_card_pact.png',
         'hex_pollution_tray.png',
+        'ui_weather_hud_icons.png',
         'btn_refresh_normal.png',
         'btn_refresh_amplified.png',
         'btn_refresh_pact.png',
@@ -215,7 +216,7 @@ if ($Upstream) {
     }
     $runtimeVfxDir = Join-Path $runtime 'assets\vfx'
     New-Item -ItemType Directory -Path $runtimeVfxDir -Force | Out-Null
-    foreach ($name in @('vfx_aurora_ribbon.png', 'vfx_lilypad_ripple_arc.png', 'vfx_rain_splash_ripple_sheet.png', 'vfx_snowflakes_sheet_3x3.png')) {
+    foreach ($name in @('vfx_aurora_ribbon.png', 'vfx_lilypad_ripple_arc.png', 'vfx_rain_splash_ripple_sheet.png', 'vfx_snowflakes_sheet_3x3.png', 'vfx_umbrella_dome_shield.png', 'vfx_weather_frost.png')) {
         $src = Join-Path $vfxSourceDir $name
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
             throw "Missing VFX asset: $src"
