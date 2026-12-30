@@ -554,7 +554,7 @@
   "RELAY_PERK_FAMILY_LOBBER_SHOCK": "投手家族攻击的原生元素改为感电。",
   "RELAY_PERK_FAMILY_LOBBER_SHOCK_NAME": "投手家族·感电",
   "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN": "投手攻速 +{0}%。每第 {1} 攻触发连射，额外攻速每 +{2}% 多 1 颗（{3}% 伤）。连射时概率天降 {5} 颗小弹。",
-  "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_ALMANAC": "投手攻速 +{0}%。每第 {1} 次攻击触发连射，额外攻速每多 {2}% 追加 1 颗同款弹体（无上限），造成 {3}% 伤害与 {4}% 控场/元素效果。\n连射时可触发一次陨石雨，在目标两侧降下 {5} 颗小弹，各造成 {6}% 伤害与 {7}% 控场/元素效果。",
+  "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_ALMANAC": "适用卷心菜、玉米、西瓜与冰西瓜（不含玉米加农炮）。\n攻速 +{0}%。每第 {1} 次攻击触发连射，额外攻速每多 {2}% 追加 1 颗同款弹体（无上限），造成 {3}% 伤害与 {4}% 控场/元素效果。\n连射时可触发一次陨石雨，在目标两侧降下 {5} 颗小弹，各造成 {6}% 伤害（不暴击、不连锁）与 {7}% 控场/元素效果。基础概率 {8}%，每多 {2}% 额外攻速 +{9}%，每次未触发保底 +{10}%（触发后重置）。",
   "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_NAME": "投手家族·陨石雨",
   "RELAY_PERK_FAMILY_MUSHROOM_BURN": "蘑菇家族攻击的原生元素改为灼烧。",
   "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME": "蘑菇家族·灼烧",
