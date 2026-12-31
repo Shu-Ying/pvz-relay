@@ -66,6 +66,13 @@ pub fn validate(root: &Value) -> io::Result<()> {
         ("snow", "heavy_freeze_interval_ticks", 1, 360000),
         ("snow", "freeze_buildup_percent", 0, 100),
         ("snow", "unsupported_ice_damage_percent", 0, 100),
+        ("snow", "non_snow_ice_decay_delay_ticks", 0, 6000),
+        ("snow", "non_snow_ice_decay_bp_per_tick", 0, 1000),
+        ("snow", "blover_thaw_speed_multiplier", 1, 10),
+        ("timing", "onsetDelaySecRace", 0, 600),
+        ("timing", "onsetDelaySecScore", 0, 600),
+        ("timing", "bloverClearDurationSec", 1, 600),
+        ("sun_spawn", "precipitationIntervalMultiplier", 1, 20),
     ] {
         if let Some(v) = w[g].get(k)
             && !v.as_i64().is_some_and(|n| (lo..=hi).contains(&n))
@@ -116,6 +123,18 @@ fn distribution_and_exclusions() {
     }
     assert!(
         validate(&serde_json::json!({"weather_system":{"acid_rain":{"pulse_interval_ticks":0}}}))
+            .is_err()
+    );
+    assert!(
+        validate(&serde_json::json!({"weather_system":{"timing":{"onsetDelaySecRace":40,"onsetDelaySecScore":0,"bloverClearDurationSec":25},"sun_spawn":{"precipitationIntervalMultiplier":4},"snow":{"non_snow_ice_decay_delay_ticks":200,"non_snow_ice_decay_bp_per_tick":10,"blover_thaw_speed_multiplier":2}}}))
+            .is_ok()
+    );
+    assert!(
+        validate(&serde_json::json!({"weather_system":{"timing":{"bloverClearDurationSec":0}}}))
+            .is_err()
+    );
+    assert!(
+        validate(&serde_json::json!({"weather_system":{"sun_spawn":{"precipitationIntervalMultiplier":0}}}))
             .is_err()
     );
 }

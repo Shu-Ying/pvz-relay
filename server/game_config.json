@@ -2542,7 +2542,18 @@
       "light_freeze_interval_ticks": 1200,
       "heavy_freeze_interval_ticks": 600,
       "freeze_buildup_percent": 15,
-      "unsupported_ice_damage_percent": 18
+      "unsupported_ice_damage_percent": 18,
+      "non_snow_ice_decay_delay_ticks": 200,
+      "non_snow_ice_decay_bp_per_tick": 10,
+      "blover_thaw_speed_multiplier": 2
+    },
+    "timing": {
+      "onsetDelaySecRace": 40,
+      "onsetDelaySecScore": 0,
+      "bloverClearDurationSec": 25
+    },
+    "sun_spawn": {
+      "precipitationIntervalMultiplier": 4
     }
   },
   "stage_mutators": {
