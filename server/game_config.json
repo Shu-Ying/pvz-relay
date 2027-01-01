@@ -3085,5 +3085,34 @@
         }
       }
     }
+  },
+  "solo_hex_warehouse": {
+    "singleDrawCostUnits": 150,
+    "tenDrawCostUnits": 1350,
+    "weights": {
+      "silver": 60,
+      "gold": 30,
+      "prismatic": 10
+    },
+    "pity": {
+      "goldEvery": 10,
+      "prismaticEvery": 30
+    },
+    "slots": {
+      "defaultUnlocked": 2,
+      "maxSlots": 5,
+      "unlockCostUnits": [500, 1500, 3500]
+    },
+    "chargesPerDraw": {
+      "silver": 7,
+      "gold": 5,
+      "prismatic": 3
+    },
+    "maxStackCharges": 99,
+    "salvageUnitsPerCharge": {
+      "silver": 5,
+      "gold": 16,
+      "prismatic": 70
+    }
   }
 }

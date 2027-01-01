@@ -183,6 +183,51 @@ impl Default for MeteorShowerConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoloHexWarehouseConfig {
+    pub single_draw_cost_units: i32,
+    pub ten_draw_cost_units: i32,
+    pub weight_silver: i32,
+    pub weight_gold: i32,
+    pub weight_prismatic: i32,
+    pub pity_gold_every: i32,
+    pub pity_prismatic_every: i32,
+    pub default_unlocked_slots: i32,
+    pub max_slots: i32,
+    pub slot_unlock_cost_units: [i32; 3],
+    pub charges_silver: i32,
+    pub charges_gold: i32,
+    pub charges_prismatic: i32,
+    pub max_stack_charges: i32,
+    pub salvage_units_silver: i32,
+    pub salvage_units_gold: i32,
+    pub salvage_units_prismatic: i32,
+}
+
+impl Default for SoloHexWarehouseConfig {
+    fn default() -> Self {
+        Self {
+            single_draw_cost_units: 150,
+            ten_draw_cost_units: 1350,
+            weight_silver: 60,
+            weight_gold: 30,
+            weight_prismatic: 10,
+            pity_gold_every: 10,
+            pity_prismatic_every: 30,
+            default_unlocked_slots: 2,
+            max_slots: 5,
+            slot_unlock_cost_units: [500, 1500, 3500],
+            charges_silver: 7,
+            charges_gold: 5,
+            charges_prismatic: 3,
+            max_stack_charges: 99,
+            salvage_units_silver: 5,
+            salvage_units_gold: 16,
+            salvage_units_prismatic: 70,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZombieCcImmunityConfig {
     pub enabled: bool,
@@ -833,6 +878,35 @@ impl GameConfig {
                 "warningThresholdRatio": 0.70,
                 "immunePopupCooldownSec": 0.90
             }));
+            static SOLO_HEX_WAREHOUSE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::json!({
+                "singleDrawCostUnits": 150,
+                "tenDrawCostUnits": 1350,
+                "weights": {
+                    "silver": 60,
+                    "gold": 30,
+                    "prismatic": 10
+                },
+                "pity": {
+                    "goldEvery": 10,
+                    "prismaticEvery": 30
+                },
+                "slots": {
+                    "defaultUnlocked": 2,
+                    "maxSlots": 5,
+                    "unlockCostUnits": [500, 1500, 3500]
+                },
+                "chargesPerDraw": {
+                    "silver": 7,
+                    "gold": 5,
+                    "prismatic": 3
+                },
+                "maxStackCharges": 99,
+                "salvageUnitsPerCharge": {
+                    "silver": 5,
+                    "gold": 16,
+                    "prismatic": 70
+                }
+            }));
             match path {
                 ["zombie_health", "33"] => Some(&EXPLORER_HEALTH),
                 ["zombie_health", "36"] => Some(&TOMB_RAISER_HEALTH),
@@ -855,6 +929,9 @@ impl GameConfig {
                     .and_then(Value::as_array)
                     .and_then(|a| idx.parse::<usize>().ok().and_then(|i| a.get(i))),
                 ["zombie_cc_immunity", key] => ZOMBIE_CC_IMMUNITY.get(*key),
+                ["solo_hex_warehouse", rest @ ..] => rest.iter().try_fold(&*SOLO_HEX_WAREHOUSE, |node, key| {
+                    if node.is_array() { node.get(key.parse::<usize>().ok()?) } else { node.get(*key) }
+                }),
                 _ => None,
             }
         })
@@ -919,6 +996,68 @@ impl GameConfig {
             0.0,
             1.0,
         )
+    }
+
+    pub fn solo_hex_warehouse(&self) -> SoloHexWarehouseConfig {
+        let d = SoloHexWarehouseConfig::default();
+        SoloHexWarehouseConfig {
+            single_draw_cost_units: self.int(
+                &["solo_hex_warehouse", "singleDrawCostUnits"],
+                d.single_draw_cost_units,
+                1,
+                100_000,
+            ),
+            ten_draw_cost_units: self.int(
+                &["solo_hex_warehouse", "tenDrawCostUnits"],
+                d.ten_draw_cost_units,
+                1,
+                1_000_000,
+            ),
+            weight_silver: self.int(&["solo_hex_warehouse", "weights", "silver"], d.weight_silver, 0, 1000),
+            weight_gold: self.int(&["solo_hex_warehouse", "weights", "gold"], d.weight_gold, 0, 1000),
+            weight_prismatic: self.int(&["solo_hex_warehouse", "weights", "prismatic"], d.weight_prismatic, 0, 1000),
+            pity_gold_every: self.int(&["solo_hex_warehouse", "pity", "goldEvery"], d.pity_gold_every, 1, 1000),
+            pity_prismatic_every: self.int(
+                &["solo_hex_warehouse", "pity", "prismaticEvery"],
+                d.pity_prismatic_every,
+                1,
+                1000,
+            ),
+            default_unlocked_slots: self.int(
+                &["solo_hex_warehouse", "slots", "defaultUnlocked"],
+                d.default_unlocked_slots,
+                1,
+                5,
+            ),
+            max_slots: self.int(&["solo_hex_warehouse", "slots", "maxSlots"], d.max_slots, 2, 5),
+            slot_unlock_cost_units: [
+                self.int(&["solo_hex_warehouse", "slots", "unlockCostUnits", "0"], d.slot_unlock_cost_units[0], 1, 1_000_000),
+                self.int(&["solo_hex_warehouse", "slots", "unlockCostUnits", "1"], d.slot_unlock_cost_units[1], 1, 1_000_000),
+                self.int(&["solo_hex_warehouse", "slots", "unlockCostUnits", "2"], d.slot_unlock_cost_units[2], 1, 1_000_000),
+            ],
+            charges_silver: self.int(&["solo_hex_warehouse", "chargesPerDraw", "silver"], d.charges_silver, 1, 99),
+            charges_gold: self.int(&["solo_hex_warehouse", "chargesPerDraw", "gold"], d.charges_gold, 1, 99),
+            charges_prismatic: self.int(&["solo_hex_warehouse", "chargesPerDraw", "prismatic"], d.charges_prismatic, 1, 99),
+            max_stack_charges: self.int(&["solo_hex_warehouse", "maxStackCharges"], d.max_stack_charges, 1, 999),
+            salvage_units_silver: self.int(
+                &["solo_hex_warehouse", "salvageUnitsPerCharge", "silver"],
+                d.salvage_units_silver,
+                1,
+                100_000,
+            ),
+            salvage_units_gold: self.int(
+                &["solo_hex_warehouse", "salvageUnitsPerCharge", "gold"],
+                d.salvage_units_gold,
+                1,
+                100_000,
+            ),
+            salvage_units_prismatic: self.int(
+                &["solo_hex_warehouse", "salvageUnitsPerCharge", "prismatic"],
+                d.salvage_units_prismatic,
+                1,
+                100_000,
+            ),
+        }
     }
 
     pub fn sunflower_trophy_bonus(&self) -> SunflowerTrophyBonusConfig {
@@ -2328,4 +2467,67 @@ fn tomb_raiser_config_defaults_and_bounds() {
     .unwrap();
     assert_eq!(out_of_range.int(&["zombie_mechanics", "tomb_raiser", "trigger_interval_tiles"], 2, 1, 9), 2);
     assert_eq!(out_of_range.int(&["zombie_mechanics", "tomb_raiser", "target_row_span"], 1, 0, 5), 1);
+}
+
+#[test]
+fn solo_hex_warehouse_config_defaults_and_bounds() {
+    let raw_shipped = include_bytes!("../game_config.json");
+    let raw_example = include_bytes!("../game_config.example.json");
+    assert_eq!(raw_shipped.as_slice(), raw_example.as_slice());
+
+    let empty = GameConfig::parse(b"{}").unwrap();
+    let shipped = GameConfig::parse(raw_shipped).unwrap();
+    let defaults = SoloHexWarehouseConfig::default();
+    assert_eq!(empty.solo_hex_warehouse(), defaults);
+    assert_eq!(shipped.solo_hex_warehouse(), defaults);
+
+    let partial = GameConfig::parse(
+        br#"{ "solo_hex_warehouse": { "singleDrawCostUnits": 200, "pity": { "goldEvery": 8 }, "slots": { "unlockCostUnits": [600, 1800, 4000] } } }"#,
+    )
+    .unwrap();
+    let p = partial.solo_hex_warehouse();
+    assert_eq!(p.single_draw_cost_units, 200);
+    assert_eq!(p.ten_draw_cost_units, 1350);
+    assert_eq!(p.pity_gold_every, 8);
+    assert_eq!(p.pity_prismatic_every, 30);
+    assert_eq!(p.slot_unlock_cost_units, [600, 1800, 4000]);
+
+    let invalid = GameConfig::parse(
+        br#"{ "solo_hex_warehouse": { "singleDrawCostUnits": 0, "weights": { "silver": -5 }, "maxStackCharges": 9999 } }"#,
+    )
+    .unwrap();
+    assert_eq!(invalid.solo_hex_warehouse(), defaults);
+
+    #[cfg(feature = "online-client")]
+    {
+        let ffi_int = |cfg: &GameConfig, path: &str, def: i32, min: i32, max: i32| -> i32 {
+            unsafe {
+                client_api::pvz_game_config_number(
+                    cfg as *const GameConfig,
+                    path.as_ptr(),
+                    path.len(),
+                    f64::from(def),
+                    f64::from(min),
+                    f64::from(max),
+                    0,
+                ) as i32
+            }
+        };
+        for cfg in [&empty, &shipped, &partial] {
+            let s = cfg.solo_hex_warehouse();
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.singleDrawCostUnits", 150, 1, 100_000), s.single_draw_cost_units);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.tenDrawCostUnits", 1350, 1, 1_000_000), s.ten_draw_cost_units);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.pity.goldEvery", 10, 1, 1000), s.pity_gold_every);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.pity.prismaticEvery", 30, 1, 1000), s.pity_prismatic_every);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.slots.unlockCostUnits.0", 500, 1, 1_000_000), s.slot_unlock_cost_units[0]);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.slots.unlockCostUnits.1", 1500, 1, 1_000_000), s.slot_unlock_cost_units[1]);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.slots.unlockCostUnits.2", 3500, 1, 1_000_000), s.slot_unlock_cost_units[2]);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.chargesPerDraw.silver", 7, 1, 99), s.charges_silver);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.chargesPerDraw.gold", 5, 1, 99), s.charges_gold);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.chargesPerDraw.prismatic", 3, 1, 99), s.charges_prismatic);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.salvageUnitsPerCharge.silver", 5, 1, 100_000), s.salvage_units_silver);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.salvageUnitsPerCharge.gold", 16, 1, 100_000), s.salvage_units_gold);
+            assert_eq!(ffi_int(cfg, "solo_hex_warehouse.salvageUnitsPerCharge.prismatic", 70, 1, 100_000), s.salvage_units_prismatic);
+        }
+    }
 }

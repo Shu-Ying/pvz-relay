@@ -218,7 +218,10 @@ try {
             'ui_weather_hud_icons', 'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle',
             'hud_tomb_dock', 'hud_stage_clear_tomb', 'hud_tomb_tab', 'hud_tomb_capsule', 'hud_tomb_crest', 'hud_tomb_panel', 'hud_rush_medallion',
             'plant_detail_panel', 'plant_info_badge',
-            'chat_hud_frame_9slice', 'chat_hud_icons', 'chat_pill_9slice')) {
+            'chat_hud_frame_9slice', 'chat_hud_icons', 'chat_pill_9slice',
+            'shop_hex_slot', 'shop_hex_pack_1', 'shop_hex_pack_10', 'shop_hex_warehouse',
+            'ui_hex_dock_9slice', 'ui_hex_slot_lock',
+            'ui_hex_tier_silver', 'ui_hex_tier_gold', 'ui_hex_tier_prismatic')) {
         $ui = $package.GetEntry("assets/ui/$name.png")
         if ($null -eq $ui -or $ui.Length -eq 0) {
             throw "The Android APK is missing UI asset: assets/ui/$name.png"

@@ -346,7 +346,16 @@ function Assert-ModImages($archive, $prefix) {
         'plant_info_badge.png',
         'chat_hud_frame_9slice.png',
         'chat_hud_icons.png',
-        'chat_pill_9slice.png'
+        'chat_pill_9slice.png',
+        'shop_hex_slot.png',
+        'shop_hex_pack_1.png',
+        'shop_hex_pack_10.png',
+        'shop_hex_warehouse.png',
+        'ui_hex_dock_9slice.png',
+        'ui_hex_slot_lock.png',
+        'ui_hex_tier_silver.png',
+        'ui_hex_tier_gold.png',
+        'ui_hex_tier_prismatic.png'
     )
     foreach ($name in $uiAssets) {
         $path = "assets/ui/$name"
