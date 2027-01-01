@@ -229,7 +229,10 @@ jobs:
             'hud_tomb_crest.png',
             'hud_tomb_panel.png',
             'hud_rush_medallion.png',
-            'fx_star_sparkle.png'
+            'fx_star_sparkle.png',
+            'chat_hud_frame_9slice.png',
+            'chat_hud_icons.png',
+            'chat_pill_9slice.png'
           )
           foreach ($uiAsset in $requiredUiAssets) {
             $uiPath = Join-Path $stage.FullName "assets/ui/$uiAsset"
@@ -412,7 +415,10 @@ jobs:
             hud_tomb_crest.png \
             hud_tomb_panel.png \
             hud_rush_medallion.png \
-            fx_star_sparkle.png; do
+            fx_star_sparkle.png \
+            chat_hud_frame_9slice.png \
+            chat_hud_icons.png \
+            chat_pill_9slice.png; do
             if ! grep -Fxq "assets/ui/$ui_asset" <<< "$entries"; then
               echo "The Android bare APK is missing UI asset: assets/ui/$ui_asset" >&2
               exit 1

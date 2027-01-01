@@ -217,7 +217,8 @@ try {
             'hex_card_gold', 'hex_card_prismatic', 'hex_card_amplified', 'hex_card_pact', 'hex_pollution_tray',
             'ui_weather_hud_icons', 'btn_refresh_normal', 'btn_refresh_amplified', 'btn_refresh_pact', 'fx_star_sparkle',
             'hud_tomb_dock', 'hud_stage_clear_tomb', 'hud_tomb_tab', 'hud_tomb_capsule', 'hud_tomb_crest', 'hud_tomb_panel', 'hud_rush_medallion',
-            'plant_detail_panel', 'plant_info_badge')) {
+            'plant_detail_panel', 'plant_info_badge',
+            'chat_hud_frame_9slice', 'chat_hud_icons', 'chat_pill_9slice')) {
         $ui = $package.GetEntry("assets/ui/$name.png")
         if ($null -eq $ui -or $ui.Length -eq 0) {
             throw "The Android APK is missing UI asset: assets/ui/$name.png"
