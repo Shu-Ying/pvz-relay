@@ -90,9 +90,9 @@ function Test-InProgressOperation([string]$RepoDir) {
 }
 
 function Get-GitDirtyEntries([string]$RepoDir, [switch]$SkipUntracked) {
-    $args = @("status", "--porcelain")
-    if ($SkipUntracked) { $args += "--untracked-files=no" }
-    $res = Invoke-Git $RepoDir $args
+    $gitArgs = @("status", "--porcelain")
+    if ($SkipUntracked) { $gitArgs += "--untracked-files=no" }
+    $res = Invoke-Git $RepoDir $gitArgs
     return @($res.Lines | Where-Object { $_ -and $_.Trim().Length -gt 0 })
 }
 
@@ -172,7 +172,7 @@ if (-not $MainRepoRoot) {
 $MainRepoRoot = Normalize-FullPath $MainRepoRoot
 $MainSubmoduleDir = Join-Path $MainRepoRoot $SubmodulePath
 
-$allWorktrees = Get-Worktrees $MainRepoRoot
+$allWorktrees = @(Get-Worktrees $MainRepoRoot)
 $candidateWorktrees = @($allWorktrees | Where-Object {
     $_.Path.ToLowerInvariant() -ne $MainRepoRoot.ToLowerInvariant() -and (-not $_.IsPrunable)
 })
@@ -233,7 +233,7 @@ $opWt = Test-InProgressOperation $wtPath
 if ($opWt) { throw "Worktree 正处于未完成的 $opWt 状态，请先处理完毕再运行脚本。" }
 
 # 检查 worktree 自身是否干净
-$wtDirty = Get-GitDirtyEntries $wtPath -SkipUntracked:$IgnoreUntracked
+$wtDirty = @(Get-GitDirtyEntries $wtPath -SkipUntracked:$IgnoreUntracked)
 if ($wtDirty.Count -gt 0) {
     throw "Worktree 存在未提交改动或未跟踪文件，已终止以防误删：`n$($wtDirty -join "`n")"
 }
@@ -244,7 +244,7 @@ if ($hasWtSubmodule) {
     $opWtSub = Test-InProgressOperation $wtSubmoduleDir
     if ($opWtSub) { throw "Worktree 子模块 $SubmodulePath 正处于未完成的 $opWtSub 状态。" }
 
-    $wtSubDirty = Get-GitDirtyEntries $wtSubmoduleDir -SkipUntracked:$IgnoreUntracked
+    $wtSubDirty = @(Get-GitDirtyEntries $wtSubmoduleDir -SkipUntracked:$IgnoreUntracked)
     if ($wtSubDirty.Count -gt 0) {
         throw "Worktree 子模块 $SubmodulePath 存在未提交改动，已终止：`n$($wtSubDirty -join "`n")"
     }
@@ -259,14 +259,14 @@ if ($hasMainSubmodule) {
     $opMainSub = Test-InProgressOperation $MainSubmoduleDir
     if ($opMainSub) { throw "主仓子模块 $SubmodulePath 正处于未完成的 $opMainSub 状态。" }
 
-    $mainSubDirty = Get-GitDirtyEntries $MainSubmoduleDir -SkipUntracked:$IgnoreUntracked
+    $mainSubDirty = @(Get-GitDirtyEntries $MainSubmoduleDir -SkipUntracked:$IgnoreUntracked)
     if ($mainSubDirty.Count -gt 0) {
         throw "主仓子模块 $SubmodulePath 存在未提交改动，已终止：`n$($mainSubDirty -join "`n")"
     }
 }
 
 # 检查主仓是否干净（特别兼容上次「client 已合入出现 M client，主仓待合入」的半完成态）
-$mainDirty = Get-GitDirtyEntries $MainRepoRoot -SkipUntracked:$IgnoreUntracked
+$mainDirty = @(Get-GitDirtyEntries $MainRepoRoot -SkipUntracked:$IgnoreUntracked)
 $otherDirty = @($mainDirty | Where-Object { $_ -notmatch "^\s*M\s+$([regex]::Escape($SubmodulePath))$" })
 if ($otherDirty.Count -gt 0) {
     throw "主仓存在未提交改动，已终止：`n$($otherDirty -join "`n")"
