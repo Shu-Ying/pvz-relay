@@ -412,3 +412,124 @@ async fn legacy_cloud_save_json_deserializes_and_profile_meta_persists() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn profile_sync_quick_chat_passthrough_and_legacy_fallback() {
+    let _uid_guard = UID_TEST_LOCK.lock().await;
+    let dir = std::env::temp_dir().join(format!("pvz-prof-qc-{}", Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let dir_c = CString::new(dir.to_str().unwrap()).unwrap();
+    let mut load_buf = vec![0u8; 4096];
+    assert!(unsafe { pvz_online_cloud_load(dir_c.as_ptr(), load_buf.as_mut_ptr(), load_buf.len()) } > 0);
+
+    let merged_qc_reply = json!({
+        "revision": 9,
+        "changed": true,
+        "updated_at": 1760000900,
+        "device_count": 2,
+        "max_devices": 5,
+        "profile": {
+            "plant_stars": {},
+            "custom_minigames": {},
+            "quick_chat": {
+                "updated_at": 1760000900000_i64,
+                "items": ["缺阳光！", "小心这路！", "准备催波"]
+            }
+        }
+    });
+    let legacy_reply = json!({
+        "revision": 10,
+        "changed": false,
+        "updated_at": 1760000901,
+        "device_count": 2,
+        "max_devices": 5,
+        "profile": {
+            "plant_stars": {},
+            "custom_minigames": {}
+        }
+    });
+
+    let (upstream_url, mut calls) = spawn_mock_upstream(vec![
+        UpstreamReply {
+            status: 200,
+            delay_ms: 0,
+            retry_after: None,
+            body: merged_qc_reply.to_string(),
+        },
+        UpstreamReply {
+            status: 200,
+            delay_ms: 0,
+            retry_after: None,
+            body: legacy_reply.to_string(),
+        },
+    ])
+    .await;
+    let (server_url, server_task) = spawn_online_server(&upstream_url, None, 3000, None).await;
+    let addr_c = CString::new(server_url).unwrap();
+    let ep = EndpointInput::test_official(addr_c.as_ptr());
+    let key_c = CString::new("sample-qc-key").unwrap();
+
+    // 1. Upload & receive quick_chat with UTF-8 Chinese phrases
+    let prof_qc = CString::new(
+        json!({
+            "plant_stars": {},
+            "custom_minigames": {},
+            "quick_chat": {
+                "updated_at": 1760000500000_i64,
+                "items": ["缺阳光！", "小心这路！"]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let q1 = unsafe {
+        pvz_online_profile_sync_open(&ep, ptr::null(), true, key_c.as_ptr(), prof_qc.as_ptr())
+    };
+    let r1 = poll_query_string(q1).await;
+    assert!(r1.starts_with("OK "), "unexpected r1: {r1}");
+    let out1: Value = serde_json::from_str(r1[3..].trim()).unwrap();
+    assert_eq!(out1["profile"]["quick_chat"]["updated_at"], 1760000900000_i64);
+    assert_eq!(
+        out1["profile"]["quick_chat"]["items"],
+        json!(["缺阳光！", "小心这路！", "准备催波"])
+    );
+    let fwd1 = timeout(Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fwd1["profile"]["quick_chat"]["updated_at"], 1760000500000_i64);
+    assert_eq!(
+        fwd1["profile"]["quick_chat"]["items"],
+        json!(["缺阳光！", "小心这路！"])
+    );
+
+    // 2. Pull-only {updated_at: 0, items: []} against legacy upstream omitting quick_chat
+    let prof_pull = CString::new(
+        json!({
+            "plant_stars": {},
+            "custom_minigames": {},
+            "quick_chat": {
+                "updated_at": 0,
+                "items": []
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let q2 = unsafe {
+        pvz_online_profile_sync_open(&ep, ptr::null(), true, key_c.as_ptr(), prof_pull.as_ptr())
+    };
+    let r2 = poll_query_string(q2).await;
+    assert!(r2.starts_with("OK "), "unexpected r2: {r2}");
+    let out2: Value = serde_json::from_str(r2[3..].trim()).unwrap();
+    assert!(out2["profile"].get("quick_chat").is_none());
+    let fwd2 = timeout(Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fwd2["profile"]["quick_chat"]["updated_at"], 0);
+    assert_eq!(fwd2["profile"]["quick_chat"]["items"], json!([]));
+
+    server_task.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
